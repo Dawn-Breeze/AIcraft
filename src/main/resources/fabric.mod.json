@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "aicraft",
+  "version": "1.1.6+26.3",
+  "name": "AICraft",
+  "description": "An independent survival companion for an integrated Minecraft server.",
+  "environment": "*",
+  "entrypoints": {"main": ["dev.aicraft.v1.AICraft"]},
+  "depends": {"fabricloader": ">=0.20.1", "minecraft": "26.3", "java": ">=25", "fabric-api": ">=0.167.0"}
+}

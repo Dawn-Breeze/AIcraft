@@ -1,0 +1,61 @@
+param(
+    [string]$MinecraftRoot = (Join-Path (Split-Path $PSScriptRoot -Parent) '.minecraft'),
+    [string]$Profile = '26.3-Fabric 0.20.1',
+    [string]$JavaHome = "$env:APPDATA\.minecraft\runtime\java-runtime-epsilon"
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$profileDir = Join-Path $MinecraftRoot "versions\$Profile"
+$minecraft = Join-Path $profileDir "$Profile.jar"
+$fabric = Join-Path $profileDir 'mods\fabric-api-0.167.0+26.3.jar'
+$profileJson = Get-Content -Raw -LiteralPath (Join-Path $profileDir "$Profile.json") | ConvertFrom-Json
+$libraries = foreach ($library in $profileJson.libraries) {
+    $artifact = $library.downloads.artifact.path
+    if (-not $artifact) {
+        $group, $name, $version = $library.name -split ':', 3
+        if (-not $version) { continue }
+        $artifact = "$($group.Replace('.', '/'))/$name/$version/$name-$version.jar"
+    }
+    $path = Join-Path $MinecraftRoot "libraries\$artifact"
+    if (Test-Path -LiteralPath $path) { $path }
+}
+$build = Join-Path $PSScriptRoot 'build'
+$dist = Join-Path $build 'libs'
+$stage = Join-Path $build ('compile-' + [Guid]::NewGuid().ToString('N'))
+$classes = Join-Path $stage 'classes'
+$api = Join-Path $stage 'fabric-api'
+$resources = Join-Path $PSScriptRoot 'src/main/resources'
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $resources 'fabric.mod.json') | ConvertFrom-Json
+$name = "aicraft-$($manifest.version)"
+New-Item -ItemType Directory -Force -Path $dist, $classes, $api | Out-Null
+try {
+    $archive = [IO.Compression.ZipFile]::OpenRead($fabric)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName -like 'META-INF/jars/*.jar') {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $api $entry.Name))
+            }
+        }
+    } finally { $archive.Dispose() }
+    $classpath = (@($minecraft, "$api\*") + @($libraries)) -join ';'
+    $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src/main/java') -Recurse -Filter '*.java' | Select-Object -ExpandProperty FullName)
+    & (Join-Path $JavaHome 'bin/javac.exe') --release 25 -encoding UTF-8 -proc:none -classpath $classpath -d $classes @sources
+    if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed.' }
+    & (Join-Path $JavaHome 'bin/jar.exe') --create --file (Join-Path $stage "$name.jar") -C $classes . -C $resources .
+    if ($LASTEXITCODE -ne 0) { throw 'JAR creation failed.' }
+    $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'README.md') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    Compress-Archive -LiteralPath $sourceInputs -DestinationPath (Join-Path $stage "$name-sources.zip")
+    foreach ($file in @("$name.jar", "$name-sources.zip")) {
+        $target = Join-Path $dist $file
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+        [IO.File]::Move((Join-Path $stage $file), $target)
+        Write-Output $target
+    }
+} finally {
+    $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+    if ((Split-Path $resolvedStage -Parent) -eq (Resolve-Path -LiteralPath $build).Path -and
+        (Split-Path $resolvedStage -Leaf) -match '^compile-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+    }
+}

@@ -1,0 +1,149 @@
+package dev.aicraft.v1;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class AICraft implements ModInitializer {
+    static final Logger LOG = LoggerFactory.getLogger("aicraft");
+    static final Gson JSON = new Gson();
+    private final Map<MinecraftServer, Partner> partners = new IdentityHashMap<>();
+
+    @Override public void onInitialize() {
+        ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, player, type) -> {
+            String text = message.signedContent();
+            if (!text.startsWith("@") || !allowed(player)) return true;
+            player.level().getServer().execute(() -> {
+                if (allowed(player)) run(player, partner -> partner.say(player, mention(text)));
+            });
+            return false;
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            var partner = partners.get(server);
+            if (partner == null) return;
+            if (server.isPublished()) { partners.remove(server); partner.close(); }
+            else partner.tick();
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            var partner = partners.remove(server);
+            if (partner != null) partner.close();
+        });
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
+            if (player instanceof ServerPlayer actor) {
+                var partner = partners.get(actor.level().getServer());
+                if (partner != null) partner.recordBreak(actor, pos);
+            }
+        });
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> dispatcher.register(Commands.literal("aicraft")
+                .requires(AICraft::commandVisible)
+                .executes(ctx -> command(ctx.getSource(), Partner::status))
+                .then(Commands.literal("spawn").executes(ctx -> command(ctx.getSource(), Partner::spawn)))
+                .then(Commands.literal("status").executes(ctx -> command(ctx.getSource(), Partner::status)))
+                .then(Commands.literal("stop").executes(ctx -> command(ctx.getSource(), Partner::stop)))
+                .then(Commands.literal("resume").executes(ctx -> command(ctx.getSource(), Partner::resume))
+                        .then(Commands.argument("goal", StringArgumentType.word()).executes(ctx -> command(ctx.getSource(),
+                                (p, owner) -> p.resume(owner, StringArgumentType.getString(ctx, "goal"))))))
+                .then(Commands.literal("terms").then(Commands.argument("text", StringArgumentType.greedyString())
+                        .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.terms(owner, StringArgumentType.getString(ctx, "text"))))))
+                .then(Commands.literal("dismiss").executes(ctx -> command(ctx.getSource(), Partner::dismiss)))
+                .then(Commands.literal("learn").executes(ctx -> command(ctx.getSource(), Partner::learn)))
+                .then(Commands.literal("skills").executes(ctx -> command(ctx.getSource(), Partner::skills)))
+                .then(Commands.literal("config").executes(ctx -> configure(ctx.getSource())))
+                .then(Commands.literal("do")
+                    .then(Commands.argument("tool", StringArgumentType.word())
+                        .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.direct(owner,
+                                StringArgumentType.getString(ctx, "tool"), new JsonObject())))
+                        .then(Commands.argument("json", StringArgumentType.greedyString())
+                            .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.direct(owner,
+                                    StringArgumentType.getString(ctx, "tool"),
+                                    object(StringArgumentType.getString(ctx, "json"))))))))));
+    }
+
+    private static JsonObject object(String input) {
+        try { return JsonParser.parseString(input).getAsJsonObject(); }
+        catch (RuntimeException e) { throw new IllegalArgumentException("EXPECTED_JSON_OBJECT"); }
+    }
+
+    private static String mention(String text) {
+        String message = text.substring(1).stripLeading();
+        for (String name : new String[] {RobotBody.NAME, "机器人"}) {
+            if (message.equalsIgnoreCase(name)) return "";
+            if (message.regionMatches(true, 0, name + " ", 0, name.length() + 1)) return message.substring(name.length()).strip();
+        }
+        return message;
+    }
+
+    private static boolean commandVisible(CommandSourceStack source) {
+        // Vanilla sends the command tree before adding the joining player to PlayerList.
+        return source.getEntity() instanceof ServerPlayer player && isLocalOwner(source.getServer(), player);
+    }
+
+    private static boolean allowed(ServerPlayer player) {
+        var server = player.level().getServer();
+        return isLocalOwner(server, player)
+                && server.getPlayerList().getPlayer(player.getUUID()) == player;
+    }
+
+    private static boolean isLocalOwner(MinecraftServer server, ServerPlayer player) {
+        return server.isSingleplayer() && !server.isPublished() && server.isSingleplayerOwner(player.nameAndId());
+    }
+
+    private static int configure(CommandSourceStack source) {
+        if (!(source.getEntity() instanceof ServerPlayer player) || !allowed(player)) return 0;
+        if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {
+            ModelSettings.open();
+        } else {
+            reply(player, "请将 DeepSeek API 密钥单独写在 " + Model.keyFile() + " 的第一行。");
+        }
+        return 1;
+    }
+
+    private interface Action { void run(Partner partner, ServerPlayer player); }
+
+    private int command(CommandSourceStack source, Action action) {
+        if (!(source.getEntity() instanceof ServerPlayer player) || !allowed(player)) return 0;
+        return run(player, partner -> action.run(partner, player));
+    }
+
+    private int run(ServerPlayer owner, java.util.function.Consumer<Partner> action) {
+        try {
+            action.accept(partners.computeIfAbsent(owner.level().getServer(), Partner::new));
+            return 1;
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            reply(owner, e.getMessage());
+            return 0;
+        } catch (RuntimeException e) {
+            LOG.error("event=partner_command_failed", e);
+            reply(owner, "执行失败，请查看 latest.log。");
+            return 0;
+        }
+    }
+
+    static void reply(ServerPlayer player, String text) {
+        if (player == null || text == null) return;
+        for (int from = 0; from < text.length();) {
+            int to = Math.min(from + 320, text.length());
+            if (to < text.length() && Character.isHighSurrogate(text.charAt(to - 1))) to--;
+            player.sendSystemMessage(Component.literal("[机器人] " + text.substring(from, to)));
+            from = to;
+        }
+    }
+}

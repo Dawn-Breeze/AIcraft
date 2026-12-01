@@ -1,0 +1,195 @@
+package dev.aicraft.v1;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.tags.TagKey;
+
+final class Knowledge {
+    private static final Pattern SELECTOR = Pattern.compile("(?<![a-zA-Z0-9_.:-])(?:[#&][a-z0-9_.:/-]+|@(?:[a-z0-9_.-]+|原版)|[a-z0-9_.-]+:[a-z0-9_./-]+)");
+    private static final Map<String, Registry<?>> REGISTRIES = Map.of(
+            "block", BuiltInRegistries.BLOCK, "item", BuiltInRegistries.ITEM,
+            "fluid", BuiltInRegistries.FLUID, "entity_type", BuiltInRegistries.ENTITY_TYPE,
+            "mob_effect", BuiltInRegistries.MOB_EFFECT);
+    private static final int GROUP_LIMIT = 12, MATCH_LIMIT = 12, ENTRY_LIMIT = 12;
+
+    record Entry(String id, String name, List<String> kinds, String description, List<String> names) {}
+    record Candidate(String id, String name, List<String> kinds, String description) {}
+    record Hit(int start, int end, String text, boolean whole, List<Candidate> candidates, int omittedCandidates) {}
+    record Group(int start, int end, String text, List<Hit> matches, int omittedMatches) {}
+    record Hints(String version, List<Group> groups, int omittedGroups) {}
+    private record Span(int start, int end, List<Entry> entries) {}
+    private static final class Node {
+        final Map<Character, Node> next = new HashMap<>();
+        final List<Entry> entries = new ArrayList<>();
+    }
+    private final Node root = new Node();
+    private final List<Entry> entries;
+    private final Map<String, List<Entry>> byId = new HashMap<>();
+    private final JsonObject recipes;
+    final String version;
+
+    Knowledge() {
+        try (var stream = Knowledge.class.getResourceAsStream("/aicraft/knowledge-26.3.json")) {
+            if (stream == null) throw new IllegalStateException("KNOWLEDGE_RESOURCE_MISSING");
+            var data = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8)).getAsJsonObject();
+            version = data.get("version").getAsString();
+            recipes = data.getAsJsonObject("recipes");
+            entries = java.util.Arrays.asList(AICraft.JSON.fromJson(data.get("terms"), Entry[].class));
+        } catch (java.io.IOException error) { throw new IllegalStateException("KNOWLEDGE_RESOURCE_UNAVAILABLE", error); }
+        for (var entry : entries) {
+            byId.computeIfAbsent(entry.id(), ignored -> new ArrayList<>()).add(entry);
+            for (String name : entry.names()) {
+                Node node = root;
+                for (int i = 0; i < name.length(); i++) {
+                    node = node.next.computeIfAbsent(Character.toLowerCase(name.charAt(i)), ignored -> new Node());
+                }
+                node.entries.add(entry);
+            }
+        }
+    }
+
+    Hints hints(String text) {
+        var spans = new ArrayList<Span>();
+        boolean[] reserved = new boolean[text.length()];
+        var matcher = SELECTOR.matcher(text);
+        while (matcher.find()) {
+            var found = select(matcher.group());
+            if (!found.isEmpty()) spans.add(new Span(matcher.start(), matcher.end(), found));
+            java.util.Arrays.fill(reserved, matcher.start(), matcher.end(), true);
+        }
+        for (int start = 0; start < text.length(); start++) {
+            if (reserved[start] || start > 0 && asciiWord(text.charAt(start)) && asciiWord(text.charAt(start - 1))) continue;
+            Node node = root;
+            for (int end = start; end < text.length() && !reserved[end]; end++) {
+                node = node.next.get(Character.toLowerCase(text.charAt(end)));
+                if (node == null) break;
+                int after = end + 1;
+                if (!node.entries.isEmpty() && (after == text.length() || !asciiWord(text.charAt(end)) || !asciiWord(text.charAt(after)))) {
+                    spans.add(new Span(start, after, node.entries));
+                }
+            }
+        }
+        spans.sort(Comparator.comparingInt(Span::start).thenComparing(Comparator.comparingInt(Span::end).reversed()));
+        var groups = new ArrayList<Group>();
+        int total = 0;
+        for (int i = 0; i < spans.size();) {
+            int start = spans.get(i).start(), end = spans.get(i).end(), next = i + 1;
+            while (next < spans.size() && spans.get(next).start() < end) end = Math.max(end, spans.get(next++).end());
+            if (total++ < GROUP_LIMIT) {
+                final int groupEnd = end;
+                var hits = spans.subList(i, next).stream()
+                        .sorted(Comparator.comparingInt((Span s) -> s.end() - s.start()).reversed().thenComparingInt(Span::start))
+                        .limit(MATCH_LIMIT).map(s -> hit(text, s, start, groupEnd)).toList();
+                groups.add(new Group(start, end, text.substring(start, end), hits, next - i - hits.size()));
+            }
+            i = next;
+        }
+        return new Hints(version, groups, total - groups.size());
+    }
+
+    private Hit hit(String text, Span span, int start, int end) {
+        var candidates = candidates(span.entries());
+        return new Hit(span.start(), span.end(), text.substring(span.start(), span.end()),
+                span.start() == start && span.end() == end, candidates.stream().limit(ENTRY_LIMIT).toList(),
+                Math.max(0, candidates.size() - ENTRY_LIMIT));
+    }
+
+    private static boolean asciiWord(char value) {
+        return value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z'
+                || value >= '0' && value <= '9' || value == '_';
+    }
+
+    Map<String, Object> lookup(String query, String kind) {
+        var matches = candidates(select(query)).stream().filter(c -> kind == null || c.kinds().contains(kind)).toList();
+        return Map.of("query", query, "version", version, "matched", matches.size(),
+                "results", matches.stream().limit(24).toList(), "truncated", matches.size() > 24);
+    }
+
+    Map<String, Object> recipes(String output) {
+        var entries = recipes.getAsJsonArray(output);
+        var result = new JsonArray();
+        if (entries != null) {
+            for (int i = 0; i < Math.min(12, entries.size()); i++) result.add(entries.get(i));
+        }
+        int count = entries == null ? 0 : entries.size();
+        return Map.of("source", "bundled_vanilla_26.3", "output", output, "matched", count,
+                "results", result, "truncated", count > result.size());
+    }
+
+    private List<Entry> select(String raw) {
+        String query = raw.toLowerCase(Locale.ROOT);
+        if (query.startsWith("@")) {
+            String namespace = query.substring(1);
+            if (namespace.equals("原版")) namespace = "minecraft";
+            String prefix = namespace + ":";
+            var found = new ArrayList<>(entries.stream().filter(e -> e.id().startsWith(prefix)).toList());
+            if (!namespace.equals("minecraft")) {
+                REGISTRIES.forEach((kind, registry) -> registry.keySet().stream().sorted().map(Identifier::toString)
+                        .filter(id -> id.startsWith(prefix)).forEach(id ->
+                                found.add(new Entry(id, id, List.of(kind), "运行时注册表中的条目。", List.of()))));
+            }
+            return found;
+        }
+        if (query.startsWith("%")) {
+            String name = query.substring(1);
+            return entries.stream().filter(e -> e.kinds().contains("creative_tab"))
+                    .filter(e -> e.name().equalsIgnoreCase(name) || e.id().equalsIgnoreCase(name)).toList();
+        }
+        boolean tag = query.startsWith("#");
+        boolean explicit = tag || query.startsWith("&") || query.contains(":");
+        if (explicit) {
+            String value = tag || query.startsWith("&") ? query.substring(1) : query;
+            var id = Identifier.tryParse(value);
+            if (id != null) {
+                var found = new ArrayList<>(byId.getOrDefault(id.toString(), List.of()).stream()
+                        .filter(e -> e.kinds().stream().allMatch(k -> k.endsWith("_tag") == tag)).toList());
+                var live = REGISTRIES.entrySet().stream().filter(e -> tag ? hasTag(e.getValue(), id) : e.getValue().containsKey(id))
+                        .map(e -> tag ? e.getKey() + "_tag" : e.getKey()).sorted()
+                        .filter(k -> found.stream().noneMatch(record -> record.kinds().contains(k))).toList();
+                if (!live.isEmpty()) found.add(new Entry(id.toString(), id.toString(), live, "运行时注册表中的条目。", List.of()));
+                if (!found.isEmpty()) return found;
+            }
+            if (!tag) return List.of();
+            query = query.substring(1);
+        }
+        String name = query;
+        return entries.stream().filter(e -> !tag || e.kinds().stream().anyMatch(k -> k.endsWith("_tag")))
+                .filter(e -> e.names().stream().anyMatch(n -> n.equalsIgnoreCase(name))).toList();
+    }
+
+    private static List<Candidate> candidates(List<Entry> items) {
+        var result = new LinkedHashMap<String, Candidate>();
+        for (Entry entry : items) {
+            var kinds = entry.kinds().stream().filter(k -> valid(entry.id(), k)).toList();
+            if (kinds.isEmpty()) continue;
+            String key = entry.id() + "|" + kinds;
+            result.putIfAbsent(key, new Candidate(entry.id(), entry.name(), kinds, entry.description()));
+        }
+        return List.copyOf(result.values());
+    }
+
+    private static boolean valid(String value, String kind) {
+        var registry = REGISTRIES.get(kind.endsWith("_tag") ? kind.substring(0, kind.length() - 4) : kind);
+        if (registry == null) return true;
+        var id = Identifier.tryParse(value);
+        return id != null && (kind.endsWith("_tag") ? hasTag(registry, id) : registry.containsKey(id));
+    }
+
+    private static <T> boolean hasTag(Registry<T> registry, Identifier id) {
+        return registry.get(TagKey.create(registry.key(), id)).isPresent();
+    }
+}
