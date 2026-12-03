@@ -1,0 +1,4 @@
+AICraft 1.0.0 retains the separately licensed server port of Baritone v1.20.0.
+The input adapter now talks to a AICraft actuator rather than Carpet. The
+source distribution includes the full corresponding Baritone port sources.
+See Baritone-PORT.txt and the accompanying license texts for upstream details.

@@ -1,0 +1,198 @@
+# Page, tab, space-separated keywords. Subsequent tab-separated fields are full phrases.
+Java Edition 26.3	26.3 荒野之约 斑驳森林 更新内容
+Wilderness Bound	荒野之约
+Tutorial:Wilderness Bound	荒野之约 生存指南
+Dappled Forest	斑驳森林 赤杨
+Abandoned Camp	废弃营地
+Straw Bed	麦秆床 草床 临时过夜
+Cushion	坐垫
+Shelf Mushroom	架状蘑菇
+Poplar	杨树 白杨 赤杨
+Brewing	酿造 炼药 制药 抗火 迅捷 缓降 夜视 水下呼吸 岩浆
+Brewing Stand	酿造台 烈焰粉 燃料
+Potion	药水 水瓶 粗制的药水 效果 延长 强化 喝
+Splash Potion	喷溅型药水 喷溅药水
+Lingering Potion	滞留型药水 龙息
+Tipped Arrow	药箭
+Cauldron	炼药锅 雨水 细雪
+Enchanting	附魔 附魔等级 书架 经验 青金石 附魔属性
+Enchanting Table	附魔台
+Anvil	铁砧 改名 修复 合并 过于昂贵
+Anvil mechanics	铁砧 惩罚 附魔合并
+Grindstone	砂轮 祛魔
+Enchanted Book	附魔书
+Smithing	锻造 下界合金 盔甲纹饰
+Smithing Table	锻造台
+Smithing Template	锻造模板 盔甲纹饰
+Trading	交易 村民 绿宝石 职业 等级 补货	village trading	villager trading	村民如何补货
+Villager	村民 工作站 就业 繁殖
+Wandering Trader	流浪商人
+Village	村庄 床 工作站
+Raid	袭击 劫掠 不祥之兆
+Ominous Bottle	不祥之瓶
+Iron Golem	铁傀儡 生成
+Tutorial:Village mechanics	村庄机制 铁傀儡
+Tutorial:Iron golem farming	刷铁机 铁傀儡 铁农场
+Tutorial:Villager trading hall	村民交易所
+Crafting	合成 配方 工作台
+Crafting Table	工作台
+Crafter	合成器 自动合成
+Smelting	烧炼 冶炼 燃料
+Furnace	熔炉
+Blast Furnace	高炉
+Smoker	烟熏炉
+Campfire	营火 篝火
+Stonecutter	切石机
+Loom	织布机 旗帜图案
+Cartography Table	制图台 扩展地图
+Composter	堆肥桶 骨粉
+Beacon	信标 基座 下界之星
+Conduit	潮涌核心 鹦鹉螺壳 水下
+Scaffolding	脚手架
+Hunger	饥饿 饱和度 食物
+Food	食物 吃
+Health	生命 生命值
+Damage	伤害
+Armor	盔甲 护甲 护甲韧性
+Shield	盾牌 格挡
+Experience	经验 等级
+Status effect	状态效果 药水效果
+Bed	床 重生 睡觉
+Respawn Anchor	重生锚 荧石
+Totem of Undying	不死图腾 复活
+Inventory	物品栏 背包 堆叠
+Chest	箱子 双箱 陷阱箱
+Barrel	木桶 存放
+Shulker Box	潜影盒
+Ender Chest	末影箱
+Bundle	收纳袋
+Hopper	漏斗 漏斗锁定 物流
+Dispenser	发射器
+Dropper	投掷器
+Redstone circuits	红石 红石电路
+Redstone components	红石元件
+Redstone Dust	红石粉 信号强度
+Redstone Repeater	红石中继器 延迟
+Redstone Comparator	红石比较器 比较 减法
+Observer	侦测器 观察者
+Piston	活塞 黏性活塞 推拉
+Comparator update detector	比较器更新检测
+Tutorial:Redstone circuits	红石 电路 自动化
+Tutorial:Item sorting	分类机 物品过滤
+Tutorial:Hopper	漏斗 物流运输
+Tutorial:Redstone music	红石 音符盒
+Note Block	音符盒
+Sculk Sensor	幽匿感测体 震动
+Calibrated Sculk Sensor	校频幽匿感测体
+Water	水 水源
+Lava	熔岩 岩浆
+Bubble Column	气泡柱 水电梯
+Tutorial:Creating a water elevator	水电梯 气泡柱
+Tutorial:Cobblestone farming	刷石机 圆石 岩浆
+Tutorial:Obsidian farming	黑曜石 农场
+Tutorial:Crop farming	种植 农作物 小麦 马铃薯 胡萝卜
+Farmland	耕地 水分
+Tutorial:Tree farming	种树 树场
+Sapling	树苗
+Bone Meal	骨粉 催熟
+Tutorial:Animal farming	动物繁殖 畜牧
+Breeding	繁殖 动物
+Taming	驯服
+Tutorial:Fish farming	钓鱼 钓鱼机
+Fishing	钓鱼 钓鱼竿
+Bee	蜜蜂 授粉
+Beehive	蜂箱 蜂巢 蜂蜜 营火
+Tutorial:Honey farming	蜂蜜农场 蜜脾
+Trial Chambers	试炼密室
+Trial Spawner	试炼刷怪笼
+Vault	宝库 试炼钥匙
+Spawner	刷怪笼
+Mob spawning	刷怪 生成 光照
+Tutorial:Mob farm	刷怪塔
+Light	光照 光照等级
+Ore	矿石 矿物分布
+Tutorial:Mining	挖矿 采矿 高度 分支矿道
+Pickaxe	镐 挖掘等级
+Breaking	破坏 采集 掉落 挖掘速度
+Fortune	时运 幸运
+Silk Touch	精准采集
+Mending	经验修补
+Archaeology	考古 可疑沙子 刷子 陶片
+Brush	刷子
+Decorated Pot	饰纹陶罐
+Suspicious Sand	可疑的沙子
+Suspicious Gravel	可疑的沙砾
+Nether	下界 地狱
+Nether portal	下界传送门 黑曜石 八倍距离
+Tutorial:Nether portals	地狱门 传送门链接 坐标
+Nether Fortress	下界要塞 烈焰人 地狱疣
+Bastion Remnant	堡垒遗迹 猪灵
+Bartering	以物易物 猪灵 金锭
+Stronghold	要塞 末地传送门 末影之眼
+End portal	末地传送门 末地门
+End	末地 外岛
+Ender Dragon	末影龙 复活
+End Gateway	末地折跃门
+End City	末地城 末地船 潜影贝
+Elytra	鞘翅 滑翔 飞行 烟花
+Firework Rocket	烟花火箭 助推 动力
+Tutorial:Elytra flight	鞘翅飞行
+Minecart	矿车
+Rail	铁轨
+Powered Rail	动力铁轨
+Boat	船 运输船
+Lead	拴绳
+Horse	马 驯服
+Saddle	鞍
+Map	地图
+Explorer Map	探险家地图
+Compass	指南针
+Lodestone	磁石 指南针
+Recovery Compass	追溯指针 死亡位置
+Structure	结构 遗迹
+Biome	生物群系
+Chunk	区块 加载 刻
+Tick	游戏刻 红石刻
+Random tick	随机刻 作物生长
+Weather	天气 雨 雪 雷雨
+Lightning Rod	避雷针
+Snow	雪
+Powder Snow	细雪 皮革靴
+Pale Garden	苍白之园
+Creaking Heart	嘎枝之心
+Deep Dark	深暗之域
+Ancient City	远古城市
+Warden	监守者
+Sculk Shrieker	幽匿尖啸体
+Sculk Catalyst	幽匿催发体
+World border	世界边界
+Music Disc	音乐唱片 曲名 唱片种类
+Jukebox	唱片机 播放音乐
+Banner Pattern	旗帜图案 旗帜纹样
+Goat Horn	山羊角 乐器
+Enchanted Golden Apple	附魔金苹果
+Eye of Ender	末影之眼 定位要塞
+Ender Pearl	末影珍珠 传送
+End Crystal	末影水晶 复活末影龙
+Wither	凋灵 凋灵骷髅头颅
+Wither Skeleton	凋灵骷髅 头颅
+Slime	史莱姆 史莱姆区块
+Tutorial:Slime farming	史莱姆农场 刷黏液球
+Tutorial:Sugar cane farming	甘蔗农场 自动甘蔗机
+Tutorial:Gold farming	刷金机 金锭 僵尸猪灵
+Tutorial:Villager farming	村民繁殖机 繁殖村民
+Tutorial:Kelp farming	海带农场 烧炼燃料
+Sponge	海绵 吸水
+Ocean Monument	海底神殿 海绵 守卫者
+Amethyst Geode	紫晶洞 紫水晶
+Budding Amethyst	紫水晶母岩
+Copper	铜 氧化 上蜡
+Honey Block	蜂蜜块 黏性
+Slime Block	黏液块 黏性
+Minecart with Hopper	漏斗矿车 自动收集
+Mangrove	红树 红树林 胎生苗
+Frog	青蛙 蝌蚪 蛙明灯
+Froglight	蛙明灯 岩浆怪
+Turtle	海龟 海龟蛋 海龟鳞甲
+Sniffer	嗅探兽 挖掘种子
+Allay	悦灵 物品收集

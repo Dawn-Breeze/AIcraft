@@ -1,0 +1,169 @@
+package dev.aicraft.v1;
+
+import dev.aicraft.v1.mixin.BlockItemPlacement;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.block.state.BlockState;
+
+final class BlockWork implements Work {
+    enum Operation { USE, PLACE }
+
+    private final RobotBody body;
+    private final ServerPlayer actor;
+    private final ServerLevel world;
+    private final BlockPos target, clicked;
+    private final Operation operation;
+    private final Direction face;
+    private final String expected, item;
+    private final Navigation navigate;
+    private final Map<String, String> desired;
+    private final String supportBlock, placedBlock;
+    private BlockState before;
+
+    BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected, String item) {
+        this(body, target, operation, face, expected, item, Map.of());
+    }
+
+    BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected,
+              String item, Map<String, String> desired) {
+        this(body,target,operation,face,expected,item,desired,null,null);
+    }
+
+    BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected,
+              String item, Map<String, String> desired, String supportBlock, String placedBlock) {
+        this.supportBlock = supportBlock;
+        this.placedBlock = placedBlock;
+        this.desired = Map.copyOf(desired);
+        this.body = body; this.target = target; this.operation = operation; this.face = face;
+        this.expected = expected; this.item = item;
+        actor = body.player(); world = actor.level();
+        clicked = operation == Operation.PLACE ? target.relative(face.getOpposite()) : target;
+        navigate = new Navigation(body, clicked, Navigation.Mode.TOUCH, supportBlock, face);
+    }
+
+    @Override public Receipt tick() {
+        var state = WorldAccess.state(world, target);
+        if (state == null || actor.level() != world) return Receipt.blocked("TARGET_UNAVAILABLE");
+        if (before == null) before = state;
+        if (state != before || expected != null && !expected.equals(WorldAccess.id(state))) return Receipt.blocked("TARGET_CHANGED", evidence(state));
+        if (operation == Operation.PLACE && !state.canBeReplaced()) return Receipt.blocked("PLACE_TARGET_NOT_REPLACEABLE", evidence(state));
+        if (actor.containerMenu != actor.inventoryMenu) return Receipt.blocked("MENU_BUSY");
+        var arrived = navigate.tick();
+        if (arrived == null || !arrived.state().equals("verified")) return arrived;
+        if (!world.mayInteract(actor, clicked) || !world.mayInteract(actor, target)) return Receipt.blocked("ACTION_DENIED", evidence(state));
+        var hand = heldHand();
+        if (hand == null) return Receipt.blocked("ITEM_NOT_HELD", evidence(state));
+        var hit = navigate.contact();
+        var held = actor.getItemInHand(hand);
+        int quantity = held.getCount();
+        if (operation == Operation.PLACE) {
+            var placement = new BlockPlaceContext(actor, hand, held, hit);
+            if (!(held.getItem() instanceof BlockItem) || !placement.canPlace() || !placement.getClickedPos().equals(target)) {
+                return Receipt.blocked("INVALID_PLACE_CONTACT", evidence(state));
+            }
+        }
+        boolean wasSneaking = actor.isShiftKeyDown();
+        float originalYaw = actor.getYRot();
+        float originalPitch = actor.getXRot();
+        try {
+            if (operation == Operation.PLACE) actor.setShiftKeyDown(true);
+            if (oriented() && !chooseOrientation((BlockItem) held.getItem(), hand, held, hit)) {
+                return Receipt.blocked("PLACEMENT_PROPERTIES_UNREACHABLE_FROM_FACE", evidence(state));
+            }
+            var result = RobotBody.use(actor, hit, hand);
+            var after = WorldAccess.state(world, target);
+            int remaining = actor.getItemInHand(hand).getCount();
+            var evidence = evidence(after);
+            boolean opened = actor.containerMenu != actor.inventoryMenu;
+            evidence.put("consumedAction", result.consumesAction());
+            evidence.put("openedMenu", opened);
+            evidence.put("heldBefore", quantity);
+            evidence.put("heldAfter", remaining);
+            boolean verified = result.consumesAction() && (operation == Operation.PLACE
+                    ? after != null && after != before && remaining < quantity
+                    : after != null && after != before || opened || remaining != quantity);
+            if (operation == Operation.PLACE && oriented() && after != null && after != before && !matches(after)) {
+                return Receipt.partial("PLACEMENT_PROPERTIES_MISMATCH", evidence);
+            }
+            return verified ? Receipt.verified(evidence) : Receipt.blocked("EFFECT_UNCONFIRMED", evidence);
+        } finally {
+            actor.setShiftKeyDown(wasSneaking);
+            if (oriented()) {
+                actor.setYRot(originalYaw);
+                actor.setXRot(originalPitch);
+            }
+            if (actor.containerMenu != actor.inventoryMenu) actor.closeContainer();
+        }
+    }
+
+    private boolean chooseOrientation(BlockItem block, InteractionHand hand, net.minecraft.world.item.ItemStack held,
+                                      net.minecraft.world.phys.BlockHitResult hit) {
+        if (matches(predictedPlacement(block, hand, held, hit))) return true;
+        // Sixteen yaw sectors cover rotation properties as well as cardinal facing.
+        for (int sector = 0; sector < 16; sector++) {
+            actor.setYRot(sector * 22.5f);
+            for (float pitch : new float[]{0, -90, 90}) {
+                actor.setXRot(pitch);
+                if (matches(predictedPlacement(block, hand, held, hit))) return true;
+            }
+        }
+        return false;
+    }
+
+    private BlockState predictedPlacement(BlockItem block, InteractionHand hand, net.minecraft.world.item.ItemStack held,
+                                          net.minecraft.world.phys.BlockHitResult hit) {
+        var context = block.updatePlacementContext(new BlockPlaceContext(actor, hand, held, hit));
+        if (context == null || !context.canPlace() || !target.equals(context.getClickedPos())) return null;
+        return ((BlockItemPlacement) block).aicraft$placementState(context);
+    }
+
+    private boolean matches(BlockState state) {
+        return state != null && (placedBlock == null || placedBlock.equals(WorldAccess.id(state)))
+                && WorldAccess.properties(state).entrySet().containsAll(desired.entrySet());
+    }
+    private boolean oriented() { return placedBlock != null || !desired.isEmpty(); }
+
+    private InteractionHand heldHand() {
+        if (item == null || item.equals(WorldAccess.item(actor.getMainHandItem()))) return InteractionHand.MAIN_HAND;
+        if (item.equals(WorldAccess.item(actor.getOffhandItem()))) return InteractionHand.OFF_HAND;
+        var inventory = actor.getInventory();
+        for (int slot = 0; slot < 9; slot++) {
+            if (!item.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
+            inventory.setSelectedSlot(slot);
+            return InteractionHand.MAIN_HAND;
+        }
+        return null;
+    }
+
+    private Map<String, Object> evidence(BlockState after) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("target", WorldAccess.coords(target)); result.put("clicked", WorldAccess.coords(clicked));
+        result.put("dimension", WorldAccess.dimension(world));
+        if (supportBlock != null) result.put("supportBlock",supportBlock);
+        if (placedBlock != null) result.put("requestedBlock",placedBlock);
+        var contact = navigate.contact();
+        if (contact != null) result.put("face", contact.getDirection().getName());
+        if (before != null) result.put("before", before.toString());
+        if (!desired.isEmpty()) result.put("requestedProperties", desired);
+        if (after != null) {
+            result.put("targetBlock", WorldAccess.id(after));
+            result.put("after", after.toString());
+            result.put("actualProperties", WorldAccess.properties(after));
+        }
+        return result;
+    }
+
+    @Override public void cancel() { navigate.cancel(); }
+    @Override public java.util.List<java.util.List<Integer>> recoveryTargets() {
+        return operation == Operation.PLACE ? java.util.List.of(WorldAccess.coords(target),WorldAccess.coords(clicked))
+                : java.util.List.of(WorldAccess.coords(target));
+    }
+    @Override public Object progress() { return evidence(WorldAccess.state(world, target)); }
+}

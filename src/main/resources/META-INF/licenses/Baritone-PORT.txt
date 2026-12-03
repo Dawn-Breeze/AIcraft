@@ -1,0 +1,13 @@
+Baritone server pathing port for AICraft
+Upstream: cabaletta/baritone v1.20.0 (Minecraft 26.3), release commit 25111da.
+https://github.com/cabaletta/baritone/tree/v1.20.0
+
+The ported code is under dev.aicraft.baritone, with upstream copyright and
+LGPL notices preserved. The modifications replace the client player, input
+and chunk adapters with integrated-server adapters, bound the search to
+loaded chunks and server tick slices, and expose executor failures. Baritone
+settings are scoped to this embedded port. The upstream LGPL v3 and the
+referenced GPL v3 are included in this directory.
+
+The source tree with the port and build script is provided in the matching
+aicraft-<version>-sources.zip build artifact.
