@@ -3,6 +3,26 @@
 /out/
 /run/
 *.log
+*.log.gz
+logs/
+__pycache__/
+*.py[cod]
+
+# 游戏实例、存档及运行记录
+/.minecraft/
+/config/
+/saves/
+/world/
+/worlds/
+events.jsonl
+active-goal-v3.json
+routes-v1.json
+
+# 本地凭据
+*.key
+.env
+.env.*
+!.env.example
 
 # IDE / 编辑器
 .idea/

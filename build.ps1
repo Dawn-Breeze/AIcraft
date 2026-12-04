@@ -44,7 +44,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed.' }
     & (Join-Path $JavaHome 'bin/jar.exe') --create --file (Join-Path $stage "$name.jar") -C $classes . -C $resources .
     if ($LASTEXITCODE -ne 0) { throw 'JAR creation failed.' }
-    $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'README.md') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'import-wiki.py', 'wiki-pages-26.3.tsv', 'README.md') |
+        ForEach-Object { Join-Path $PSScriptRoot $_ }
     Compress-Archive -LiteralPath $sourceInputs -DestinationPath (Join-Path $stage "$name-sources.zip")
     foreach ($file in @("$name.jar", "$name-sources.zip")) {
         $target = Join-Path $dist $file

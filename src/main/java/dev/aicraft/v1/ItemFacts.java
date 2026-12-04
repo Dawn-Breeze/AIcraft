@@ -22,6 +22,10 @@ final class ItemFacts {
             Map.entry("max_damage", DataComponents.MAX_DAMAGE),
             Map.entry("fireworks", DataComponents.FIREWORKS),
             Map.entry("firework_explosion", DataComponents.FIREWORK_EXPLOSION),
+            Map.entry("map_id", DataComponents.MAP_ID),
+            Map.entry("banner_patterns", DataComponents.BANNER_PATTERNS),
+            Map.entry("trim", DataComponents.TRIM),
+            Map.entry("ominous_bottle_amplifier", DataComponents.OMINOUS_BOTTLE_AMPLIFIER),
             Map.entry("block_state", DataComponents.BLOCK_STATE),
             Map.entry("instrument", DataComponents.INSTRUMENT));
 
@@ -37,21 +41,33 @@ final class ItemFacts {
                 if (value != null && value.toString().length() <= 450) components.add(key, value);
             });
             if (!components.isEmpty()) result.put("components", components);
+            var box=BoxedItems.contents(stack);
+            if (box!=null) result.put("boxedContents",box);
         }
         return result;
     }
 
     static void checkFields(JsonObject components) {
-        if (components.toString().length() > 1800 || !COMPONENTS.keySet().containsAll(components.keySet())) {
+        if (components.toString().length() > 1800 || components.keySet().stream().anyMatch(key -> type(key) == null && !key.equals(BoxedItems.FILTER))) {
             throw new IllegalArgumentException("UNKNOWN_OR_OVERSIZED_ITEM_COMPONENT_FILTER");
+        }
+        if (components.has(BoxedItems.FILTER)) {
+            var box=SkillBook.object(components,BoxedItems.FILTER);
+            Tools.string(box,"item",128);
+            Tools.bool(box,"full");
         }
     }
 
     static boolean matches(ServerLevel world, ItemStack stack, JsonObject components) {
         if (components == null || components.isEmpty()) return true;
         var ops = RegistryOps.create(JsonOps.INSTANCE, world.registryAccess());
-        return components.entrySet().stream().allMatch(entry ->
-                entry.getValue().equals(encode(ops, stack, COMPONENTS.get(entry.getKey()))));
+        return components.entrySet().stream().allMatch(entry -> entry.getKey().equals(BoxedItems.FILTER)
+                ? BoxedItems.matches(stack,entry.getValue().getAsJsonObject())
+                : entry.getValue().equals(encode(ops, stack, type(entry.getKey()))));
+    }
+
+    private static DataComponentType<?> type(String key) {
+        return COMPONENTS.get(key.startsWith("minecraft:") ? key.substring("minecraft:".length()) : key);
     }
 
     private static <T> JsonElement encode(RegistryOps<JsonElement> ops, ItemStack stack, DataComponentType<T> type) {

@@ -34,7 +34,24 @@ final class WorldAccess {
     static List<Integer> coords(BlockPos pos) { return List.of(pos.getX(), pos.getY(), pos.getZ()); }
     static String dimension(ServerLevel world) { return world.dimension().identifier().toString(); }
 
+    static Map<String, String> properties(BlockState state) {
+        var values = new java.util.TreeMap<String, String>();
+        for (var property : state.getProperties()) {
+            values.put(property.getName(), propertyValue(state, property));
+        }
+        return values;
+    }
+
+    private static <T extends Comparable<T>> String propertyValue(
+            BlockState state, net.minecraft.world.level.block.state.properties.Property<T> property) {
+        return property.getName(state.getValue(property));
+    }
+
     static Map<String, Object> block(ServerLevel world, BlockPos pos) {
+        return block(world, pos, false);
+    }
+
+    static Map<String, Object> block(ServerLevel world, BlockPos pos, boolean includeData) {
         var result = new LinkedHashMap<String, Object>();
         result.put("position", coords(pos));
         result.put("dimension", dimension(world));
@@ -45,7 +62,32 @@ final class WorldAccess {
             result.put("block", id(state));
             result.put("state", state.toString());
             var chunk = world.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
-            if (chunk.getBlockEntity(pos) instanceof Container container) {
+            result.put("properties", properties(state));
+            var blockEntity = chunk.getBlockEntity(pos);
+            if (blockEntity != null) {
+                result.put("blockEntityType", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(blockEntity.getType()).toString());
+                boolean processing = hasProcessing(blockEntity);
+                if (includeData || processing) {
+                    var tag = blockEntity.saveWithoutMetadata(world.registryAccess());
+                    if (processing) result.put("processing", processing(blockEntity, tag));
+                    if (includeData) {
+                        var fields = new java.util.TreeMap<String, String>();
+                        var omitted = new ArrayList<String>();
+                        int remaining = 3000;
+                        for (String key : new java.util.TreeSet<>(tag.keySet())) {
+                            String value = tag.get(key).toString();
+                            if (key.length() + value.length() > remaining) omitted.add(key);
+                            else {
+                                fields.put(key, value);
+                                remaining -= key.length() + value.length();
+                            }
+                        }
+                        result.put("blockEntityData", fields);
+                        if (!omitted.isEmpty()) result.put("omittedDataFields", omitted);
+                    }
+                }
+            }
+            if (blockEntity instanceof Container container) {
                 if (container instanceof RandomizableContainerBlockEntity randomized && randomized.getLootTable() != null) {
                     result.put("inventory", Map.of("status", "UNOPENED_LOOT"));
                 } else {
@@ -54,6 +96,26 @@ final class WorldAccess {
             }
         }
         return result;
+    }
+
+    static boolean hasProcessing(net.minecraft.world.level.block.entity.BlockEntity entity) {
+        return entity instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity
+                || entity instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+    }
+
+    static Map<String, Object> processing(
+            net.minecraft.world.level.block.entity.BlockEntity entity, net.minecraft.nbt.CompoundTag tag) {
+        if (entity instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity) {
+            int ticks = tag.getIntOr("BrewTime", 0);
+            return Map.of("kind", "brewing", "brewing", ticks > 0, "remainingBrewTicks", ticks,
+                    "totalBrewTicks", tag.getIntOr("total_brew_time", 400),
+                    "remainingFuelUses", tag.getIntOr("Fuel", 0), "totalFuelUses", tag.getIntOr("total_fuel", 20),
+                    "speedMultiplier", tag.getFloatOr("speed_multiplier", 1));
+        }
+        int remaining = tag.getIntOr("lit_time_remaining", 0);
+        return Map.of("kind", "furnace", "burning", remaining > 0, "remainingBurnTicks", remaining,
+                "totalBurnTicks", tag.getIntOr("lit_total_time", 0), "cookProgressTicks", tag.getIntOr("cooking_time_spent", 0),
+                "totalCookTicks", tag.getIntOr("cooking_total_time", 0), "speedMultiplier", tag.getFloatOr("speed_multiplier", 1));
     }
 
     static Map<String, Object> inventory(ServerLevel world, Container container) {
@@ -139,14 +201,20 @@ final class WorldAccess {
         double range = actor.blockInteractionRange();
         var center = Vec3.atCenterOf(target);
         if (eye.distanceToSqr(center) > (range + .8) * (range + .8)) return null;
-        for (Direction side : Direction.values()) {
-            if (requiredFace != null && requiredFace != side) continue;
-            var face = center.add(Vec3.atLowerCornerOf(side.getUnitVec3i()).scale(.49));
-            if (eye.distanceToSqr(face) > range * range) continue;
-            if (!loadedRay(actor.level(), eye, face)) continue;
-            var hit = actor.level().clip(new ClipContext(eye, face, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, actor));
-            if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target)
-                    && (requiredFace == null || requiredFace == hit.getDirection())) return hit;
+        var state = state(actor.level(), target);
+        if (state == null) return null;
+        var shape = state.getShape(actor.level(), target);
+        for (var box : shape.toAabbs()) {
+            var boxCenter = box.getCenter().add(target.getX(), target.getY(), target.getZ());
+            for (Direction side : Direction.values()) {
+                if (requiredFace != null && requiredFace != side) continue;
+                var face = boxCenter.add(side.getStepX() * box.getXsize() * .49,
+                        side.getStepY() * box.getYsize() * .49, side.getStepZ() * box.getZsize() * .49);
+                if (eye.distanceToSqr(face) > range * range || !loadedRay(actor.level(), eye, face)) continue;
+                var hit = actor.level().clip(new ClipContext(eye, face, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, actor));
+                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target)
+                        && (requiredFace == null || requiredFace == hit.getDirection())) return hit;
+            }
         }
         return null;
     }
@@ -173,6 +241,7 @@ final class WorldAccess {
         private final ServerLevel world;
         private final BlockPos min, max, center;
         private final Predicate<BlockState> blockFilter;
+        private final Predicate<BlockState> sectionFilter;
         private final Predicate<ItemStack> itemFilter;
         private final boolean containers, filterItems, tally;
         private final Map<String, Object> meta;
@@ -182,7 +251,10 @@ final class WorldAccess {
         private final Map<String, Integer> containerTypes = new java.util.TreeMap<>();
         private final Map<String, Long> itemTotals = new java.util.TreeMap<>();
         private final List<Map<String, Object>> nonEmpty = new java.util.ArrayList<>();
-        private int x, y, z, scanned, matches, unknownInventories, filled;
+        private int chunkX, sectionY, chunkZ;
+        private int x, y, z, lowX, lowY, highX, highY, highZ;
+        private int scanned, inspectedCells, skippedSections, matches, unknownInventories, filled;
+        private boolean sectionStarted;
 
         Scan(ServerLevel world, BlockPos min, BlockPos max, BlockPos center, Predicate<BlockState> blockFilter,
              Predicate<ItemStack> itemFilter, boolean containers, boolean filterItems, boolean tally,
@@ -192,34 +264,90 @@ final class WorldAccess {
             this.max = max;
             this.center = center;
             this.blockFilter = blockFilter; this.itemFilter = itemFilter;
+            sectionFilter=containers ? blockFilter.and(BlockState::hasBlockEntity) : blockFilter;
             this.containers = containers;
             this.filterItems = filterItems;
             this.tally = tally;
             this.meta = meta;
-            x = min.getX(); y = min.getY(); z = min.getZ();
+            chunkX=min.getX()>>4;
+            sectionY=min.getY()>>4;
+            chunkZ=min.getZ()>>4;
             startedAt = world.getGameTime();
         }
 
         boolean tick() {
             long deadline = System.nanoTime() + 2_000_000L;
-            for (int i = 0; i < 4096 && z <= max.getZ(); i++) {
-                if (i > 0 && (i & 63) == 0 && System.nanoTime() >= deadline) break;
-                scanCell();
-                if (++x <= max.getX()) continue;
-                x = min.getX();
-                if (++y <= max.getY()) continue;
-                y = min.getY();
-                z++;
+            int inspected=0;
+            while (chunkZ<=(max.getZ()>>4)) {
+                var chunk=world.getChunkSource().getChunkNow(chunkX,chunkZ);
+                if (chunk==null) {
+                    missing.add(List.of(chunkX,chunkZ));
+                    nextSection();
+                } else {
+                    if (!sectionStarted) {
+                        startSection();
+                        var section=chunk.getSection(world.getSectionIndexFromSectionY(sectionY));
+                        if (!section.maybeHas(sectionFilter)) {
+                            skippedSections++;
+                            scanned+=coveredSectionCells();
+                            nextSection();
+                            if (System.nanoTime()>=deadline) break;
+                            continue;
+                        }
+                    }
+                    while (z<=highZ && inspected<4096) {
+                        if (inspected>0 && (inspected&63)==0 && System.nanoTime()>=deadline) return false;
+                        scanCell(chunk);
+                        inspected++;
+                        if (++x<=highX) continue;
+                        x=lowX;
+                        if (++y<=highY) continue;
+                        y=lowY;
+                        z++;
+                    }
+                    if (z<=highZ) return false;
+                    nextSection();
+                }
+                if (inspected>=4096 || System.nanoTime()>=deadline) break;
             }
-            return z > max.getZ();
+            return chunkZ>(max.getZ()>>4);
         }
 
-        private void scanCell() {
-            var chunk = world.getChunkSource().getChunkNow(x >> 4, z >> 4);
-            if (chunk == null) { missing.add(List.of(x >> 4, z >> 4)); return; }
+        private void startSection() {
+            lowX=Math.max(min.getX(),chunkX<<4); highX=Math.min(max.getX(),(chunkX<<4)+15);
+            lowY=Math.max(min.getY(),sectionY<<4); highY=Math.min(max.getY(),(sectionY<<4)+15);
+            x=lowX; y=lowY;
+            z=Math.max(min.getZ(),chunkZ<<4); highZ=Math.min(max.getZ(),(chunkZ<<4)+15);
+            sectionStarted=true;
+        }
+
+        private int coveredSectionCells() {
+            var border=world.getWorldBorder();
+            if (border.isWithinBounds(new BlockPos(lowX,lowY,z)) && border.isWithinBounds(new BlockPos(highX,highY,highZ))) {
+                return (highX-lowX+1)*(highY-lowY+1)*(highZ-z+1);
+            }
+            int columns=0;
+            var pos=new BlockPos.MutableBlockPos();
+            for (int xx=lowX;xx<=highX;xx++) for (int zz=z;zz<=highZ;zz++) {
+                if (border.isWithinBounds(pos.set(xx,lowY,zz))) columns++;
+            }
+            return columns*(highY-lowY+1);
+        }
+
+        private void nextSection() {
+            sectionStarted=false;
+            if (++chunkX<=(max.getX()>>4)) return;
+            chunkX=min.getX()>>4;
+            if (++sectionY<=(max.getY()>>4)) return;
+            sectionY=min.getY()>>4;
+            chunkZ++;
+        }
+
+        private void scanCell(net.minecraft.world.level.chunk.LevelChunk chunk) {
             var pos = new BlockPos(x, y, z);
             if (!world.getWorldBorder().isWithinBounds(pos)) return;
             scanned++;
+            inspectedCells++;
             var state = chunk.getBlockState(pos);
             if (!blockFilter.test(state)) return;
             String block = id(state);
@@ -278,6 +406,7 @@ final class WorldAccess {
             reply.put("min", coords(min)); reply.put("max", coords(max));
             reply.put("fromGameTime", startedAt); reply.put("throughGameTime", world.getGameTime());
             reply.put("scannedCells", scanned); reply.put("requestedCells", volume);
+            reply.put("inspectedCells",inspectedCells); reply.put("paletteSkippedSections",skippedSections);
             reply.put("scanComplete", scanned == volume); reply.put("unloadedChunks", List.copyOf(missing));
             reply.put("matched", matches);
             if (meta != null) reply.put("group", meta);

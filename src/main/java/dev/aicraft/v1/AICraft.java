@@ -28,11 +28,15 @@ public final class AICraft implements ModInitializer {
     private final Map<MinecraftServer, Partner> partners = new IdentityHashMap<>();
 
     @Override public void onInitialize() {
+        WikiArchive.preload();
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, player, type) -> {
             String text = message.signedContent();
             if (!text.startsWith("@") || !allowed(player)) return true;
             player.level().getServer().execute(() -> {
-                if (allowed(player)) run(player, partner -> partner.say(player, mention(text)));
+                if (allowed(player)) {
+                    player.sendSystemMessage(Component.literal("[你] " + text));
+                    run(player, partner -> partner.say(player, mention(text)));
+                }
             });
             return false;
         });
@@ -41,6 +45,9 @@ public final class AICraft implements ModInitializer {
             if (partner == null) return;
             if (server.isPublished()) { partners.remove(server); partner.close(); }
             else partner.tick();
+        });
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            if (server.isSingleplayer() && !server.isPublished()) partners.computeIfAbsent(server, Partner::new);
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             var partner = partners.remove(server);
@@ -52,29 +59,62 @@ public final class AICraft implements ModInitializer {
                 if (partner != null) partner.recordBreak(actor, pos);
             }
         });
-        CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> dispatcher.register(Commands.literal("aicraft")
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> {
+            var commands=new AICraftCommands(registry,
+                    source -> commandVisible(source) ? partners.get(source.getServer()) : null,
+                    (source,group,input) -> command(source,(p,owner) -> {
+                        if (group.equals("machine")) p.machines(owner,input);
+                        else p.checkpoints(owner,input);
+                    }));
+            dispatcher.register(Commands.literal("aicraft")
                 .requires(AICraft::commandVisible)
                 .executes(ctx -> command(ctx.getSource(), Partner::status))
                 .then(Commands.literal("spawn").executes(ctx -> command(ctx.getSource(), Partner::spawn)))
                 .then(Commands.literal("status").executes(ctx -> command(ctx.getSource(), Partner::status)))
+                .then(Commands.literal("tasks").executes(ctx -> command(ctx.getSource(), Partner::tasks))
+                        .then(Commands.literal("reply").then(Commands.argument("id",StringArgumentType.word())
+                                .suggests(commands.tasks(false))
+                                .then(Commands.argument("text",StringArgumentType.greedyString())
+                                        .executes(ctx -> command(ctx.getSource(),(partner,player) -> partner.replyTask(player,
+                                                StringArgumentType.getString(ctx,"id"),StringArgumentType.getString(ctx,"text")))))))
+                        .then(Commands.literal("promote").then(Commands.argument("id",StringArgumentType.word())
+                                .suggests(commands.tasks(true))
+                                .executes(ctx -> command(ctx.getSource(),(partner,player) ->
+                                        partner.promoteTask(StringArgumentType.getString(ctx,"id"))))))
+                        .then(Commands.literal("remove").then(Commands.argument("id",StringArgumentType.word())
+                                .suggests(commands.tasks(false))
+                                .executes(ctx -> command(ctx.getSource(),(partner,player) ->
+                                        partner.removeTask(StringArgumentType.getString(ctx,"id")))))))
+                .then(Commands.literal("queue").then(Commands.argument("goal", StringArgumentType.greedyString())
+                        .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.enqueue(owner,StringArgumentType.getString(ctx,"goal"),false)))))
+                .then(Commands.literal("urgent").then(Commands.argument("goal", StringArgumentType.greedyString())
+                        .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.enqueue(owner,StringArgumentType.getString(ctx,"goal"),true)))))
                 .then(Commands.literal("stop").executes(ctx -> command(ctx.getSource(), Partner::stop)))
+                .then(Commands.literal("new").then(Commands.argument("goal", StringArgumentType.greedyString())
+                        .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.newGoal(owner, StringArgumentType.getString(ctx,"goal"))))))
                 .then(Commands.literal("resume").executes(ctx -> command(ctx.getSource(), Partner::resume))
-                        .then(Commands.argument("goal", StringArgumentType.word()).executes(ctx -> command(ctx.getSource(),
+                        .then(Commands.argument("goal", StringArgumentType.word()).suggests(commands.tasks(false)).executes(ctx -> command(ctx.getSource(),
                                 (p, owner) -> p.resume(owner, StringArgumentType.getString(ctx, "goal"))))))
                 .then(Commands.literal("terms").then(Commands.argument("text", StringArgumentType.greedyString())
                         .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.terms(owner, StringArgumentType.getString(ctx, "text"))))))
                 .then(Commands.literal("dismiss").executes(ctx -> command(ctx.getSource(), Partner::dismiss)))
                 .then(Commands.literal("learn").executes(ctx -> command(ctx.getSource(), Partner::learn)))
+                .then(Commands.literal("teach").then(Commands.argument("lesson",StringArgumentType.greedyString()).executes(
+                        ctx -> command(ctx.getSource(),(partner,owner) -> partner.teach(owner,StringArgumentType.getString(ctx,"lesson"))))))
                 .then(Commands.literal("skills").executes(ctx -> command(ctx.getSource(), Partner::skills)))
+                .then(commands.checkpoints())
+                .then(commands.machines())
                 .then(Commands.literal("config").executes(ctx -> configure(ctx.getSource())))
                 .then(Commands.literal("do")
                     .then(Commands.argument("tool", StringArgumentType.word())
+                        .suggests(commands.tools())
                         .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.direct(owner,
                                 StringArgumentType.getString(ctx, "tool"), new JsonObject())))
                         .then(Commands.argument("json", StringArgumentType.greedyString())
                             .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.direct(owner,
                                     StringArgumentType.getString(ctx, "tool"),
-                                    object(StringArgumentType.getString(ctx, "json"))))))))));
+                                    object(StringArgumentType.getString(ctx, "json")))))))));
+        });
     }
 
     private static JsonObject object(String input) {
@@ -111,7 +151,7 @@ public final class AICraft implements ModInitializer {
         if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {
             ModelSettings.open();
         } else {
-            reply(player, "请将 DeepSeek API 密钥单独写在 " + Model.keyFile() + " 的第一行。");
+            reply(player, "请将当前模型提供商的 API 密钥单独写在 " + Model.keyFile() + " 的第一行。");
         }
         return 1;
     }

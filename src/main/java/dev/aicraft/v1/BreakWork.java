@@ -244,6 +244,7 @@ final class BreakWork implements Work {
         return record;
     }
 
+    @Override public boolean yieldForDefense() { return navigate!=null && navigate.yieldForDefense(); }
     @Override public void cancel() {
         if (navigate != null) navigate.cancel();
         navigate = null;

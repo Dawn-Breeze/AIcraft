@@ -1,0 +1,228 @@
+package dev.aicraft.v1;
+
+import com.google.gson.JsonObject;
+import java.util.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Prediction;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.StackedItemContents;
+import net.minecraft.world.inventory.*;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.*;
+import net.minecraft.world.item.crafting.display.SlotDisplayContext;
+import net.minecraft.world.level.block.Blocks;
+
+/** One vanilla result-slot pickup per craft. Only its cursor stack is eligible for ejection. */
+public final class CraftWork implements Work {
+    private static final Map<Player,CraftWork> collectors=new WeakHashMap<>();
+    private final RobotBody body;
+    private final ServerPlayer actor;
+    private final ServerLevel world;
+    private final BlockPos table;
+    private Navigation walk;
+    private final String output, recipeId, delivery;
+    private final JsonObject components;
+    private final int amount, waitLimit;
+    private final boolean pickup;
+    private Choice choice;
+    private AbstractCraftingMenu menu;
+    private ItemEntity accepting;
+    private int waiting, crafted, kept, dropped, pickedUp;
+    private boolean ownsMenu;
+    private boolean ownsGrid;
+
+    private record Choice(RecipeHolder<?> holder,CraftingRecipe recipe,ItemStack display,int available) {}
+
+    static void register(Tools tools) {
+        String options="pos recipe components pickup";
+        tools.register("craft.plan","按当前存档工作台配方查询。output 为物品 ID，amount 为要生产的件数。pos 是工作台坐标，省略使用随身 2x2；pickup=true 把脚边掉落物样本计入材料估算。","output amount",options,
+                (body,args) -> Work.immediate(() -> new CraftWork(body,args).plan()));
+        tools.register("craft.execute","使用原版网格配方生产至少 amount 件 output。delivery=inventory 入包或 drop 向前抛出新产物。需要工作台请传 pos。pickup=true 按需拾取脚边原料，idleTicks 指定断料时等补给的上限。返回实际合成、入包与抛出数量。","output amount delivery",options+" idleTicks",CraftWork::new);
+    }
+
+    CraftWork(RobotBody body,JsonObject args) {
+        this.body=body; actor=body.player(); world=actor.level();
+        output=Tools.optionalId(args,"output"); recipeId=Tools.optionalId(args,"recipe");
+        amount=Tools.integer(args.get("amount"),"amount",1,65536);
+        delivery=args.has("delivery") ? Tools.string(args,"delivery",16) : "inventory";
+        if (!Set.of("inventory","drop").contains(delivery)) throw new IllegalArgumentException("DELIVERY_EXPECTED_INVENTORY_OR_DROP");
+        pickup=args.has("pickup") && Tools.bool(args,"pickup");
+        waitLimit=args.has("idleTicks") ? Tools.integer(args.get("idleTicks"),"idleTicks",0,12000) : pickup ? 60 : 0;
+        components=Tools.components(args);
+        table=args.has("pos") ? Tools.position(args,"pos") : null;
+    }
+
+    private List<ItemEntity> ground(java.util.function.Predicate<ItemEntity> filter,int max) {
+        var result=new ArrayList<ItemEntity>();
+        world.getEntities(EntityTypeTest.forClass(ItemEntity.class),actor.getBoundingBox().inflate(1,.5,1),filter,result,max);
+        return result;
+    }
+    private Choice select() {
+        var inventory=new StackedItemContents();
+        actor.getInventory().fillStackedContents(inventory);
+        if (pickup) for (var entity:ground(e->!e.hasPickUpDelay(),64)) inventory.accountSimpleStack(entity.getItem());
+        var ctx=SlotDisplayContext.fromLevel(world);
+        Choice best=null;
+        int width=table==null ? 2 : 3;
+        for (var holder:world.recipeAccess().getRecipes()) {
+            if (!(holder.value() instanceof CraftingRecipe r) || r.placementInfo().isImpossibleToPlace()) continue;
+            String id=holder.id().identifier().toString();
+            if (recipeId!=null && !recipeId.equals(id)) continue;
+            if (r instanceof ShapedRecipe shaped && (shaped.getWidth()>width || shaped.getHeight()>width)
+                    || r.placementInfo().ingredients().size()>width*width) continue;
+            for (var entry:r.display()) {
+                var stack=entry.result().resolveForFirstStack(ctx);
+                if (stack.isEmpty() || !output.equals(WorldAccess.item(stack)) || !ItemFacts.matches(world,stack,components)) continue;
+                int available=inventory.getBiggestCraftableStack(r,Math.ceilDiv(amount,stack.getCount()),null);
+                if (best==null || available>best.available || available==best.available && id.compareTo(best.holder.id().identifier().toString())<0)
+                    best=new Choice(holder,r,stack,available);
+            }
+        }
+        return best;
+    }
+    private Receipt plan() {
+        choice=select();
+        if (choice==null) return stop("NO_PLACEABLE_RECIPE_FOR_GRID");
+        var requirements=choice.recipe.placementInfo().ingredients().stream().map(i ->
+                i.items().limit(12).map(h -> h.unwrapKey().orElseThrow().identifier().toString()).toList()).toList();
+        return Receipt.verified(Map.of("recipe",choice.holder.id().identifier().toString(),"perCraft",choice.display.getCount(),
+                "craftsNeeded",Math.ceilDiv(amount,choice.display.getCount()),"availableCraftsCappedAtGoal",choice.available,
+                "gridWidth",table==null?2:3,"ingredientChoicesPerSlotSample",requirements,"includesGroundSample",pickup));
+    }
+
+    public static boolean deferPickup(Player player,ItemEntity entity) {
+        CraftWork job=collectors.get(player);
+        return job!=null && job.accepting!=entity;
+    }
+    private void collect() {
+        var ingredients=choice.recipe.placementInfo().ingredients();
+        // Leave abundant ingredients on the ground so they cannot fill every free backpack slot.
+        var available=new HashMap<net.minecraft.world.item.Item,Integer>();
+        for (var s:actor.getInventory().getNonEquipmentItems())
+            if (!s.isEmpty()) available.merge(s.getItem(),s.getCount(),Integer::sum);
+        for (var entity:ground(e -> !e.hasPickUpDelay() && available.getOrDefault(e.getItem().getItem(),0)<ingredients.size()
+                && ingredients.stream().anyMatch(i->i.test(e.getItem())),32)) {
+            var stack=entity.getItem().copy();
+            if (available.getOrDefault(stack.getItem(),0)>=ingredients.size()) continue;
+            int before=count(stack);
+            accepting=entity;
+            try { entity.playerTouch(actor); }
+            finally { accepting=null; }
+            int received=Math.max(0,count(stack)-before);
+            pickedUp+=received;
+            available.merge(stack.getItem(),received,Integer::sum);
+        }
+    }
+    private int count(ItemStack stack) {
+        return actor.getInventory().getNonEquipmentItems().stream().filter(s->ItemStack.isSameItemSameComponents(s,stack)).mapToInt(ItemStack::getCount).sum();
+    }
+    private boolean roomFor(ItemStack outputStack,List<ItemStack> remainders) {
+        var slots=actor.getInventory().getNonEquipmentItems().stream().map(ItemStack::copy).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        var incoming=new ArrayList<>(remainders);
+        if (delivery.equals("inventory")) incoming.add(outputStack);
+        for (var stack:incoming) {
+            int left=stack.getCount();
+            for (int i=0;i<slots.size() && left>0;i++) {
+                var s=slots.get(i);
+                if (!s.isEmpty() && !ItemStack.isSameItemSameComponents(s,stack)) continue;
+                int n=Math.min(left,stack.getMaxStackSize()-s.getCount());
+                slots.set(i,stack.copyWithCount(s.getCount()+n));
+                left-=n;
+            }
+            if (left>0) return false;
+        }
+        return true;
+    }
+
+    @Override public Receipt tick() {
+        if (world!=actor.level() || actor!=body.player()) return stop("BODY_CHANGED");
+        if (menu==null) {
+            if (actor.containerMenu!=actor.inventoryMenu || !actor.inventoryMenu.getCarried().isEmpty()) return stop("MENU_BUSY");
+            if (pickup || delivery.equals("drop")) collectors.put(actor,this);
+            if (walk==null && table!=null) walk=new Navigation(body,table,Navigation.Mode.TOUCH,"minecraft:crafting_table");
+            if (walk!=null) {
+                var arrival=walk.tick();
+                if (arrival==null || !arrival.state().equals("verified")) return arrival;
+            }
+            choice=select();
+            if (choice==null) return stop("NO_PLACEABLE_RECIPE_FOR_GRID");
+            if (table!=null) {
+                var state=WorldAccess.state(world,table);
+                if (state==null || !state.is(Blocks.CRAFTING_TABLE) || !world.mayInteract(actor,table)) return stop("TABLE_UNAVAILABLE");
+                var provider=state.getMenuProvider(world,table);
+                if (provider==null || actor.openMenu(provider).isEmpty()) return stop("TABLE_OPEN_FAILED");
+                ownsMenu=true;
+            }
+            if (!(actor.containerMenu instanceof AbstractCraftingMenu crafting)) return stop("EXPECTED_CRAFTING_MENU");
+            menu=crafting;
+            if (menu.getInputGridSlots().stream().anyMatch(Slot::hasItem)) return stop("GRID_ALREADY_IN_USE");
+            ownsGrid=true;
+        }
+        if (actor.containerMenu!=menu || !menu.stillValid(actor) || !menu.getCarried().isEmpty()) return stop("MENU_CHANGED");
+        // Bound work per server tick, including continuous feed from dispensers.
+        for (int batch=0;batch<4 && crafted<amount;batch++) {
+            var stock=new StackedItemContents();
+            actor.getInventory().fillStackedContents(stock);
+            if (!stock.canCraft(choice.recipe,null)) {
+                if (waiting==0 || waiting%5==0) {
+                    if (pickup) collect();
+                    stock.clear();
+                    actor.getInventory().fillStackedContents(stock);
+                }
+                if (!stock.canCraft(choice.recipe,null)) return waiting++<waitLimit ? null : stop("MATERIAL_FEED_EXHAUSTED");
+            }
+            waiting=0;
+            menu.handlePlacement(false,false,choice.holder,world,actor.getInventory());
+            var result=menu.getResultSlot();
+            var stack=result.getItem().copy();
+            if (stack.isEmpty() || !output.equals(WorldAccess.item(stack)) || !ItemFacts.matches(world,stack,components))
+                return stop("RESULT_MISMATCH");
+            var grid=menu.getInputGridSlots().stream().map(Slot::getItem).toList();
+            var input=CraftingInput.of(menu.getGridWidth(),menu.getGridHeight(),grid);
+            if (!choice.recipe.matches(input,world) || !ItemStack.matches(choice.recipe.assemble(input),stack))
+                return stop("RECIPE_CHANGED");
+            if (!roomFor(stack,choice.recipe.getRemainingItems(input))) return stop("INVENTORY_FULL");
+            menu.clicked(result.index,0,ContainerInput.PICKUP,actor);
+            var cursor=menu.getCarried();
+            if (!ItemStack.matches(stack,cursor)) return stop("RESULT_TAKE_UNCONFIRMED");
+            crafted+=cursor.getCount();
+            if (delivery.equals("drop")) {
+                var emitted=actor.drop(cursor.copy(),false,Prediction.SERVER_ONLY);
+                if (emitted==null) return stop("DROP_FAILED");
+                dropped+=cursor.getCount();
+                menu.setCarried(ItemStack.EMPTY);
+            } else {
+                int n=cursor.getCount();
+                actor.getInventory().add(cursor);
+                kept+=n-cursor.getCount();
+                if (!cursor.isEmpty()) return stop("INVENTORY_FULL");
+                menu.setCarried(ItemStack.EMPTY);
+            }
+            for (Slot slot:menu.getInputGridSlots()) if (slot.hasItem()) {
+                menu.clicked(slot.index,0,ContainerInput.QUICK_MOVE,actor);
+                if (slot.hasItem()) return stop("REMAINDER_NEEDS_SPACE");
+            }
+        }
+        return crafted>=amount ? Receipt.verified(progress()) : null;
+    }
+    private Receipt stop(String reason) {
+        return crafted>0 || pickedUp>0 ? Receipt.partial(reason,progress()) : Receipt.blocked(reason,progress());
+    }
+    @Override public Object progress() {
+        return Map.of("output",output,"requested",amount,"recipe",choice==null?"":choice.holder.id().identifier().toString(),
+                "crafted",crafted,"stored",kept,"ejected",dropped,"pickedUpIngredients",pickedUp,"idleTicks",waiting,"delivery",delivery);
+    }
+    @Override public void cancel() {
+        collectors.remove(actor,this);
+        if (walk!=null) walk.cancel();
+        if (ownsGrid && !ownsMenu && actor.containerMenu==menu && menu.getCarried().isEmpty()) {
+            for (Slot slot:menu.getInputGridSlots()) if (slot.hasItem())
+                menu.clicked(slot.index,0,ContainerInput.QUICK_MOVE,actor);
+        }
+        if (ownsMenu && actor.containerMenu==menu) actor.closeContainer();
+    }
+}

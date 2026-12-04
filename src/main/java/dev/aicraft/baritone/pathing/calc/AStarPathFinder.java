@@ -52,9 +52,12 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
     private final BinaryHeapOpenSet openSet = new BinaryHeapOpenSet();
     private final double[] bestHeuristicSoFar = new double[COEFFICIENTS.length];
     private final MutableMoveResult res = new MutableMoveResult();
+    private final java.util.Set<net.minecraft.world.level.ChunkPos> unloaded = new java.util.LinkedHashSet<>();
     private int numNodes;
     private boolean initialized;
     private boolean resolved;
+    private boolean exploreFrontier;
+    private PathNode frontier;
     private Optional<IPath> result = Optional.empty();
 
     /**
@@ -93,8 +96,13 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
             for (Moves moves : allMoves) {
                 int newX = currentNode.x + moves.xOffset;
                 int newZ = currentNode.z + moves.zOffset;
-                if (!calcContext.isLoaded(newX, newZ) || !calcContext.getBaritone().allowsPathPosition(newX, newZ)) continue;
+                if (!calcContext.getBaritone().allowsPathPosition(newX,newZ)) continue;
                 if (!moves.dynamicXZ && !worldBorder.entirelyContains(newX, newZ)) {
+                    continue;
+                }
+                if (!loaded(newX,newZ)) {
+                    if (exploreFrontier && currentNode.previous!=null && (frontier==null
+                            || currentNode.estimatedCostToGoal<frontier.estimatedCostToGoal)) frontier=currentNode;
                     continue;
                 }
                 if (currentNode.y + moves.yOffset > maxY || currentNode.y + moves.yOffset < minY) {
@@ -116,7 +124,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                             actionCost));
                 }
                 // check destination after verifying it's not COST_INF -- some movements return COST_INF without adjusting the destination
-                if (res.y < minY || res.y > maxY || !calcContext.isLoaded(res.x, res.z)
+                if (res.y < minY || res.y > maxY || !loaded(res.x,res.z)
                         || !calcContext.getBaritone().allowsPathPosition(res.x, res.z)
                         || moves.dynamicXZ && !worldBorder.entirelyContains(res.x, res.z)) {
                     continue;
@@ -170,11 +178,25 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
             }
         }
         if (cancelRequested) return resolve(Optional.empty());
-        if (openSet.isEmpty() || numNodes == MAX_NODES) return resolve(bestSoFar(false, numNodes));
+        if (openSet.isEmpty() || numNodes==MAX_NODES) {
+            var best=bestSoFar(false,numNodes);
+            if (best.isEmpty() && frontier!=null) return resolve(Optional.of(new Path(realStart,startNode,frontier,numNodes,goal,calcContext)));
+            return resolve(best);
+        }
         return false;
     }
 
     public int visitedNodes() { return numNodes; }
+    public boolean exhaustedNodeBudget() { return numNodes>=MAX_NODES; }
+    public void exploreFrontier(boolean enabled) { exploreFrontier=enabled; }
+
+    public java.util.List<net.minecraft.world.level.ChunkPos> unloadedChunks() { return java.util.List.copyOf(unloaded); }
+
+    private boolean loaded(int x,int z) {
+        if (calcContext.isLoaded(x,z)) return true;
+        if (unloaded.size()<40) unloaded.add(new net.minecraft.world.level.ChunkPos(x>>4,z>>4));
+        return false;
+    }
 
     private boolean resolve(Optional<IPath> path) {
         result = path;

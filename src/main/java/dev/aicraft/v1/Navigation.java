@@ -20,6 +20,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.state.BlockState;
 
 final class Navigation implements Work {
     enum Mode { FEET, NEAR, TOP, TOUCH }
@@ -32,6 +34,7 @@ final class Navigation implements Work {
     private final Mode mode;
     private final String expectedBlock;
     private final Direction face;
+    private Vec3 localHit;
     private final Baritone engine;
     private final int generation;
     private final int radius, vertical;
@@ -39,9 +42,19 @@ final class Navigation implements Work {
     private PathExecutor path;
     private Goal goal;
     private BlockPos lastPrefix, blocker, searchStart;
+    private BlockState lastTargetState;
     private String issue;
     private int ticks, stable, segments, retries, nodes;
     private BlockHitResult contact;
+    private boolean captureSamples;
+    private boolean exploreFrontier;
+    private boolean traversalOnly;
+    private boolean targetSampled;
+    private int waitingAtFrontier;
+    private int invalidations;
+    private List<BlockPos> samples=List.of();
+    private List<ChunkPos> unloadedChunks=List.of();
+    private final java.util.Map<BlockPos,BlockState> pathStates=new LinkedHashMap<>();
 
     Navigation(RobotBody body, BlockPos target, Mode mode, String expectedBlock) {
         this(body, target, mode, expectedBlock, null);
@@ -62,31 +75,75 @@ final class Navigation implements Work {
 
     static Mode mode(String name) { return Mode.valueOf(name.toUpperCase(Locale.ROOT)); }
     BlockHitResult contact() { return contact; }
+    Navigation captureSamples() { captureSamples=true; return this; }
+    Navigation exploreFrontier() { exploreFrontier=true; return this; }
+    Navigation traversalOnly() { traversalOnly=true; return this; }
+    List<BlockPos> reachableSamples() { return samples; }
+    void aimAt(Vec3 local) { localHit=local; }
+    private BlockHitResult contactFrom(Vec3 eye) {
+        if (localHit==null) return WorldAccess.contact(actor,eye,target,face);
+        var point=Vec3.atLowerCornerOf(target).add(localHit);
+        var end=point.add(point.subtract(eye).normalize().scale(.002));
+        if (eye.distanceTo(point)>actor.blockInteractionRange() || !WorldAccess.loadedRay(world,eye,end)) return null;
+        var hit=world.clip(new net.minecraft.world.level.ClipContext(eye,end,net.minecraft.world.level.ClipContext.Block.OUTLINE,
+                net.minecraft.world.level.ClipContext.Fluid.NONE,actor));
+        return hit.getType()==net.minecraft.world.phys.HitResult.Type.BLOCK && hit.getBlockPos().equals(target) &&
+                (face==null || hit.getDirection()==face) && hit.getLocation().distanceToSqr(point)<.003 ? hit : null;
+    }
 
     @Override public Receipt tick() {
         if (!body.online() || body.generation() != generation || actor.level() != world || !actor.isAlive()) {
             return finish("BODY_CHANGED");
         }
         if (++ticks > 20 * 90) return finish("NAVIGATION_TIMEOUT");
-        var state = WorldAccess.state(world, target);
-        if (state == null) return finish("TARGET_UNLOADED_OR_OUTSIDE");
-        if (expectedBlock != null && !expectedBlock.equals(WorldAccess.id(state))) return finish("TARGET_CHANGED");
-        if (mode != Mode.FEET && state.isAir()) return finish("TARGET_IS_AIR");
+        if (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)) return finish("TARGET_OUTSIDE_WORLD");
         if (actor.blockPosition().distSqr(target) > 256 * 256) return finish("TARGET_OUT_OF_RANGE");
+        var state = WorldAccess.state(world, target);
+        if (state==null && !exploreFrontier) return finish("TARGET_UNLOADED");
+        engine.traversalOnly(traversalOnly || state==null);
+        if (state!=null && expectedBlock!=null && !expectedBlock.equals(WorldAccess.id(state))) return finish("TARGET_CHANGED");
+        if (state!=null && (mode==Mode.TOUCH || mode==Mode.TOP) && state.isAir()) return finish("TARGET_IS_AIR");
+        if (state!=null && mode==Mode.FEET && state.getFluidState().isEmpty()) {
+            var below=WorldAccess.state(world,target.below());
+            if (below!=null && below.getCollisionShape(world,target.below()).isEmpty()
+                    && state.getCollisionShape(world,target).isEmpty())
+                return finish("TARGET_HAS_NO_SUPPORT");
+        }
+        if (targetSampled && (geometryChanged(lastTargetState,state,target)
+                || mode==Mode.TOUCH && lastTargetState!=state)) {
+            if (!invalidate("TARGET_STATE_UPDATED")) return finish("NAVIGATION_STALLED");
+            waitingAtFrontier=0;
+        }
+        lastTargetState=state;
+        targetSampled=true;
         var pathing = engine.getPathingBehavior();
         pathing.prepareTick();
-        if (atGoal()) {
+        if (waitingAtFrontier!=0) {
+            if (unloadedChunks.stream().anyMatch(this::loaded)) {
+                waitingAtFrontier=0;
+                unloadedChunks=List.of();
+                goal=null;
+                lastPrefix=null;
+                issue="FRONTIER_CHUNK_LOADED";
+            } else return ticks-waitingAtFrontier>=20 ? finish("UNLOADED_FRONTIER") : null;
+        }
+        if (state!=null && atGoal()) {
             engine.stop();
             if (++stable >= 3) return finish(null);
             return null;
         }
         stable = 0;
         if (path != null) {
+            if (ticks%3==0 && remainingPathChanged()) {
+                return invalidate("PATH_BLOCK_UPDATED") ? null : finish("NAVIGATION_STALLED");
+            }
             path.onTick();
             if (path.failed() || path.finished()) {
                 issue = path.failed() ? path.failure() : "SEGMENT_ENDED";
                 if (path.failed()) blocker = path.failurePosition();
                 path = null;
+                pathStates.clear();
+                if (blocker!=null) goal=null;
                 engine.stop();
                 if (++retries > 6) return finish("NAVIGATION_STALLED");
             } else {
@@ -104,32 +161,93 @@ final class Navigation implements Work {
             if (++retries > 6) return finish("NAVIGATION_STALLED");
         }
         if (search == null) {
-            if (goal == null) goal = makeGoal();
+            if (goal==null) goal=state==null ? new GoalBlock(mode==Mode.TOP?target.above():target) : makeGoal();
             if (goal == null) return finish("NO_INTERACTION_STANCE");
             if (segments >= 12) return finish("SEGMENT_BUDGET");
             pathing.setStart(feet);
             var calculation = pathing.secretInternalGetCalculationContext();
             search = new AStarPathFinder(feet, feet.x, feet.y, feet.z, goal, new Favoring(null, calculation), calculation);
+            search.exploreFrontier(exploreFrontier);
             searchStart = feet;
             pathing.setSearch(search);
+        } else if (ticks%4==0 && search.unloadedChunks().stream().anyMatch(this::loaded)) {
+            return invalidate("SEARCH_CHUNK_LOADED") ? null : finish("NAVIGATION_STALLED");
         }
         if (!search.advance(2_000_000L)) return null;
         var result = search.calculate(0, 0);
+        boolean nodeBudgetReached=search.exhaustedNodeBudget();
         nodes += search.visitedNodes();
+        if (captureSamples) samples=search.reachableSamples(16);
+        var missing=new java.util.LinkedHashSet<>(search.unloadedChunks().stream().filter(chunk->!loaded(chunk)).toList());
+        if (state==null) missing.add(new ChunkPos(target.getX()>>4,target.getZ()>>4));
+        unloadedChunks=List.copyOf(missing);
         search = null;
         pathing.setSearch(null);
         var route = result.getPath().orElse(null);
         if (route == null || route.length() < 2) {
             issue = result.getType().name();
-            return finish(result.getType() == PathCalculationResult.Type.EXCEPTION ? "PATH_SEARCH_ERROR" : "NO_ROUTE");
+            if (result.getType()!=PathCalculationResult.Type.EXCEPTION && exploreFrontier && !unloadedChunks.isEmpty()) {
+                waitingAtFrontier=ticks;
+                return null;
+            }
+            if (result.getType()==PathCalculationResult.Type.EXCEPTION) return finish("PATH_SEARCH_ERROR");
+            return finish(nodeBudgetReached ? "SEARCH_BUDGET" : "NO_ROUTE");
         }
         if (result.getType() == PathCalculationResult.Type.SUCCESS_SEGMENT && route.getDest().equals(lastPrefix)) {
+            if (exploreFrontier && !unloadedChunks.isEmpty()) {
+                waitingAtFrontier=ticks;
+                return null;
+            }
             return finish("NO_NEW_PREFIX");
         }
         lastPrefix = route.getDest();
         path = new PathExecutor(pathing, route);
+        pathStates.clear();
+        remainingPathChanged();
         segments++;
         return null;
+    }
+
+    private boolean loaded(ChunkPos chunk) {
+        return world.getChunkSource().getChunkNow(chunk.x(),chunk.z())!=null;
+    }
+
+    private boolean invalidate(String reason) {
+        cancel();
+        contact=null;
+        goal=null;
+        lastPrefix=null;
+        blocker=null;
+        issue=reason;
+        return ++invalidations<=16;
+    }
+
+    private boolean remainingPathChanged() {
+        var positions=path.getPath().positions();
+        var next=new LinkedHashMap<BlockPos,BlockState>();
+        int start=Math.clamp(path.getPosition(),0,positions.size());
+        for (int i=start;i<Math.min(positions.size(),start+5);i++) {
+            var pos=positions.get(i);
+            for (var offset : List.of(pos.below(),pos,pos.above())) {
+                var state=WorldAccess.state(world,offset);
+                next.put(offset,state);
+                if (!pathStates.containsKey(offset)) continue;
+                var previous=pathStates.get(offset);
+                // A door kept in the same position is still handled by Baritone's current movement.
+                if (previous!=null && state!=null && previous.is(state.getBlock())
+                        && state.getBlock() instanceof net.minecraft.world.level.block.DoorBlock) continue;
+                if (geometryChanged(previous,state,offset)) return true;
+            }
+        }
+        pathStates.clear();
+        pathStates.putAll(next);
+        return false;
+    }
+
+    private boolean geometryChanged(BlockState before,BlockState after,BlockPos pos) {
+        if (before==after) return false;
+        if (before==null || after==null || !before.is(after.getBlock()) || before.getFluidState()!=after.getFluidState()) return true;
+        return !before.getCollisionShape(world,pos).toAabbs().equals(after.getCollisionShape(world,pos).toAabbs());
     }
 
     private boolean atGoal() {
@@ -139,7 +257,7 @@ final class Navigation implements Work {
             case NEAR -> near(actor.blockPosition());
             case TOP -> actor.getOnPos().equals(target);
             case TOUCH -> {
-                contact = WorldAccess.contact(actor, actor.getEyePosition(), target, face);
+                contact = contactFrom(actor.getEyePosition());
                 if (contact != null) body.lookAt(contact.getLocation());
                 yield contact != null;
             }
@@ -148,6 +266,15 @@ final class Navigation implements Work {
 
     private Goal makeGoal() {
         if (mode == Mode.FEET || mode == Mode.TOP) return new GoalBlock(mode == Mode.TOP ? target.above() : target);
+        var positions = stances();
+        return positions.isEmpty() ? null : new GoalComposite(positions.stream().limit(24).map(GoalBlock::new).toArray(Goal[]::new));
+    }
+
+    List<BlockPos> stances() {
+        if (mode==Mode.FEET || mode==Mode.TOP) {
+            var point=mode==Mode.TOP?target.above():target;
+            return WorldAccess.standable(world,actor,point)?List.of(point):List.of();
+        }
         var positions = new ArrayList<BlockPos>();
         int reach = mode == Mode.NEAR ? radius : 4, height = mode == Mode.NEAR ? vertical : 3;
         for (var pos : BlockPos.betweenClosed(target.offset(-reach, -height, -reach), target.offset(reach, height, reach))) {
@@ -157,10 +284,10 @@ final class Navigation implements Work {
                 continue;
             }
             var eye = Vec3.atBottomCenterOf(pos).add(0, actor.getEyeHeight(), 0);
-            if (WorldAccess.contact(actor, eye, target, face) != null) positions.add(pos.immutable());
+            if (contactFrom(eye) != null) positions.add(pos.immutable());
         }
         positions.sort(Comparator.comparingDouble(actor.blockPosition()::distSqr));
-        return positions.isEmpty() ? null : new GoalComposite(positions.stream().limit(24).map(GoalBlock::new).toArray(Goal[]::new));
+        return positions;
     }
 
     private boolean near(BlockPos feet) {
@@ -182,6 +309,7 @@ final class Navigation implements Work {
             evidence.put("vertical", vertical);
         }
         evidence.put("feet", WorldAccess.coords(actor.blockPosition()));
+        evidence.put("blocksMoved",Math.sqrt(actor.blockPosition().distSqr(origin)));
         if (actor.onGround()) {
             var support = actor.getOnPos();
             var state = WorldAccess.state(actor.level(), support);
@@ -192,16 +320,26 @@ final class Navigation implements Work {
         if (lastPrefix != null) evidence.put("prefixEnd", WorldAccess.coords(lastPrefix));
         if (blocker != null) evidence.put("blocker", WorldAccess.coords(blocker));
         if (issue != null) evidence.put("lastPathIssue", issue);
+        if (!unloadedChunks.isEmpty()) evidence.put("unloadedChunks",unloadedChunks.stream()
+                .map(chunk->List.of(chunk.x(),chunk.z())).toList());
         if (contact != null) evidence.put("face", contact.getDirection().getName());
         if (failure == null) return Receipt.verified(evidence);
-        return segments > 0 && !actor.blockPosition().equals(origin)
+        return !actor.blockPosition().equals(origin)
                 ? Receipt.partial(failure, evidence) : Receipt.blocked(failure, evidence);
     }
 
     @Override public void cancel() {
         if (search != null) search.cancel();
         search = null;
+        path=null;
+        pathStates.clear();
         engine.getPathingBehavior().setSearch(null);
         engine.stop();
+    }
+    @Override public boolean yieldForDefense() {
+        cancel();
+        path=null; goal=null; blocker=null; lastPrefix=null;
+        stable=0; retries=0; segments=0; ticks=0; waitingAtFrontier=0; invalidations=0;
+        return true;
     }
 }

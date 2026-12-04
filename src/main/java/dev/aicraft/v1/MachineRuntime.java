@@ -1,0 +1,921 @@
+package dev.aicraft.v1;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.LeverBlock;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.Vec3;
+
+/** Owns timed machine runs and the acknowledgement of their alarms on the server thread. */
+final class MachineRuntime {
+    private static final int ALERT_INTERVAL = 600;
+    private static final int MAX_STEPS = 24;
+    private final MinecraftServer server;
+    private final Journal journal;
+    private final Path directory;
+    private final MachineCheckpoints checkpoints;
+    private final Knowledge knowledge;
+    private final Map<String, Machine> machines = new LinkedHashMap<>();
+    private JsonObject pendingDetail;
+    private long tick;
+
+    MachineRuntime(MinecraftServer server, Journal journal, Path world, Knowledge knowledge) {
+        this.server = server;
+        this.journal = journal;
+        this.knowledge = knowledge;
+        directory = world.resolve("machines");
+        checkpoints = new MachineCheckpoints(server, directory);
+        pendingDetail=MachineFiles.read(directory.resolve("pending-detail.json"));
+        if (!Files.isDirectory(directory)) return;
+        try (var files = Files.newDirectoryStream(directory, "machine-*.json")) {
+            for (Path file : files) {
+                try {
+                    String stem = file.getFileName().toString();
+                    String id = MachineFiles.id(stem.substring(8, stem.length() - 5));
+                    var machine = new Machine(id, MachineFiles.read(file));
+                    machines.put(id, machine);
+                    if (machine.transitioning()) {
+                        machine.state("unknown");
+                        alarm(machine, "RUN_INTERRUPTED", Map.of("step", stepIndex(machine)));
+                    }
+                } catch (RuntimeException invalid) {
+                    AICraft.LOG.warn("event=machine_file_invalid file={}", file.getFileName(), invalid);
+                }
+            }
+        } catch (IOException error) {
+            throw new IllegalStateException("无法读取存档机器目录。", error);
+        }
+    }
+
+    void register(Tools tools) {
+        tools.register("machine.list", "查当前存档机器 ID、名称、位置、运行状态和待处理故障。可按名称或 ID 搜索。", "", "query",
+                (robot, args) -> Work.immediate(() -> Work.Receipt.verified(Map.of("machines",
+                        summaries(args.has("query") ? Tools.string(args, "query", 80) : "", 24)))));
+        tools.register("machine.status", "读取一台机器的运行阶段、检查点状态、最近证据和待处理故障。", "id", "",
+                (robot, args) -> Work.immediate(() -> Work.Receipt.verified(status(require(Tools.string(args, "id", 48))))));
+        tools.register("machine.stock", "按机器 ID 或中文名盘点补充和收集区域，分别统计散装、盒装和满盒。", "id", "",
+                (robot,args) -> Work.immediate(() -> Work.Receipt.verified(stock(require(Tools.string(args,"id",80))))));
+        tools.register("machine.ask","在机器教学中询问一个缺失的可选区域，field 取 supplies 或 products，允许玩家回答无。",
+                "id field","",(robot,args) -> Work.immediate(() -> Work.Receipt.blocked("REQUIRES_PLAYER_TEACHING")));
+        tools.register("machine.run", "按已登记机器的本地流程启动或停机。operation 取 start 或 stop。", "id operation", "",
+                (robot, args) -> Work.immediate(() -> Work.Receipt.blocked("USE_MACHINE_RUN_AS_GOAL_TOOL")));
+        tools.register("machine.teach", "按 ID 和中文名登记或补全机器。锚点可选；资料不足时返回缺项。",
+                "", "id name pos dimension on off supplies products completeAutomation",
+                (robot, args) -> Work.immediate(() -> Work.Receipt.blocked("REQUIRES_PLAYER_TEACHING")));
+    }
+
+    Object checkpointCommand(ServerPlayer player, String input) {
+        return checkpoints.command(player, input, id -> machines.values().stream().anyMatch(machine ->
+                machine.bindings().has(id) || machine.data.has("watchRules") && machine.data.getAsJsonObject("watchRules").has(id)));
+    }
+
+    Object command(ServerPlayer player, String input) {
+        var words=input.strip().split("\\s+",2);
+        String action=words[0];
+        String target=words.length==2 ? words[1].strip() : "";
+        if (input.isBlank() || action.equals("list")) return summaries(target,100);
+        if (target.isEmpty()) throw new IllegalArgumentException("用法 /aicraft machine add|set|show|start|stop|alert|remove <id> …");
+        var fields=target.split("\\s+",2);
+        String rest=fields.length==2 ? fields[1] : "";
+        String reference=fields[0];
+        if (target.startsWith("\"") || target.startsWith("“")) {
+            int end=target.indexOf(target.startsWith("\"") ? '"' : '”',1);
+            if (end>0) {
+                reference=target.substring(1,end);
+                rest=target.substring(end+1).strip();
+            }
+        }
+        if (action.equals("add")) {
+            String id=MachineFiles.id(reference);
+            String name=rest.isBlank() ? "" : machineName(rest);
+            var existing=match(id,name);
+            if (existing!=null && existing.data.has("nameConfirmed")) return status(existing);
+            if (name.isBlank()) throw new IllegalArgumentException("新增机器请同时填写 ID 和中文名称。");
+            if (existing!=null) return change(player,existing,"name "+name);
+            var machine = fresh(player, id);
+            machine.data.addProperty("name", name);
+            machine.data.addProperty("nameConfirmed", true);
+            commit(machine);
+            machines.put(id, machine);
+            return status(machine);
+        }
+        var machine=require(Set.of("show","status","start","stop","stock","remove").contains(action) ? target : reference);
+        return switch (action) {
+            case "show", "status" -> {
+                var result=status(machine);
+                result.put("on",machine.data.getAsJsonArray("on"));
+                result.put("off",machine.data.getAsJsonArray("off"));
+                result.put("delay",machine.data.get("warmup"));
+                result.put("normalTimeout",integer(machine.data,"normalTimeout",0));
+                yield result;
+            }
+            case "start", "stop" -> {
+                begin(machine, action, null);
+                yield status(machine);
+            }
+            case "stock" -> stock(machine);
+            case "ask" -> ask(machine.id,rest).evidence();
+            case "set" -> change(player, machine, rest);
+            case "alert" -> acknowledge(machine, rest);
+            case "remove" -> {
+                if (!machine.state().equals("stopped") || machine.externalRunning || machine.data.has("alert")) {
+                    throw new IllegalArgumentException("机器需要确认停机并处理故障后才能删除。");
+                }
+                try { Files.deleteIfExists(path(machine.id)); }
+                catch (IOException failure) { throw new IllegalStateException("无法删除机器配置。", failure); }
+                machines.remove(machine.id);
+                if (machine.id.equals(string(pendingDetail,"id",""))) clearDetail();
+                yield Map.of("removed", machine.id);
+            }
+            default -> throw new IllegalArgumentException("未知机器指令。");
+        };
+    }
+
+    Map<String,String> suggestions() {
+        var result=new java.util.TreeMap<String,String>();
+        machines.values().forEach(machine -> result.put(machine.id,machine.name()));
+        return result;
+    }
+
+    Map<String,String> checkpointSuggestions() { return checkpoints.suggestions(); }
+
+    Map<String,String> boundCheckpointSuggestions(String machineId) {
+        var machine=match(machineId,machineId);
+        if (machine==null) return Map.of();
+        var result=checkpoints.suggestions();
+        result.keySet().retainAll(machine.bindings().keySet());
+        return result;
+    }
+
+    boolean respond(ServerPlayer player, String text) {
+        var parts = text.strip().replaceFirst("[。！？]+$", "").split("\\s+", 2);
+        String action = switch (parts[0]) {
+            case "关闭机器", "停机" -> "stop";
+            case "忽略故障", "忽略" -> "ignore";
+            case "移交故障", "移交" -> "handoff";
+            default -> "";
+        };
+        if (action.isEmpty()) return false;
+        var faults = machines.values().stream().filter(machine -> machine.data.has("alert")).toList();
+        if (faults.isEmpty()) return false;
+        String suffix = parts.length == 2 ? parts[1].strip() : "";
+        Machine selected = faults.size() == 1 && (suffix.isBlank() || action.equals("handoff")) ? faults.getFirst() : null;
+        for (var machine : faults) {
+            String key=suffix.equals(machine.id) || suffix.startsWith(machine.id+" ") ? machine.id : machine.name();
+            if (suffix.equals(key) || suffix.startsWith(key+" ")) {
+                selected = machine;
+                suffix = suffix.substring(key.length()).strip();
+                break;
+            }
+        }
+        if (selected == null) {
+            if (action.equals("stop") && !suffix.isBlank()) return false;
+            throw new IllegalArgumentException("请在故障处理动作后写机器 ID。");
+        }
+        AICraft.reply(player,AICraft.JSON.toJson(acknowledge(selected, action + (suffix.isBlank() ? "" : " " + suffix))));
+        return true;
+    }
+
+    Work.Receipt ask(String id,String field) {
+        var machine=require(id);
+        if (!Set.of("supplies","products").contains(field)) throw new IllegalArgumentException("可询问 supplies 或 products。");
+        if (machine.data.has(field)) return Work.Receipt.verified(Map.of("id",machine.id,"configured",true,"field",field,
+                "value",machine.data.get(field)));
+        String subject=field.equals("supplies") ? "消耗品补充" : "产物收集";
+        String question=machine.name()+" 的"+subject+"区域在哪？请给两个角点坐标"+(field.equals("supplies")?"、消耗品名和最低数量":"")
+                +"，没有就回复 @无。";
+        var detail=AICraft.JSON.toJsonTree(Map.of("id",machine.id,"field",field)).getAsJsonObject();
+        saveDetail(detail);
+        return Work.Receipt.partial("MACHINE_DETAIL_REQUESTED",Map.of("id",machine.id,"question",question));
+    }
+
+    boolean acceptNoDetail(ServerPlayer player,String input) {
+        if (!pendingDetail.has("id") || !Set.of("无","没有","none").contains(input.strip().replaceFirst("[。！]+$",""))) return false;
+        String id=pendingDetail.get("id").getAsString(), field=pendingDetail.get("field").getAsString();
+        var machine=machines.get(id);
+        if (machine==null) { clearDetail(); return false; }
+        change(player,machine,field+" 无");
+        AICraft.reply(player,"已记录 "+machine.name()+" 没有"+(field.equals("supplies")?"消耗品补充":"产物收集")+"区域。");
+        return true;
+    }
+
+    String detailFollowup(String input) {
+        if (!pendingDetail.has("id") || input.strip().matches("^(去|走|导航|开启|关闭|帮我).*$")) return "";
+        long coordinates=java.util.regex.Pattern.compile("(?<![\\w.])-?\\d+(?![\\w.])").matcher(input).results().limit(6).count();
+        if (coordinates<6) return "";
+        return "补充已询问的机器 "+pendingDetail.get("id").getAsString()+" 的 "+pendingDetail.get("field").getAsString()
+                +" 区域。用 machine.teach 写入，除非玩家指明另一台机器。玩家原话："+input;
+    }
+
+    private void saveDetail(JsonObject detail) {
+        MachineFiles.write(directory.resolve("pending-detail.json"),detail);
+        pendingDetail=detail;
+    }
+
+    private void clearDetail() { saveDetail(new JsonObject()); }
+
+    private void resolveDetail(Machine machine,Set<String> fields) {
+        if (machine.id.equals(string(pendingDetail,"id","")) && fields.contains(string(pendingDetail,"field",""))) clearDetail();
+    }
+
+    private Machine fresh(ServerPlayer player, String id) {
+        if (machines.size() >= 64) throw new IllegalArgumentException("存档已经达到 64 台机器。");
+        var data = new JsonObject();
+        data.addProperty("name", id);
+        data.addProperty("dimension", WorldAccess.dimension(player.level()));
+        data.add("anchor", AICraft.JSON.toJsonTree(WorldAccess.coords(player.blockPosition())));
+        data.add("on", new JsonArray());
+        data.add("off", new JsonArray());
+        data.add("checkpoints", new JsonObject());
+        data.addProperty("warmup", 100);
+        data.addProperty("revision", 1);
+        data.addProperty("state", "stopped");
+        return new Machine(id, data);
+    }
+
+    private Object change(ServerPlayer player, Machine machine, String input) {
+        var options = input.strip().split("\\s+", 2);
+        String value = options.length == 2 ? options[1] : "";
+        var next = machine.data.deepCopy();
+        switch (options[0]) {
+            case "name" -> {
+                String name=machineName(value);
+                var existing=match("",name);
+                if (existing!=null && existing!=machine) throw new IllegalArgumentException("这个中文名已注册为 "+existing.id);
+                next.addProperty("name", name);
+                next.addProperty("nameConfirmed", true);
+            }
+            case "anchor" -> {
+                next.add("anchor", AICraft.JSON.toJsonTree(WorldAccess.coords(position(value))));
+                next.addProperty("dimension", WorldAccess.dimension(player.level()));
+                next.addProperty("anchorConfirmed", true);
+            }
+            case "delay" -> next.addProperty("warmup", ticks(value, true));
+            case "dimension" -> {
+                var level=MachineFiles.level(server,value.strip());
+                if (level==null) throw new IllegalArgumentException("机器维度不可用。");
+                next.addProperty("dimension",WorldAccess.dimension(level));
+            }
+            case "normal_timeout" -> next.addProperty("normalTimeout", ticks(value, true));
+            case "supplies", "products" -> {
+                if (emptyZone(value)) next.add(options[0],com.google.gson.JsonNull.INSTANCE);
+                else next.add(options[0],MachineInventory.command(player.level(),knowledge,value,options[0].equals("supplies")));
+            }
+            case "on", "off" -> {
+                if (value.equals("clear")) next.add(options[0], new JsonArray());
+                else if (value.startsWith("add ")) {
+                    var steps = next.getAsJsonArray(options[0]);
+                    if (steps.size() >= MAX_STEPS) throw new IllegalArgumentException("每个流程最多 24 步。");
+                    steps.add(step(value.substring(4)).text());
+                } else throw new IllegalArgumentException("流程用 on|off add <步骤> 或 on|off clear。");
+            }
+            case "checkpoint" -> {
+                var tokens = value.split("\\s+");
+                var bindings = next.getAsJsonObject("checkpoints");
+                if (tokens.length == 3 && tokens[0].equals("add") && Set.of("running","normal", "error").contains(tokens[1])) {
+                    String id = MachineFiles.id(tokens[2]);
+                    checkpoints.definition(id);
+                    if (!bindings.has(id) && bindings.size() >= 16) throw new IllegalArgumentException("每台机器最多 16 个检查点。");
+                    bindings.addProperty(id, tokens[1]);
+                } else if (tokens.length == 2 && tokens[0].equals("remove")) bindings.remove(MachineFiles.id(tokens[1]));
+                else throw new IllegalArgumentException("用法 checkpoint add running|normal|error <id> 或 checkpoint remove <id>。");
+            }
+            default -> throw new IllegalArgumentException("可设置 name、on、off、dimension、checkpoint、supplies、products、delay、normal_timeout。");
+        }
+        update(machine, next);
+        resolveDetail(machine,Set.of(options[0]));
+        return status(machine);
+    }
+
+    Work.Receipt teach(ServerPlayer player, JsonObject args, String instruction, String lessonDimension) {
+        String id=args.has("id") ? Tools.string(args,"id",80) : "";
+        String name=args.has("name") ? machineName(Tools.string(args,"name",80)) : "";
+        var existing=match(id,name);
+        boolean created=existing==null;
+        if (created && (id.isBlank() || name.isBlank())) {
+            var missing=new ArrayList<String>();
+            if (id.isBlank()) missing.add("机器 ID");
+            if (name.isBlank()) missing.add("机器中文名");
+            return Work.Receipt.partial("MACHINE_IDENTITY_INCOMPLETE",Map.of("missing",missing,"saved",false));
+        }
+        var machine=created ? fresh(player,MachineFiles.id(id)) : existing;
+        var next = machine.data.deepCopy();
+        if (created) next.addProperty("dimension",lessonDimension);
+        if (!name.isBlank() && (created || !machine.data.has("nameConfirmed"))) {
+            next.addProperty("name",name);
+            next.addProperty("nameConfirmed", true);
+        }
+        if (args.has("pos")) {
+            next.add("anchor", AICraft.JSON.toJsonTree(WorldAccess.coords(Tools.position(args, "pos"))));
+            next.addProperty("anchorConfirmed", true);
+        }
+        if (args.has("dimension")) {
+            String dimension=Tools.string(args,"dimension",96);
+            if (MachineFiles.level(server,dimension)==null) throw new IllegalArgumentException("机器维度不可用。");
+            if (!dimension.equals(lessonDimension) && !instruction.contains(dimension) && !namedDimension(instruction,dimension)) {
+                throw new IllegalArgumentException("请提供机器所在维度的 ID。");
+            }
+            next.addProperty("dimension",dimension);
+        }
+        for (String zone : List.of("supplies","products")) {
+            if (!args.has(zone)) continue;
+            var raw=args.get(zone);
+            if (raw.isJsonNull() || raw.isJsonPrimitive() && emptyZone(raw.getAsString())) {
+                next.add(zone,com.google.gson.JsonNull.INSTANCE);
+            } else {
+                if (!raw.isJsonObject()) throw new IllegalArgumentException("区域请给 min、max 和物品列表，或明确填无。");
+                var definition=raw.getAsJsonObject();
+                String dimension=definition.has("dimension") ? Tools.string(definition,"dimension",96) : next.get("dimension").getAsString();
+                var level=MachineFiles.level(server,dimension);
+                if (level==null) throw new IllegalArgumentException("库存区域维度不可用。");
+                next.add(zone,MachineInventory.prepare(level,knowledge,definition,zone.equals("supplies")));
+            }
+        }
+        for (String phase : List.of("on", "off")) {
+            if (!args.has(phase)) continue;
+            var steps = args.getAsJsonArray(phase);
+            if (steps == null || steps.size() > MAX_STEPS) throw new IllegalArgumentException("流程步骤过多。");
+            var saved = new JsonArray();
+            for (var raw : steps) {
+                Step action = step(raw.getAsString());
+                if (action.kind().equals("command") && !taughtCommand(instruction, action.command())) {
+                    throw new IllegalArgumentException("假人指令必须是玩家教学中原样给出的整条 /player 命令。");
+                }
+                saved.add(action.text());
+            }
+            next.add(phase, saved);
+        }
+        update(machine, next);
+        if (created) machines.put(machine.id, machine);
+        resolveDetail(machine,args.keySet());
+        var missing=missing(machine);
+        boolean automation=args.has("on") || args.has("off") || args.has("completeAutomation") && Tools.bool(args,"completeAutomation");
+        var result=Map.of("id", machine.id, "revision", machine.data.get("revision").getAsInt(), "saved", true,
+                "registered", machine.data.has("nameConfirmed"), "automationReady",missing.isEmpty(),"missing",missing);
+        return !automation || missing.isEmpty() ? Work.Receipt.verified(result) : Work.Receipt.partial("MACHINE_TEACH_INCOMPLETE",result);
+    }
+
+    private static boolean emptyZone(String value) { return value.equals("无") || value.equalsIgnoreCase("none"); }
+
+    private Map<String,Object> stock(Machine machine) {
+        var result=new LinkedHashMap<String,Object>();
+        result.put("id",machine.id);
+        for (String zone : List.of("supplies","products")) {
+            result.put(zone,hasZone(machine,zone) ? MachineInventory.read(server,machine.data.getAsJsonObject(zone))
+                    : machine.data.has(zone) ? "none" : "unspecified");
+        }
+        return result;
+    }
+
+    private static boolean hasZone(Machine machine,String name) {
+        return machine.data.has(name) && machine.data.get(name).isJsonObject();
+    }
+
+    private static boolean namedDimension(String instruction,String dimension) {
+        return switch (dimension) {
+            case "minecraft:overworld" -> instruction.contains("主世界");
+            case "minecraft:the_nether" -> instruction.contains("下界") || instruction.contains("地狱");
+            case "minecraft:the_end" -> instruction.contains("末地");
+            default -> false;
+        };
+    }
+
+    private static boolean taughtCommand(String instruction, String command) {
+        int index = instruction.indexOf(command);
+        while (index >= 0) {
+            int end = index + command.length();
+            if (end == instruction.length() || "\r\n。；;，、".indexOf(instruction.charAt(end)) >= 0) return true;
+            index = instruction.indexOf(command, index + 1);
+        }
+        return false;
+    }
+
+    private void update(Machine machine, JsonObject next) {
+        next.addProperty("revision", machine.data.get("revision").getAsInt() + 1);
+        if (machine.data.has("run") && !machine.data.has("shutdownPlan")) {
+            next.add("shutdownPlan", machine.data.getAsJsonArray("off").deepCopy());
+        }
+        MachineFiles.write(path(machine.id), next);
+        machine.data = next;
+    }
+
+    Work operation(String id, String operation, String task, boolean canStopFault) {
+        var machine = require(id);
+        if (operation.equals("stop") && machine.data.has("alert") && !canStopFault) {
+            return Work.immediate(() -> Work.Receipt.blocked("FAULT_REQUIRES_PLAYER_DECISION", status(machine)));
+        }
+        return new Work() {
+            private String run;
+            @Override public Receipt tick() {
+                if (operation.equals("start") && machine.externalRunning && !machine.transitioning()
+                        && !machine.state().equals("running")) return Receipt.verified(status(machine));
+                if (run == null) {
+                    try { run = begin(machine, operation, task); }
+                    catch (SupplyUnavailable shortage) { return Receipt.blocked(shortage.code,shortage.report); }
+                }
+                if (!run.equals(string(machine.data, "run", ""))) return Receipt.partial("MACHINE_RUN_SUPERSEDED", status(machine));
+                if (machine.transitioning()) return null;
+                boolean completed = operation.equals("start") ? machine.state().equals("running") : machine.state().equals("stopped");
+                return completed ? Receipt.verified(status(machine)) : Receipt.partial("MACHINE_OPERATION_UNCONFIRMED", status(machine));
+            }
+            @Override public boolean yieldForDefense() { return true; }
+            @Override public boolean allowsTransit(String dimension) { return true; }
+        };
+    }
+
+    private String begin(Machine machine, String operation, String task) {
+        if (!operation.equals("start") && !operation.equals("stop")) throw new IllegalArgumentException("机器动作应为 start 或 stop。");
+        boolean starting = operation.equals("start");
+        if (starting && machine.externalRunning && !machine.transitioning()) return string(machine.data,"run","");
+        if ((starting && Set.of("starting", "running").contains(machine.state())) ||
+                (!starting && (machine.state().equals("stopping") || machine.state().equals("stopped") && !machine.externalRunning)
+                        && machine.data.has("run"))) {
+            return string(machine.data, "run", "");
+        }
+        if (starting && (!machine.state().equals("stopped") || machine.data.has("alert"))) {
+            throw new IllegalArgumentException("机器状态需要先处理或确认停机。");
+        }
+        if (starting && !missing(machine).isEmpty()) throw new IllegalArgumentException("机器仍是草稿，缺少 " + String.join("、",missing(machine)));
+        if (starting && hasZone(machine,"supplies")) {
+            var stock=MachineInventory.read(server,machine.data.getAsJsonObject("supplies"));
+            if (!stock.ready()) throw new SupplyUnavailable(stock);
+        }
+        var level = MachineFiles.level(server, string(machine.data, starting ? "dimension" : "runDimension",
+                machine.data.get("dimension").getAsString()));
+        if (level == null) throw new IllegalArgumentException("机器维度不可用。");
+        var steps = machine.data.getAsJsonArray(starting ? "on" : machine.data.has("shutdownPlan") ? "shutdownPlan" : "off");
+        if (steps.isEmpty()) throw new IllegalArgumentException("尚未设置机器的" + (starting ? "开机" : "关机") + "流程。");
+        for (var raw : steps) step(raw.getAsString());
+        String run = java.util.UUID.randomUUID().toString();
+        if (starting) {
+            var rules = new JsonObject();
+            machine.bindings().entrySet().forEach(binding -> {
+                var rule = checkpoints.definition(binding.getKey());
+                rule.addProperty("polarity", binding.getValue().getAsString());
+                rules.add(binding.getKey(), rule);
+            });
+            machine.data.add("watchRules", rules);
+            machine.data.add("shutdownPlan", machine.data.getAsJsonArray("off").deepCopy());
+            machine.data.addProperty("runDimension", WorldAccess.dimension(level));
+            if (machine.data.has("anchorConfirmed")) machine.data.add("runAnchor",machine.data.getAsJsonArray("anchor").deepCopy());
+            else machine.data.remove("runAnchor");
+            machine.data.addProperty("runWarmup", machine.data.get("warmup").getAsInt());
+            machine.data.addProperty("runNormalTimeout", integer(machine.data, "normalTimeout", 0));
+        }
+        machine.data.addProperty("run", run);
+        machine.data.addProperty("runRevision", machine.data.get("revision").getAsInt());
+        if (task != null) machine.data.addProperty("task", task);
+        else machine.data.remove("task");
+        machine.data.add("runSteps", steps.deepCopy());
+        machine.data.addProperty("index", 0);
+        machine.data.remove("pendingStep");
+        machine.state(starting ? "starting" : "stopping");
+        machine.due = tick;
+        machine.lastStepTick = tick;
+        machine.commandDue = tick;
+        machine.waitDeadline = 0;
+        machine.monitoringSince = -1;
+        machine.normalMissingSince = -1;
+        machine.watches.clear();
+        machine.externalRunning=false;
+        machine.seenRunningMarker=false;
+        machine.verified = false;
+        commit(machine);
+        event(machine, starting ? "start" : "stop", Map.of("run", run));
+        return run;
+    }
+
+    void cancelTask(String task) {
+        for (var machine : machines.values()) {
+            if (!task.equals(string(machine.data, "task", "")) || !Set.of("starting", "running", "unknown").contains(machine.state())) continue;
+            try { begin(machine, "stop", null); }
+            catch (IllegalArgumentException failure) {
+                machine.state("unknown");
+                alarm(machine, "STOP_UNAVAILABLE", Map.of("reason", failure.getMessage()));
+            }
+        }
+    }
+
+    void tick() {
+        tick++;
+        checkpoints.tick(tick);
+        for (var machine : machines.values()) {
+            try {
+                if (machine.transitioning() && tick >= machine.due) execute(machine);
+                if (machine.state().equals("running")) monitor(machine);
+                else if (!machine.transitioning()) monitorExternal(machine);
+                remind(machine);
+            } catch (RuntimeException failure) {
+                AICraft.LOG.warn("event=machine_tick_failed machine={}", machine.id, failure);
+                machine.state("unknown");
+                try { alarm(machine, "MACHINE_RUNTIME_FAILED", Map.of("reason", String.valueOf(failure.getMessage()))); }
+                catch (RuntimeException storageFailure) { AICraft.LOG.error("event=machine_alarm_save_failed machine={}", machine.id, storageFailure); }
+            }
+        }
+        SessionFeed.machines(machines.values().stream().filter(machine -> !machine.state().equals("stopped")
+                        || machine.externalRunning || machine.data.has("alert"))
+                .map(machine -> new SessionFeed.Machine(machine.id, machine.name(), visibleState(machine), machine.verified, machine.data.has("alert"))).toList(),
+                checkpoints.pinned());
+    }
+
+    private void execute(Machine machine) {
+        int index = stepIndex(machine);
+        var steps = machine.data.getAsJsonArray("runSteps");
+        if (index >= steps.size()) {
+            boolean started = machine.state().equals("starting");
+            machine.state(started ? "running" : "stopped");
+            machine.data.remove("pendingStep");
+            machine.data.remove("runSteps");
+            if (!started) {
+                machine.data.remove("task");
+                machine.data.remove("watchRules");
+                machine.data.remove("shutdownPlan");
+                machine.data.remove("alert");
+                machine.data.remove("ignored");
+                machine.passiveResumeAt=tick+200;
+            } else machine.due = machine.lastStepTick + integer(machine.data, "runWarmup", 100);
+            commit(machine);
+            event(machine, started ? "started" : "stopped", Map.of("steps", index));
+            return;
+        }
+        var action = step(steps.get(index).getAsString());
+        if (action.kind().equals("wait")) {
+            machine.due = machine.lastStepTick + action.waitTicks();
+            advance(machine, index, machine.due);
+            return;
+        }
+        if (action.kind().equals("command") && tick < machine.commandDue) {
+            machine.due = machine.commandDue;
+            return;
+        }
+        var world = MachineFiles.level(server, string(machine.data, "runDimension", machine.data.get("dimension").getAsString()));
+        if (world == null || action.pos() != null && WorldAccess.state(world, action.pos()) == null) {
+            if (machine.waitDeadline == 0) machine.waitDeadline = tick + 200;
+            if (tick < machine.waitDeadline) return;
+            throw new IllegalStateException("控制点区块不可用。");
+        }
+        machine.data.addProperty("pendingStep", index);
+        commit(machine);
+        switch (action.kind()) {
+            case "command" -> {
+                var anchor=machine.data.has("runAnchor") ? Tools.position(machine.data,"runAnchor") : null;
+                runCommand(world, anchor, action.command());
+                machine.commandDue = tick + 20;
+            }
+            case "lever" -> {
+                var state = WorldAccess.state(world, action.pos());
+                if (!(state.getBlock() instanceof LeverBlock lever)) throw new IllegalStateException("控制点已不是拉杆。");
+                if (state.getValue(BlockStateProperties.POWERED) != action.powered()) lever.pull(state, world, action.pos(), null);
+                var verified = WorldAccess.state(world, action.pos());
+                if (verified == null || !verified.hasProperty(BlockStateProperties.POWERED)
+                        || verified.getValue(BlockStateProperties.POWERED) != action.powered()) throw new IllegalStateException("拉杆状态未确认。");
+            }
+            case "button" -> {
+                var state = WorldAccess.state(world, action.pos());
+                if (!(state.getBlock() instanceof ButtonBlock button)) throw new IllegalStateException("控制点已不是按钮。");
+                if (state.getValue(BlockStateProperties.POWERED)) throw new IllegalStateException("按钮已激活，无法确认本次按压。");
+                button.press(state, world, action.pos(), null);
+                var verified = WorldAccess.state(world, action.pos());
+                if (verified == null || !verified.hasProperty(BlockStateProperties.POWERED)
+                        || !verified.getValue(BlockStateProperties.POWERED)) throw new IllegalStateException("按钮状态未确认。");
+            }
+            default -> throw new IllegalStateException("未知机器动作。");
+        }
+        event(machine, "step", Map.of("index", index, "kind", action.kind()));
+        advance(machine, index, tick);
+    }
+
+    private void advance(Machine machine, int index, long finished) {
+        machine.data.addProperty("index", index + 1);
+        machine.data.remove("pendingStep");
+        machine.waitDeadline = 0;
+        machine.lastStepTick = finished;
+        commit(machine);
+    }
+
+    private void runCommand(ServerLevel world, BlockPos anchor, String command) {
+        var result = new boolean[1];
+        var origin=server.createCommandSourceStack().withLevel(world);
+        if (anchor!=null) origin=origin.withPosition(Vec3.atBottomCenterOf(anchor));
+        var source = origin.withSuppressedOutput()
+                .withCallback((success, value) -> result[0] = success);
+        String raw = command.substring(1);
+        var parsed = server.getCommands().getDispatcher().parse(raw, source);
+        try { Commands.validateParseResults(parsed); }
+        catch (CommandSyntaxException invalid) {
+            throw new IllegalStateException("假人命令无法执行，请核对 Carpet 命令和权限。", invalid);
+        }
+        server.getCommands().performCommand(parsed, raw);
+        if (!result[0]) throw new IllegalStateException("假人命令未返回成功。");
+    }
+
+    private static final class SupplyUnavailable extends IllegalArgumentException {
+        final String code;
+        final Map<String,Object> report;
+        SupplyUnavailable(MachineInventory.Report stock) {
+            super((stock.complete() ? "开机前确认消耗品不足 " : "补充区域未完整加载，暂无法确认消耗品 ")
+                    + stock.requirements().stream().filter(row -> !row.enough()).toList());
+            code=stock.complete() ? "MACHINE_SUPPLIES_SHORT" : "MACHINE_SUPPLIES_UNCONFIRMED";
+            report=Map.of("inventory",stock,"reason",getMessage());
+        }
+    }
+
+    private void monitor(Machine machine) {
+        if (!machine.data.has("watchRules") || tick < machine.due) return;
+        var rules = machine.data.getAsJsonObject("watchRules");
+        if (machine.monitoringSince < 0) {
+            machine.monitoringSince = tick;
+            rules.entrySet().forEach(entry -> machine.watches.put(entry.getKey(), checkpoints.watch(entry.getValue().getAsJsonObject())));
+        }
+        boolean normals = false;
+        boolean allNormal = true;
+        boolean covered = true;
+        boolean markers=false, markerActive=false, markerCovered=true;
+        String fault = "";
+        for (var entry : machine.watches.entrySet()) {
+            var watch = entry.getValue();
+            watch.tick(tick);
+            String polarity=rules.getAsJsonObject(entry.getKey()).get("polarity").getAsString();
+            if (polarity.equals("running")) {
+                markers=true;
+                markerActive|=watch.active();
+                markerCovered&=watch.known();
+            } else if (polarity.equals("normal")) {
+                normals = true;
+                allNormal &= watch.active();
+                covered &= watch.known();
+            } else if (watch.active() && fault.isEmpty()) fault = entry.getKey();
+        }
+        machine.seenRunningMarker|=markerActive;
+        if (markers && markerCovered && !markerActive && machine.seenRunningMarker) {
+            machine.state("stopped");
+            machine.verified=false;
+            machine.passiveResumeAt=tick+20;
+            commit(machine);
+            event(machine,"observed_stop",Map.of());
+            return;
+        }
+        machine.verified = normals && allNormal && fault.isEmpty();
+        int deadline = integer(machine.data, "runNormalTimeout", 0);
+        if (!normals || !covered || allNormal) machine.normalMissingSince = -1;
+        else if (machine.normalMissingSince < 0) machine.normalMissingSince = tick;
+        if (fault.isEmpty() && deadline > 0 && machine.normalMissingSince >= 0 && tick - machine.normalMissingSince >= deadline) {
+            fault = "NORMAL_TIMEOUT";
+        }
+        if (!fault.isEmpty() && !fault.equals(string(machine.data, "ignored", ""))) {
+            var watch = machine.watches.get(fault);
+            alarm(machine, fault, watch == null ? Map.of() : watch.snapshot());
+        }
+        if (fault.isEmpty() && machine.data.has("ignored")) {
+            machine.data.remove("ignored");
+            commit(machine);
+        }
+    }
+
+    private void monitorExternal(Machine machine) {
+        if (tick<machine.passiveResumeAt || machine.bindings().isEmpty()) {
+            machine.externalRunning=false;
+            machine.verified=false;
+            return;
+        }
+        boolean marker=false, activeMarker=false, normals=false, activeNormal=false, allNormal=true;
+        String fault="";
+        for (var entry : machine.bindings().entrySet()) {
+            var watch=checkpoints.live(entry.getKey());
+            boolean active=watch!=null && watch.active();
+            switch (entry.getValue().getAsString()) {
+                case "running" -> { marker=true; activeMarker|=active; }
+                case "normal" -> { normals=true; activeNormal|=active; allNormal&=active; }
+                case "error" -> { if (active && fault.isEmpty()) fault=entry.getKey(); }
+                default -> { }
+            }
+        }
+        machine.externalRunning=marker ? activeMarker : activeNormal;
+        machine.verified=machine.externalRunning && normals && allNormal && fault.isEmpty();
+        if (machine.externalRunning && !fault.isEmpty() && !fault.equals(string(machine.data,"ignored",""))) {
+            alarm(machine,fault,checkpoints.live(fault).snapshot());
+        }
+        if (fault.isEmpty() && machine.data.has("ignored") && !machine.data.has("alert")) {
+            machine.data.remove("ignored");
+            commit(machine);
+        }
+    }
+
+    private Object acknowledge(Machine machine, String input) {
+        if (!machine.data.has("alert")) throw new IllegalArgumentException("这台机器没有待处理故障。");
+        var options = input.strip().split("\\s+", 2);
+        switch (options[0]) {
+            case "stop" -> begin(machine, "stop", null);
+            case "ignore", "handoff" -> {
+                if (options[0].equals("handoff") && options.length < 2) throw new IllegalArgumentException("请填写移交对象或处理说明。");
+                String note=options.length==2 ? text(options[1],120) : "";
+                var alert = machine.data.getAsJsonObject("alert");
+                machine.data.addProperty("ignored", alert.get("reason").getAsString());
+                machine.data.remove("alert");
+                alert.addProperty("resolution", options[0]);
+                if (!note.isEmpty()) alert.addProperty("note", note);
+                machine.data.add("lastAlert", alert);
+                commit(machine);
+                event(machine, "resolved", Map.of("resolution", options[0]));
+            }
+            default -> throw new IllegalArgumentException("用法 /aicraft machine alert <id> stop|ignore|handoff <说明>。");
+        }
+        return status(machine);
+    }
+
+    private void alarm(Machine machine, String reason, Map<String, Object> evidence) {
+        var prior = machine.data.getAsJsonObject("alert");
+        if (prior != null && (prior.get("reason").getAsString().equals(reason) || machine.state().equals("running"))) return;
+        machine.data.add("alert", AICraft.JSON.toJsonTree(Map.of("reason", reason, "evidence", evidence)));
+        commit(machine);
+        machine.nextReminder = tick;
+        event(machine, "alert", Map.of("reason", reason));
+    }
+
+    private void remind(Machine machine) {
+        if (!machine.data.has("alert") || tick < machine.nextReminder) return;
+        var players = server.getPlayerList().getPlayers();
+        for (var player : players) {
+            if (server.isSingleplayerOwner(player.nameAndId())) AICraft.reply(player, "机器 " + machine.name() + " 故障 "
+                    + machine.data.getAsJsonObject("alert").get("reason").getAsString()
+                    + "。用 /aicraft machine alert " + machine.id + " stop|ignore|handoff 处理。");
+        }
+        machine.nextReminder = tick + ALERT_INTERVAL;
+    }
+
+    List<Map<String, Object>> summaries(String query, int limit) {
+        String term=normalizeName(query);
+        return machines.values().stream()
+                .filter(machine -> machine.id.contains(term) || normalizeName(machine.name()).contains(term))
+                .sorted(java.util.Comparator.comparing(machine -> !machine.data.has("alert")))
+                .limit(limit).map(machine -> summary(machine)).toList();
+    }
+
+    private Map<String, Object> summary(Machine machine) {
+        var missing=missing(machine);
+        var summary=new LinkedHashMap<String,Object>();
+        summary.put("id",machine.id);
+        summary.put("name",machine.name());
+        summary.put("dimension",machine.data.get("dimension"));
+        if (machine.data.has("anchorConfirmed")) summary.put("anchor",machine.data.get("anchor"));
+        summary.put("state",visibleState(machine));
+        summary.put("verified",machine.verified);
+        summary.put("registered",machine.data.has("nameConfirmed"));
+        summary.put("automationReady",missing.isEmpty());
+        summary.put("missing",missing);
+        summary.put("alert",machine.data.has("alert") ? machine.data.getAsJsonObject("alert").get("reason").getAsString() : "");
+        return summary;
+    }
+
+    private static String visibleState(Machine machine) { return machine.externalRunning && !machine.transitioning() ? "observed_running" : machine.state(); }
+
+    private static List<String> missing(Machine machine) {
+        var missing=new ArrayList<String>();
+        if (!machine.data.has("nameConfirmed")) missing.add("机器名称");
+        if (machine.data.getAsJsonArray("on").isEmpty()) missing.add("开机步骤");
+        if (machine.data.getAsJsonArray("off").isEmpty()) missing.add("关机步骤");
+        return List.copyOf(missing);
+    }
+
+    private Map<String, Object> status(Machine machine) {
+        var result = new LinkedHashMap<>(summary(machine));
+        result.put("revision", machine.data.get("revision"));
+        result.put("step", stepIndex(machine));
+        if (machine.transitioning() || machine.state().equals("running") && machine.monitoringSince < 0) {
+            result.put("waitTicks",Math.max(0,machine.due-tick));
+        }
+        result.put("hasStart", !machine.data.getAsJsonArray("on").isEmpty());
+        result.put("hasStop", !machine.data.getAsJsonArray("off").isEmpty());
+        result.put("bindings", machine.bindings());
+        var monitoring = new LinkedHashMap<String, Object>();
+        if (machine.state().equals("running")) machine.watches.forEach((id, watch) -> monitoring.put(id, watch.snapshot()));
+        else machine.bindings().keySet().forEach(id -> {
+            var watch=checkpoints.live(id);
+            if (watch!=null) monitoring.put(id,watch.snapshot());
+        });
+        result.put("checks", monitoring);
+        for (String zone : List.of("supplies","products")) {
+            result.put(zone,hasZone(machine,zone) ? machine.data.getAsJsonObject(zone) : machine.data.has(zone) ? "none" : "unspecified");
+        }
+        if (machine.data.has("alert")) result.put("fault", machine.data.getAsJsonObject("alert"));
+        if (machine.data.has("lastAlert")) result.put("lastResolution", machine.data.getAsJsonObject("lastAlert"));
+        return result;
+    }
+
+    private void event(Machine machine, String kind, Map<String, ?> details) {
+        var data = new LinkedHashMap<String, Object>(details);
+        data.put("id", machine.id);
+        data.put("name", machine.name());
+        data.put("state", machine.state());
+        journal.append("machine/" + kind, string(machine.data, "task", ""), data);
+        if (kind.equals("alert")) SessionFeed.publish(null, "machine/alert", "机器故障 · " + machine.name() + " · " + details.get("reason"));
+    }
+
+    private static String text(String value, int maximum) {
+        String clean = value.strip();
+        if (clean.isEmpty() || clean.length() > maximum) throw new IllegalArgumentException("文本长度须在 1 至 " + maximum + " 字之间。");
+        return clean;
+    }
+
+    private static int ticks(String value, boolean zero) {
+        int number = Integer.parseInt(value);
+        if (number < (zero ? 0 : 1) || number > 72000) throw new IllegalArgumentException("时间超出允许范围。");
+        return number;
+    }
+
+    private static BlockPos position(String value) {
+        var fields = value.split("\\s+");
+        if (fields.length != 3) throw new IllegalArgumentException("请填写三个整型坐标 x y z。");
+        return new BlockPos(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), Integer.parseInt(fields[2]));
+    }
+
+    private static Step step(String input) {
+        String value = text(input, 480);
+        var split = value.split("\\s+", 3);
+        if (split.length < 2) throw new IllegalArgumentException("步骤须指定 wait、lever、button 或 command。");
+        return switch (split[0]) {
+            case "wait" -> new Step("wait", ticks(value.substring(5).strip(), false), null, false, "", value);
+            case "button" -> new Step("button", 0, position(value.substring(7).strip()), false, "", value);
+            case "lever" -> {
+                if (split.length != 3 || !Set.of("on", "off").contains(split[1])) {
+                    throw new IllegalArgumentException("拉杆步骤用 lever on|off x y z。");
+                }
+                yield new Step("lever", 0, position(split[2]), split[1].equals("on"), "", value);
+            }
+            case "command" -> {
+                String raw = value.substring(8).strip();
+                if (!raw.matches("/player\\s+[A-Za-z0-9_]{1,16}\\s+[^\\r\\n]+")) {
+                    throw new IllegalArgumentException("假人步骤用 command /player <名称> <原始命令>。");
+                }
+                yield new Step("command", 0, null, false, raw, value);
+            }
+            default -> throw new IllegalArgumentException("未知机器步骤 " + split[0]);
+        };
+    }
+
+    private record Step(String kind, int waitTicks, BlockPos pos, boolean powered, String command, String text) {}
+
+    private static int integer(JsonObject data, String key, int fallback) { return data.has(key) ? data.get(key).getAsInt() : fallback; }
+    private static String string(JsonObject data, String key, String fallback) { return data.has(key) ? data.get(key).getAsString() : fallback; }
+    private static int stepIndex(Machine machine) { return integer(machine.data, "index", 0); }
+    private Path path(String id) { return directory.resolve("machine-" + id + ".json"); }
+    private void commit(Machine machine) { MachineFiles.write(path(machine.id), machine.data); }
+
+    private Machine require(String id) {
+        var machine = match(id,id);
+        if (machine == null) throw new IllegalArgumentException("找不到机器 " + id);
+        return machine;
+    }
+
+    private Machine match(String id,String name) {
+        var byId=machines.get(normalizeName(id));
+        String normalized=normalizeName(name);
+        var matches=machines.values().stream().filter(machine -> machine.data.has("nameConfirmed") && !normalized.isEmpty()
+                && normalizeName(machine.name()).equals(normalized)).toList();
+        if (matches.size()>1 && byId==null) throw new IllegalArgumentException("存在同名机器，请按机器 ID 选择。");
+        var byName=matches.size()==1 ? matches.getFirst() : null;
+        if (byId!=null && byName!=null && byId!=byName) throw new IllegalArgumentException("机器 ID 和中文名分别对应不同的记录。");
+        if (byId!=null && byId.data.has("nameConfirmed") && !normalized.isEmpty() && !normalized.equals(normalizeName(id))
+                && !normalizeName(byId.name()).equals(normalized)) throw new IllegalArgumentException("已登记的机器名称为 "+byId.name()+"，请确认对应机器。");
+        return byId!=null ? byId : byName;
+    }
+
+    private static String machineName(String name) {
+        return text(name.strip().replaceFirst("^[\"“「『＂]","").replaceFirst("[\"”」』＂]$",""),80);
+    }
+
+    private static String normalizeName(String name) {
+        return java.text.Normalizer.normalize(name.strip().replaceFirst("^[\"“「『＂]","").replaceFirst("[\"”」』＂]$",""),
+                java.text.Normalizer.Form.NFKC).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static final class Machine {
+        final String id;
+        JsonObject data;
+        final Map<String, MachineCheckpoints.Watch> watches = new LinkedHashMap<>();
+        long due, commandDue, waitDeadline, lastStepTick, nextReminder, passiveResumeAt, monitoringSince = -1, normalMissingSince = -1;
+        boolean verified, externalRunning, seenRunningMarker;
+
+        Machine(String id, JsonObject data) { this.id = id; this.data = data; }
+        String name() { return data.get("name").getAsString(); }
+        String state() { return data.get("state").getAsString(); }
+        void state(String state) { data.addProperty("state", state); }
+        boolean transitioning() { return state().equals("starting") || state().equals("stopping"); }
+        JsonObject bindings() { return data.getAsJsonObject("checkpoints"); }
+    }
+}

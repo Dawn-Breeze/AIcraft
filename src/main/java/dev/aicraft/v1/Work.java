@@ -7,7 +7,10 @@ interface Work {
     /** Returns null while the work is still running. */
     Receipt tick();
     default void cancel() {}
+    default boolean allowsTransit(String dimension) { return false; }
+    default boolean yieldForDefense() { return false; }
     default Object progress() { return Map.of(); }
+    default List<String> recoveryEntities() { return List.of(); }
     default List<List<Integer>> recoveryTargets() { return List.of(); }
 
     record Receipt(String state, String code, Object evidence) {

@@ -1,13 +1,215 @@
-# AICraft 1.1.6（开发构建）
+# AICraft 3.3.0（Minecraft Java 26.3）
+
+打开聊天后，右上角显示当前任务和待执行队列。按钮通过鼠标使用，聊天框保留键盘焦点。发送的 `@机器人` 消息和 `/aicraft` 命令会在聊天中带「[你]」显示。「+」把输入框切换到补充该任务的命令，「↑」提高优先级，「×」删除任务。删除当前任务后，列表立即移除该任务，空中降落和机器停机分别由本地流程收尾。
+
+下方默认显示最近两条计划和调用记录，可展开查看模型请求、简要计划、工具调用与回执。关掉聊天后，右上角悬浮窗显示任务状态、等候数，以及最近动态或运行中的机器状态。按 F9 或点击聊天面板的「HUD」按钮即可开关这个悬浮窗。
+
+常规消息按队列顺序执行。明确补充可以用任务行「+」或 `/aicraft tasks reply <任务ID> <内容>`，紧急任务用 `/aicraft urgent <内容>`。任务追问时，有明确归属的位置或简短确认可直接回复。补充保留当时的脚位与维度，当前动作按安全边界结算。
+
+## 传送门和混合导航
+
+`route.cross {pos}` 负责下界门的冷却、进入、传送确认和出门。实际穿门会更新本存档的有向连接。入口和出口按门体位置识别，换维后使用实际抵达脚位。使用 `route.list` 查看地点，`route.go` 按已知路线执行，`route.history` 查询最近一次完成的路线，`route.back` 返回其出发点。移动既有地标时给 `route.mark` 传 `replace=true`。
+
+授权使用烟花且有可验证的航道时，较长的混合位移可以先尝试鞘翅。直达受阻时会检查有限的侧向或上方航点，实际落地后按当前脚位步行收尾。自动模式中模型输出因长度截断会在下一次尝试降低推理开销。
+
+## 本地防御、感知、寻路和地点记忆
+
+本地防御锁定威胁机器人的敌对生物，必要时寻找有视线的近战站位。出手取决于原版攻击距离、冷却和目标可见性。低生命、多目标和近处苦力怕优先撤离；爆炸迫近或无法后退时可举副手盾。防御中的移动按纯通行搜路。回执记录实际命中、伤害、撤退与剩余威胁。
+
+`world.find` 和 `world.tally` 先用区块段调色板过滤不可能命中的方块，再读取命中候选，回执区分覆盖格数和实际逐格扫描量。`world.entities` 可按实体类型查询机器人附近的 UUID、坐标和视线状态。
+
+导航接近未加载区域时先走已知的可行前缀，在边界等待相关区块加载。前方通行形状改变或搜索遇到的区块加载时，在本地重算。回执给出原脚位、实际脚位、推进距离、已知前缀和未加载区块；`route.go` 也记录失败路段。未知边界的探索禁用挖掘、搭方块和高风险跳跃。
+
+`memory.recall` 支持 `kind=block|stand|survey`，跨维度查询同时传维度 ID 和附近坐标 `near`。作业落地回执里的站位使用实际观测维度。日志重建时也会从旧的路线回执提取结算维度。
+
+## 等待加工、槽位和方块状态
+
+`inventory.wait_item`、`inventory.wait_processing` 和 `world.wait_block` 都以游戏刻计时，读取所在维度中已加载的目标。`stableTicks` 要求连续观察到条件成立，`requireChange` 要求先看到观察值发生变化。同一次等待让出执行权后沿用原截止刻，观测中断会重新计算连续满足的刻数。容器卸载、身份变化和超时分别返回原因。
+
+例如，等待酿造计时在一次变化后回到零。确认药水种类时，再检查对应 `bottle_0` 等槽位的 `potion_contents`。
+
+```mcfunction
+/aicraft do inventory.wait_processing {"pos":[0,64,0],"field":"remainingBrewTicks","op":"eq","value":0,"timeoutTicks":500,"requireChange":true}
+```
+
+放置作业同时核对原版预测的方块类型、请求的属性、实际成品和手持物品消耗。回执区分放置被拒、成品不符和效果待复核。
+
+## 存档机器和检查点
+
+机器和检查点命令可逐段按 Tab 补全。`/aicraft machine set <Tab>` 列出当前存档的机器 ID 和中文名，选中机器后可继续补全设置项。`/aicraft checkpoint add <新ID> <Tab>` 提示 `block` 或 `area`，后续沿原版方式补全坐标、方块及状态，实体条件支持 `@e[...]`。已有检查点、机器已绑定的检查点、任务 ID 和 `/aicraft do` 的工具名都可以按 Tab 查找。
+
+机器按 ID 和中文名查重。`/aicraft machine add shuashiji “刷石机”` 即可登记，统一机器点位可选，各动作仍使用自己的坐标。用 `@注册机器` 或 `/aicraft teach` 教机器人时，先查现有机器，再补上玩家已经确认的资料。开关机步骤只在配置自动化时必填，用 `@补充机器 <ID>` 补齐。机器和检查点保存在当前存档的 `aicraft/machines/`。
+
+以下坐标和假人名仅用于演示。步骤从上到下添加，`wait` 以游戏刻计，假人命令按玩家原文执行，连续命令至少相隔 20 游戏刻。假人命令需要已启用 Carpet 的 `/player`。
+
+```mcfunction
+/aicraft machine add cobble 刷石机
+/aicraft machine set cobble on add lever on 1 64 0
+/aicraft machine set cobble on add wait 200
+/aicraft machine set cobble on add command /player MachineBot spawn at 2.5 64 0.5
+/aicraft machine set cobble on add command /player MachineBot look at 3 64 0
+/aicraft machine set cobble on add command /player MachineBot use
+/aicraft machine set cobble off add command /player MachineBot kill
+/aicraft machine set cobble off add wait 200
+/aicraft machine set cobble off add lever off 1 64 0
+```
+
+检查点支持 `add`、`set`、`show`、`list`、`pin`、`unpin` 和 `remove`。`/aicraft checkpoint pin <ID>` 把独立检查点固定到自己的 HUD。只要存档正在运行，就监测区域内已有数据的区块，包括部分加载的区域；未观测到的部分仍标记为未知。`once` 后可选判定间隔和激活时长，`remain`、`change` 先填观测时长，再填这两个可选值。默认每 20 刻判定，激活保持 200 刻，`change` 默认保持 400 刻。实体 `remain` 单独追踪每个 UUID。`block` 也可用于单格实体检测，方块支持完整 ID、属性以及 `#标签`。
+
+```mcfunction
+/aicraft checkpoint add output area 0 64 0 8 66 8 once entity @e[type=minecraft:item]
+/aicraft checkpoint add jam block 4 64 0 remain entity @e[type=minecraft:item] 200
+/aicraft checkpoint add lamp block 5 64 0 change 200 from minecraft:redstone_lamp[lit=false] to minecraft:redstone_lamp[lit=true]
+/aicraft checkpoint add powered block 1 64 0 remain minecraft:lever[powered=true] 20
+/aicraft machine set cobble checkpoint add running powered
+/aicraft machine set cobble checkpoint add normal output
+/aicraft machine set cobble checkpoint add error jam
+/aicraft machine start cobble
+/aicraft machine show cobble
+```
+
+本地检查点会一直观测，`running` 条件命中时，HUD 也会显示玩家手动开机的机器。没有专门运行条件时，用 `normal` 的正向证据发现手动开机。模组开机后的验收默认等 100 刻启动，可通过 `machine set <ID> delay <刻数>` 调整。`machine set <ID> normal_timeout <刻数>` 可为正常条件设连续观测超时。`machine alert <ID> stop|ignore|handoff` 处理故障，`handoff` 后附说明。
+
+可选的补充区和收集区分别配置两个角点，扫描已加载容器。自动开机前先核对消耗品最低数量。部分区域不可读且已确认库存不足时，暂缓开机并回报覆盖范围。收集区省略物品名时统计所有可读物品。没有某个区域可设为 `无`；机器人询问某个区域后可直接回复 `@无`，也可回复物品名称和两个角点。
+
+```mcfunction
+/aicraft machine set cobble supplies 2 64 0 4 66 2 盒装骨块 1
+/aicraft machine set cobble products 5 63 0 8 65 2
+/aicraft machine stock cobble
+/aicraft machine set cobble products 无
+```
+
+`骨块` 按散装件数统计；`盒装骨块` 按装有骨块的同种物品潜影盒计，颜色不限；`满盒骨块` 要求潜影盒 27 槽都达到骨块堆叠上限。混装盒不会计作某种盒装物品，盒内骨块也不会加到散装数量里。抓取任意颜色的盒装物品时，可使用 `components:{"boxed_contents":{"item":"minecraft:bone_block","full":false}}` 并省略外层物品 ID。
+
+鞘翅按当前位置和速度预测短程轨迹，选择有净空的落点，必要时从实际落点步行接近。飞行中取消会移除原任务并开始独立降落，避免把原任务留在列表中等待重进。
+
+`/aicraft config` 的深度思考按钮可以在「关」「自动」「开」之间切换，每个提供商单独保存。自动档在多阶段或跨维度指令、技能学习、世界动作恢复以及关键执行受阻时请求深度思考。事件日志记录所选挡位和本次请求的判定。OpenCode Go 的实际推理行为取决于所选模型对推理参数的支持。
+
+`world.goto` 和 `travel.go` 的 `method:"auto"` 优先走地面。步行中断时，机器人从已搜索的可达站位和目标附近的可落脚点生成换乘候选，每次换乘后再从实际位置寻路。交互箱子、按钮和工作站时可用 `world.goto` 的 `mode:"touch"`。默认珍珠和烟花预算为零，回执仍可显示预检发现的替代位置。允许消耗时可传 `maxPearls` 和 `maxRockets`。
+
+在 `/aicraft config` 中可切换 DeepSeek 和 OpenCode Go、编辑模型 ID，并为每个提供商保存各自的密钥。留空密钥会继续使用该提供商已有的凭据。请求日志记录提供商、模型、是否请求深度思考和响应耗时。
+
+空参数的 `inventory.inspect` 可以直接读取机器人背包。`pack.equip` 从背包按原版规则穿戴装备，回读实际装备栏。现场问答已引用有效字段但漏写占位符时，模组直接用回执读数生成答复。存档技能的验收字段兼容旧版的 `evidence/` 前缀。
+
+玩家每条聊天指令都会立即插队成为当前目标：正在执行的作业先结算，旧目标挂起到队列并可在完成当前目标后自动接回；重复同一指令只刷新现场，不会重复排入队列。
+
+## 3.2.0 本地防御、跨维度路线与模型配置
+
+活动任务遇到可见且正在威胁机器人的敌对生物时，机器人可在本地暂停步行或路线段。正常攻击使用原版攻击距离和冷却，副手有盾时可以格挡。低血量、多目标或苦力怕近身时优先尝试撤退。处理完毕后从现场继续；持续危险会暂停任务并保存进度。
+
+路线保存在各存档的 `aicraft/routes-v1.json`。用 `route.mark` 登记地标（`pos` 是足点，`entrance` 是门方块），用 `route.link` 登记有向边。模式有 `walk`、`nether`、`end`、`gateway`、`gateway_pearl`。下界屋顶和屋顶下方使用各自的三维地标及连接。用 `route.plan` 查看路线，用 `route.go` 执行，可用 `to` 指定名称，或用 `pos` 配合可选 `dimension` 指定目的地。折跃门投珍珠需要显式设置 `maxPearls`。去程和回程各自登记。路段成功后会记录实测耗时，出门偏离预期时从实际位置重算。
+
+实例的 `config/aicraft-model.json` 可配置 DeepSeek 深度思考。
+
+```json
+{"provider":"deepseek","model":"deepseek-flash","thinking":"auto","effort":"high"}
+```
+
+`thinking` 支持 `off`、`auto`、`on`。自动模式在技能学习、错误恢复、有检查点的任务等场合加大推理预算。DeepSeek 继续使用 `DEEPSEEK_API_KEY` 或 `config/aicraft.key`。
+
+OpenCode Go 使用 `{"provider":"opencode-go","model":"kimi-k3","thinking":"off"}` 形式，模型 ID 以账户可用目录为准。密钥来自 `OPENCODE_API_KEY` 或 `config/aicraft-opencode.key`，也可通过游戏内配置入口填入。可用性和推理参数由提供商及模型决定。服务账户未实测。
+
+```text
+/aicraft do route.mark {"id":"基地门","dimension":"minecraft:overworld","pos":[20,64,31],"entrance":[20,64,30]}
+/aicraft do route.mark {"id":"下界东站","dimension":"minecraft:the_nether","pos":[3,129,5],"entrance":[3,129,4],"region":"roof"}
+/aicraft do route.link {"from":"基地门","to":"下界东站","mode":"nether"}
+/aicraft do route.plan {"to":"下界东站"}
+```
+
+示例坐标需换成实际的门与足点。登记联通关系后，可以用自然语言指示机器人前往命名地点。开放式长通道可由本地逐段寻路，拐弯、岔道或高度变化处适合登记中间站。
+
+本版也包含红石交互与定向放置、每世界技能热插拔、拾料合成与产物抛出，以及步行／珍珠／鞘翅位移技能。
 
 AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI 玩家模组：你离线或忙碌时，它继续留在存档里执行已接受的任务。机器人是模组自己管理的原版 `ServerPlayer`（名字 `LocalWorkerV1`），可以与 Carpet 同装，不依赖客户端外挂或 mineflayer。
 
 - 平台：Minecraft Java 26.3、Fabric Loader 0.20.1、Fabric API 0.167.0、Java 25；存档保持局域网关闭。
 - 模型只是可选的规划器：配置 DeepSeek 后由模型选择目标与工具；不配置时，已接受的服务端作业仍按 tick 继续执行。
 - 任务是否完成以真实方块、背包和容器状态为准，模型自述不作为依据。
-- 本仓库是 1.x 独立实现；0.x 旧版（v0.13.0）是另一代代码，模组 ID 不同，不要同时安装。
+- 2.0.0 延续 1.x 独立玩家、技能修订与事件日志；0.x 旧版（v0.13.0）是另一代代码，模组 ID 不同，不要同时安装。
 
 构建产物清单、哈希与逐版变更见 [DEVLOG.md](DEVLOG.md)。
+
+## 开发中：支撑面放置与红石交互
+
+下列技能在工作区源码中，供下次构建使用。`build.place_on` 的 `support` 是支撑方块，`face` 是该方块被点击的面。例如投掷器在 `[38,-60,30]`，它的北面对应的成品位置是 `[38,-60,29]`。机器人需要能走到可点击该面的位置，放置物品需在手中或快捷栏。
+
+```text
+/aicraft do build.faces {"pos":[38,-60,29]}
+/aicraft do build.place_on {"support":[38,-60,30],"supportBlock":"minecraft:dropper","face":"north","item":"minecraft:stone_button"}
+/aicraft do redstone.press {"pos":[38,-60,29]}
+```
+
+在同一支撑面的空位放壁挂红石火把时，传入物品 `minecraft:redstone_torch`。水平面向的结果必须是 `minecraft:redstone_wall_torch`，其 `facing` 与支撑块朝外的面一致。按钮及拉杆支持侧面、顶部和底部。中继器和比较器从支撑块顶面安装，可传原版状态属性 `facing`。安装后用 `redstone.configure` 传入元件的 `pos` 和 `delay:1..4` 或 `mode:"compare"/"subtract"`。重复设置相同值时点击数为零。
+
+`build.faces` 列出邻接支撑及从当前眼位能否点击，具体物品可否附着由安装时的原版放置规则判断。按钮回执证明按钮已按下，下游装置的物品转移或信号响应需单独观察。
+
+## 3.1.0 观测、地点记忆与多任务
+
+机器人发言时可引用本目标工具回执中的字段。服务端解析字段，并在使用历史记录、区域未测完或库存未知时附上提示。玩家发话时的位置、指向和机器人的支撑块分别记录。容器检查可以同时读取工作站的加工状态。
+
+`world.survey` 从实际支撑块或指定坐标测量同一 Y 层水平四邻连通的有碰撞方块，包括被其他方块覆盖的部分。返回格数、材质计数、东西和南北跨度、观测时段及边界是否测全。`memory.recall` 按维度、方块 ID 和距离查历史位置，也可以用 `surveys:true` 查以前的测量。每个世界从自己的事件日志重建最多 8192 条地点记录。
+
+| 命令 | 作用 |
+|---|---|
+| `/aicraft tasks` | 查看当前、挂起和排队任务的指令、状态及 ID |
+| `/aicraft queue <任务>` | 登记独立任务 |
+| `/aicraft urgent <任务>` | 在安全的动作边界优先处理，原任务保留进度 |
+| `/aicraft resume <任务ID>` | 恢复指定任务 |
+
+聊天中的插问、补充、追加任务和替换目标由规划器区分。每个任务单独保存现场、更新、检查点和最近回执。`inventory.wait_item` 支持 `minCount` 和等待空槽。机器人可在等待槽位时执行其他就绪任务，返回后按原期限复查；离开期间的瞬时变化可能错过。
+
+## 3.0.3 方块状态与定向放置
+
+`world.block` 返回原版 `properties`，例如 `facing`、`axis`、`lit`、`powered` 和作物的 `age`。酿造台的 `processing` 提供剩余燃料使用次数和酿造进度。熔炉、高炉、烟熏炉提供剩余燃烧刻数和当前加工进度。这些值均为查询时的服务端快照。`includeData:true` 可额外查看方块实体的存储字段，较长字段会列入 `omittedDataFields`。
+
+```text
+/aicraft do world.block {"pos":[37,-60,30],"includeData":true}
+/aicraft do world.act {"pos":[3,74,0],"op":"place","item":"minecraft:furnace","face":"up","facing":"north"}
+/aicraft do world.act {"pos":[4,74,0],"op":"place","item":"minecraft:oak_log","face":"east","properties":{"axis":"x"}}
+```
+
+示例坐标需对应存档中的可交互位置。`face` 指实际点击的支撑面，`facing` 或 `properties` 指放置后的目标状态。放置前用原版方法核对当前支撑面和可用朝向，落地后回读 `actualProperties`。若该支撑面无法产生所需状态，程序停止本次放置。
+
+## 3.0.2 通用玩法查阅和精确槽位
+
+模型可主动调用只读技能 `knowledge.consult {"query":"村民交易"}` 查阅玩法。它检索本地 Wiki 并读出匹配小节，附来源和备选条目；规划器依据正文决定是否继续查证。名词库负责识别对象。玩家照常表达目标即可。
+
+精确放入箱子第二行第三列 4 个圆石的示例为 `/aicraft do inventory.put {"pos":[2,74,0],"slot":{"row":2,"column":3},"item":"minecraft:cobblestone","amount":4}`。该格的零基索引是 11。双箱采用原版组合顺序。工作站可用 inspect 返回的唯一角色名定位。取放和精确移动回执列出两端实际槽号、变化前后堆叠和数量。背包数字 0..8 是快捷栏，背包行列地址从主背包左上角（数字 9）开始。
+
+## 3.0.1 玩法 Wiki 与酿造
+
+发布 JAR 内置 374 个中英文 Java 26.3 Wiki 页面，带来源和修订信息。实例中若已有 `config/aicraft-wiki-26.3.json`，加载时优先使用该文件。模型用 `knowledge.search` 搜索玩法，用 `knowledge.read` 读小节，用 `knowledge.recipes` 核对配方与物品组件。知识提示也会考虑当前检查点和玩家补充的目标。
+
+`inventory.put`、`take`、`move` 支持用 `bottle_0`、`ingredient`、`fuel` 等角色名寻址。每次调用都要传容器坐标 `pos` 或实体 UUID `entity`。新增 `inventory.wait_item`，可按游戏刻等待指定槽内出现目标药水组件。
+
+若 3.0.0 留有错误的酿造计划，可用 `/aicraft new 酿造抗火药水` 发起独立委托；若存在未结写入，先恢复并复核。模型拒绝原因和收到的工具参数现在会写入事件日志的 `model/rejected` 条目。
+
+## 3.0.0 运行时
+
+单人存档加载时建立调度器，存档主人进入后续接 active 目标。游戏刻推进本地作业，模型仅在空闲的决策点被唤醒。普通聊天保留发话时的位置和准星，活动作业结算后处理追加消息。需要立即停手请用 `/aicraft stop` 或 `@停下`。暂停目标用 `/aicraft resume` 恢复。作业边界可以是一整个搬运任务。明确切换委托可用 `/aicraft new <新目标>`，运行中的动作或待复核写入须先结算。
+
+每个存档在 `aicraft/active-goal-v3.json` 原子保存当前目标、追加指令、检查点、末次回执和可能未结算的写入。约每 20 个有效游戏刻保存有变化的写作业进度。恢复时重新读取背包与相关位置，让规划器决定剩余量；未加载位置或无法读取的实体会阻止复核。旧版的角色和已保存技能可继续使用，旧版未结目标需要重新委派。
+
+规划输入包括身体及脚位六邻格、发话现场、术语与知识入口、工具名称和任务证据。详细契约按需查询，长回执按作业 ID 分页。历史证据从约 24000 字符的剩余空间中选取，目标和复核数据优先，因此该值是历史填充预算。长任务按进展持续调度，取消固定四轮上限；传输或协议错误有限次退避重试，同一操作连续重复且缺乏已识别进展时暂停。世界存档与任务日志分别落盘，恢复时核对当前世界。
+
+## 2.0.0 生存技能
+
+游戏内用 `/aicraft skills` 查看目录。以下技能可从聊天、`/aicraft do` 或已保存的组合技能调用。示例坐标需替换为当前存档的位置。
+
+| 技能 | 用途和参数例 |
+| --- | --- |
+| `pack.count` | 按物品和可选组件盘点 36 格背包。`{"item":"coal"}` |
+| `pack.restock_slot` | 从自身背包补快捷栏并保留其他物品。`{"item":"coal","slot":2,"target":16}` |
+| `pack.select_tool` | 依据目标方块、基础挖速、掉落要求及剩余耐久，从快捷栏选工具。`{"pos":[1,73,0],"minDurability":8}` |
+| `farm.inspect` | 查看小麦、甜菜根、胡萝卜或马铃薯的成熟度与种子。`{"pos":[1,74,-2]}` |
+| `farm.harvest_replant` | 单格收种。需要一份可用的快捷栏或副手种子。若收后补种失败，回执保留已收割状态。`{"pos":[1,74,-2]}` |
+| `redstone.set_lever` | 设为预期状态，重复请求可零点击完成。`{"pos":[0,74,2],"powered":true}` |
+| `world.wait_block` | 本地按游戏刻等待指定方块及可选属性，超时或卸载时结束。`{"pos":[0,74,2],"block":"lever","property":"powered","value":"true","timeoutTicks":200}` |
+| `storage.restock` | 在已加载的木桶、单箱或潜影盒间补到目标库存。支持组件筛选，要求一个空背包槽。例如 `{"source":[2,74,0],"destination":[-2,74,0],"item":"cobblestone","target":64}` |
+
+可以对机器人说“把这个桶里的圆石补到 64 个，从旁边那个箱子取”。一次调用会按实际库存计算缺口，多次搬运由游戏线程推进。若货源不足，回执列出实送量、最后观察到的目的库存及在途件数；中断后先核对两端与机器人背包。农作物按原版掉落，收割回执与背包实收分别核验。拉杆状态只证明开关已经到位，整台机器是否产出要另行观察。
+
+安装时在游戏关闭后将模组 JAR 放入目标 Fabric 实例的 `mods`，同一实例只保留一个 `aicraft` 版本。原有存档技能与机器人身份沿用原路径。
 
 ## 构建
 
@@ -27,7 +229,6 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 - `world.find`：按方块、方块标签（如 `#minecraft:logs`）或容器内容查询已加载区域，返回命中位置、实际范围、未加载区块数与容器槽位内容。容器结果最多列 48 个位置，`itemTotals` 的口径由 `itemTotalsScope` 说明。
 - `world.tally`：只做统计不列长表，回执给 `matched`（容器数）、`containerTypes`（按类型计数）、`filled`（有货容器数）、`itemTotals`（物品合计），以及最多 48 条 `nonEmpty`（超出时 `nonEmptyTruncated:true`）。
 - `Vocabulary` 解析上位词（容器、存储容器、加工容器、箱子、木桶、漏斗、潜影盒、末影箱、熔炉、高炉、烟熏炉、酿造台、发射器、投掷器、合成器、工作台），回执用 `group` 回显解析结果。`group` 与 `block` 不能同时给；`world.tally` 必须给 `group` 或 `containers:true`。
-- `knowledge.lookup` 支持本地名称与别名、`&ID`、`#标签`、`@命名空间`、`%创造页签`；`knowledge.recipes` 查询自带明确输出物品 ID 的原版 26.3 配方 JSON。JEI 的描述、颜色、复合布尔检索和合成执行未接入。
 - 实测（半径 16、垂直 8）：75 个容器全是木桶、7 个有货，与存档 NBT 真值一致；「加工容器」解析为 4 种方块、命中 0。
 
 ### 导航
@@ -46,13 +247,22 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 - 四个技能：`inventory.inspect {pos|entity}` 读槽位；`inventory.take` 从容器取到背包；`inventory.put` 从背包放入容器；`inventory.move` 在同一容器内或背包内重排。`slot` 可写整数（从 0 开始）或 `{row,column}`（从 1 开始），省略时自动挑同物品槽、可叠加槽或空槽。
 - 槽位语义：熔炉/高炉/烟熏炉为 `input/fuel/output`，酿造台为 `bottle_0..2/ingredient/fuel`，合成器前 9 格为 `grid`、其余为 `disabled`（1.1.3 起可用 `inventory.configure {slots:[0..8],disabled}` 真正禁用/启用，`inspect` 回 `disabledSlots`，向禁用槽放入返回 `SLOT_DISABLED`），唱片机为 `disc`，饰纹陶罐为 `item`，其余为 `slot`。
 - 拒绝码：`SLOT_INVALID`、`SOURCE_SLOT_NOT_FOUND`、`DESTINATION_SLOT_NOT_FOUND`、`SOURCE_EMPTY`、`SOURCE_ITEM_MISMATCH`、`SOURCE_COMPONENTS_MISMATCH`、`DESTINATION_OCCUPIED_BY_OTHER_ITEM`、`SOURCE_TOO_SMALL`、`DESTINATION_FULL`、`DESTINATION_REJECTS_ITEM`、`NOT_A_CONTAINER`、`ENTITY_OUT_OF_RANGE`、`SLOT_DISABLED`、`TRANSFER_NOT_VERIFIED`。
-- 实测（`wtest`）：漏斗 put 1 个生成蛋后 `emptySlots 5→4`，再 take 回来 `4→5`；双箱显式 `type=left/right` 后合并为 54 槽；熔炉、酿造台、发射器、投掷器、潜影盒、木桶的槽位全部读取正确；`world.tally` 汇总出 11 个容器、2 个有货、云杉原木共 1441。
+- 实测（测试存档）：漏斗 put 1 个生成蛋后 `emptySlots 5→4`，再 take 回来 `4→5`；双箱显式 `type=left/right` 后合并为 54 槽；熔炉、酿造台、发射器、投掷器、潜影盒、木桶的槽位全部读取正确；`world.tally` 汇总出 11 个容器、2 个有货、云杉原木共 1441。
 
 ### 术语解析与长任务
 
 - `/aicraft terms <句子>` 预览本地术语解析：重叠匹配（如「木桶」与其中的「桶」）、原文位置、完整词标记、候选注册类别/ID 与短释义；聊天时把原话、这些词义线索和发话时的准星快照一起发给模型。
 - 每次动作委派登记目标 ID，最多自动推进 4 轮、每轮 8 次模型调用；连续两轮没有新的可核验进展则停止自动推进。新输入可以打断旧作业并修订目标，涉及中断的写操作要先复核回执。`/aicraft stop` 停止，`/aicraft resume` 或 `/aicraft resume <目标ID>` 恢复；存档重开后需要玩家恢复。
 - 模型上下文投影目标、少量近期回执和跨目标的带时间世界观察。完成游戏目标时模型用 `task.finish` 引用本目标实际结算的作业，服务端检查作业归属与校验状态。
+
+### 原版知识与离线 Wiki
+
+- `knowledge.lookup` 查询本地中英文名称、别名、`&ID`、`#标签`、`@命名空间` 和 `%创造页签`。同名候选各自返回 `id`、`kinds`、`englishName`、`qualifier` 和适用的 `components`。例如 `Music Disc` 用曲名与物品 ID 区分，`Smithing Template` 用纹饰或升级名称区分。`Potion of Swiftness` 的常规、延长与强化变体通过 `potion_contents.potion` 区分。命中过多可用 `nextOffset` 续读。
+- `knowledge.recipes` 按产物、配方类型和组件查 JAR 内置的 Java 26.3 原版定义。按类型查询也能查到产物随输入变化的配方。可酿造的精确药水会附从水瓶出发的可行配方链。存档里的数据包、模组和运行时条件要按现场核验。
+- `inventory.take`、`inventory.put` 自动挑来源槽时同时核对物品 ID 和组件。自动选目标槽时核对完整组件、槽位规则和容量。`world.find`、`world.tally` 也可按组件筛选容器中的物品。
+- Wiki 知识包放在游戏实例的 `config/aicraft-wiki-26.3.json`，更新后重启游戏。内置术语和配方在缺少 Wiki 包时仍可查询。Wiki `knowledge.search` 返回段落入口，`knowledge.read` 返回目录或一个小节，通过 `nextOffset` 分段读取。回执附 Wiki 页、修订号、时间与许可。
+- 内容来自中文和英文 Minecraft Wiki。导入以 2026-09-21 UTC 为切点，位于 Java 26.3 正式版与首个 26.4 快照之间。保留正文、列表和表格，过滤常见导航、历史和独立基岩版章节。历史修订展开的模板可能来自当前站点，引用涉及精确配方时优先核对 26.3 原版数据。
+- 在工作区刷新知识包时安装 Python 的 `lxml`，运行 `python import-wiki.py --output build/libs/aicraft-wiki-26.3.json`。列表在 `wiki-pages-26.3.tsv`，脚本会取对应的中文页面并复用已下载的修订缓存。Wiki 页面包沿用 [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/)，带修改说明及原页出处，独立于模组 JAR。
 
 ### 技能与日志
 
@@ -80,11 +290,15 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 7. `/aicraft terms 走到云杉原木旁边` 检查「云杉原木」与「原木」的重叠候选；配置 DeepSeek 后用同一句和另一种说法，核对模型请求里的 ID、实际搜索与落点。
 8. 发出涉及多个位置和槽位的长任务，跨过第一轮预算后改变数量或目标；检查 `task/round` 是否记录续跑、新指令是否改变后续动作，以及 `task/completed` 引用的回执。用 `/aicraft stop` 中断后从 `/aicraft resume` 复核现场，确认已转移的物品没有被重复移动。
 9. `/aicraft config` 打开设置窗口，验证掩码输入、保存后立即生效、旧版密钥沿用按钮，以及已设置环境变量时的置灰提示。
+10. `/aicraft do knowledge.search {"query":"麦秆床"}` 和 `/aicraft do knowledge.search {"query":"附魔台"}`，从结果任选 `id` 和 `section` 传给 `/aicraft do knowledge.read {"id":"<命中 ID>","section":"<小节 ID>"}`。检查完整回执的 `gameVersion`、`revisionUrl` 和正文。
+11. `/aicraft do knowledge.lookup {"query":"Smithing Template","kind":"item"}` 检查同名物品的 ID 和限定名。`/aicraft do knowledge.lookup {"query":"Potion of Swiftness","kind":"potion"}` 检查同 ID 的三个药水组件。
+12. `/aicraft do knowledge.recipes {"output":"minecraft:potion","type":"minecraft:brewing","components":{"potion_contents":{"potion":"minecraft:fire_resistance"}}}`，核对两次配方转换。背包分别放水瓶和另一种药水，再用 `inventory.put` 携带水瓶的组件，核对 `from.before` 取得的是水瓶。
 
 ## 版本变更摘要
 
 仓库从 1.1.6 起纳入版本管理，详细记录与哈希见 [DEVLOG.md](DEVLOG.md)。
 
+- **1.2.0**：Java 26.3 离线 Wiki、原版酿造配方、同名物品与组件识别。
 - **1.1.6**：根命令改为 `/aicraft`，修复命令对存档主人不可见的问题，新增 `/aicraft config` 游戏内设置密钥。
 - **1.1.5**：项目与模块改名 AICraft（mod id `aicraft`、包 `dev.aicraft`、数据目录 `<存档>/aicraft/`、产物 `aicraft-<版本>.jar`）；机器人 UUID 前缀改为 `aicraft:v1:`，旧玩家数据不沿用。
 - **1.1.4**：删除 `world.place`/`PlaceWork`，拆除改走 `BreakWork` 的原版生存挖掘；放置只保留 `world.act {op:"place"}` 单格。
@@ -101,4 +315,4 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 
 本仓库整体尚未声明开源许可证。`src/main/java/dev/aicraft/baritone/` 是 Baritone（LGPL-3.0）的服务端移植/适配，相关许可证与说明文本保存在 `src/main/resources/META-INF/licenses/`；分发二进制时请一并保留这些声明。
 
-词表随 JAR 发布。更新参考词表后，可用 Python 标准库脚本 `generate-knowledge.py --jar <游戏JAR> --terms <名词表Markdown> --output <src/main/resources/aicraft/knowledge-26.3.json>` 重新生成，再重新构建。运行模组不需要 Python、JEI 或本地模型。
+词表随 JAR 发布。更新参考词表后，可用 Python 标准库脚本 `generate-knowledge.py --jar <游戏JAR> --terms <名词表Markdown> --output <src/main/resources/aicraft/knowledge-26.3.json>` 重新生成，再重新构建。中文语言文件的默认来源是游戏实例资产索引，也可通过 `--zh-lang` 指定。

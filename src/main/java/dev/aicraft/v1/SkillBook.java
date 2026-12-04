@@ -3,11 +3,7 @@ package dev.aicraft.v1;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,23 +11,17 @@ import java.util.Map;
 
 /** The saved catalog is replaced as one unit. Runs keep their selected immutable definition. */
 final class SkillBook {
-    private final Path file;
+    private final WorldSkillFiles files;
     private final Tools tools;
-    private JsonObject data;
 
     SkillBook(Path folder, Tools tools) {
-        file = folder.resolve("skills.json");
+        files = new WorldSkillFiles(folder,tools);
         this.tools = tools;
-        try {
-            data = Files.exists(file) ? JsonParser.parseString(Files.readString(file)).getAsJsonObject() : new JsonObject();
-        } catch (IOException | RuntimeException e) {
-            throw new IllegalStateException("SKILL_CATALOG_UNREADABLE", e);
-        }
     }
 
     Map<String, Object> describe() {
         var entries = new LinkedHashMap<String, Object>();
-        data.entrySet().forEach(entry -> {
+        files.refresh(false).entrySet().forEach(entry -> {
             var record = entry.getValue().getAsJsonObject();
             var versions = record.getAsJsonArray("versions");
             int active = record.get("active").getAsInt();
@@ -44,11 +34,15 @@ final class SkillBook {
     }
 
     Work.Receipt save(JsonObject definition, String source) {
+        return save(definition,source,null);
+    }
+    Work.Receipt save(JsonObject definition, String source,JsonObject provenance) {
         String id = id(definition);
         String description = Tools.string(definition, "description", 280);
         var params = object(definition, "params");
         var list = definition.get("steps");
-        if (params.size() > 12 || list == null || !list.isJsonArray() || list.getAsJsonArray().isEmpty()
+        boolean hasGuide=definition.has("guide");
+        if (params.size() > 12 || list == null || !list.isJsonArray() || list.getAsJsonArray().isEmpty() && !hasGuide
                 || list.getAsJsonArray().size() > 12) throw new IllegalArgumentException("INVALID_SKILL_SIZE");
         for (String name : params.keySet()) {
             if (!name.matches("[a-z][a-zA-Z0-9]{0,23}") || !List.of("position", "integer", "boolean", "string").contains(Tools.string(params, name, 12))) {
@@ -65,9 +59,16 @@ final class SkillBook {
             resolve(arguments, params);
             var copy = new JsonObject();
             copy.addProperty("tool", tool); copy.add("args", arguments.deepCopy());
+            if (step.has("expect")) {
+                var check=object(step,"expect");
+                Tools.string(check,"field",160);
+                if (!check.has("value")) throw new IllegalArgumentException("EXPECTED_CHECK_VALUE");
+                resolve(check,params);
+                copy.add("expect",check.deepCopy());
+            }
             steps.add(copy);
         }
-        var next = data.deepCopy();
+        var next = files.refresh(true).deepCopy();
         var row = next.getAsJsonObject(id);
         if (row == null) {
             if (next.size() >= 100) throw new IllegalArgumentException("SKILL_CATALOG_LIMIT");
@@ -78,28 +79,40 @@ final class SkillBook {
         var candidate = new JsonObject();
         candidate.addProperty("description", description); candidate.add("params", params.deepCopy());
         candidate.add("steps", steps); candidate.addProperty("source", source);
+        if (hasGuide) candidate.addProperty("guide",Tools.string(definition,"guide",5000));
+        if (provenance!=null) candidate.add("provenance",provenance);
         versions.add(candidate);
-        commit(next);
-        return Work.Receipt.verified(Map.of("id", id, "revision", revision, "status", "candidate"));
+        if (source.equals("taught")) row.addProperty("active",revision);
+        files.put(id,row);
+        return Work.Receipt.verified(Map.of("id", id, "revision", revision, "status", source.equals("taught")?"active":"candidate"));
     }
 
     Work.Receipt activate(JsonObject args) {
         String id = id(args);
-        var next = data.deepCopy();
+        var next = files.refresh(true).deepCopy();
         var row = require(next, id);
         int revision = Tools.integer(args.get("revision"), "revision", 0, row.getAsJsonArray("versions").size());
         row.addProperty("active", revision);
-        commit(next);
+        files.put(id,row);
         return Work.Receipt.verified(Map.of("id", id, "active", revision));
     }
 
     Work run(RobotBody body, JsonObject args) {
         String id = id(args);
-        var row = require(data, id);
+        var row = require(files.refresh(false), id);
         var versions = row.getAsJsonArray("versions");
         int revision = args.has("revision") ? Tools.integer(args.get("revision"), "revision", 1, versions.size()) : row.get("active").getAsInt();
         if (revision == 0) throw new IllegalArgumentException("SKILL_HAS_NO_ACTIVE_REVISION");
         var definition = versions.get(revision - 1).getAsJsonObject();
+        var provenance=definition.getAsJsonObject("provenance");
+        if (provenance!=null && provenance.has("machine")) {
+            var state=WorldAccess.state(body.player().level(),Tools.position(provenance,"machine"));
+            if (!WorldAccess.dimension(body.player().level()).equals(provenance.get("dimension").getAsString()) ||
+                    state==null || !WorldAccess.id(state).equals(provenance.get("machineBlock").getAsString()))
+                return Work.immediate(() -> Work.Receipt.blocked("MACHINE_BINDING_CHANGED_OR_UNAVAILABLE",provenance));
+        }
+        if (definition.getAsJsonArray("steps").isEmpty()) return Work.immediate(() -> Work.Receipt.verified(
+                Map.of("id",id,"revision",revision,"guide",Tools.string(definition,"guide",5000),"executed",false)));
         var parameters = object(definition, "params");
         var provided = object(args, "inputs");
         if (!provided.keySet().equals(parameters.keySet())) throw new IllegalArgumentException("EXPECTED_INPUTS " + parameters.keySet());
@@ -116,12 +129,65 @@ final class SkillBook {
         for (var raw : definition.getAsJsonArray("steps")) {
             var step = raw.getAsJsonObject();
             var resolved = resolve(object(step, "args"), provided).getAsJsonObject();
-            steps.add(new Call(step.get("tool").getAsString(), resolved));
+            steps.add(new Call(step.get("tool").getAsString(), resolved,step.has("expect") ?
+                    resolve(step.get("expect"),provided).getAsJsonObject() : null));
         }
         return new Sequence(body, id, revision, List.copyOf(steps));
     }
 
-    private record Call(String tool, JsonObject args) {}
+    Work.Receipt read(JsonObject args) {
+        var row=require(files.refresh(false),id(args));
+        var versions=row.getAsJsonArray("versions");
+        int active=row.get("active").getAsInt();
+        int revision=args.has("revision") ? Tools.integer(args.get("revision"),"revision",1,versions.size()) :
+                active>0 ? active : versions.size();
+        return Work.Receipt.verified(Map.of("revision",revision,"active",active,"definition",versions.get(revision-1)));
+    }
+    Work.Receipt reload() {
+        files.refresh(true);
+        return Work.Receipt.verified(Map.of("catalog",describe(),"errors",files.errors()));
+    }
+    Work.Receipt study(JsonObject args, Journal journal, JsonObject goal, net.minecraft.server.level.ServerLevel world) {
+        var definition=args.deepCopy();
+        Tools.string(definition,"guide",5000);
+        if (!definition.has("params")) definition.add("params",new JsonObject());
+        if (!definition.has("steps")) definition.add("steps",new JsonArray());
+        String source=Tools.string(args,"source",16);
+        var provenance=new JsonObject();
+        provenance.addProperty("dimension",WorldAccess.dimension(world));
+        if (args.has("machine")) {
+            var pos=Tools.position(args,"machine");
+            var state=WorldAccess.state(world,pos);
+            if (state==null || state.isAir()) return Work.Receipt.blocked("MACHINE_BINDING_UNAVAILABLE");
+            provenance.add("machine",args.get("machine"));
+            provenance.addProperty("machineBlock",WorldAccess.id(state));
+        }
+        if (source.equals("observed")) {
+            var row=journal.receipt(Tools.string(args,"job",64));
+            if (row==null) throw new IllegalArgumentException("UNKNOWN_OBSERVATION_JOB");
+            var result=row.getAsJsonObject("data");
+            String tool=result.get("tool").getAsString();
+            if (!tools.has(tool) || tool.startsWith("knowledge.") || tool.equals("memory.recall") ||
+                    !result.getAsJsonObject("receipt").get("state").getAsString().equals("verified"))
+                throw new IllegalArgumentException("EXPECTED_VERIFIED_WORLD_OBSERVATION");
+            provenance.add("observation",Journal.compact(result));
+        } else if (source.equals("taught")) {
+            if (goal!=null) {
+                var updates=goal.getAsJsonArray("updates");
+                provenance.add("instruction",updates.isEmpty() ? goal.get("instruction") : updates.get(0).getAsJsonObject().get("text"));
+            }
+        } else throw new IllegalArgumentException("SOURCE_EXPECTED_TAUGHT_OR_OBSERVED");
+        return save(definition,source,provenance);
+    }
+
+    Work local(RobotBody body,String id,JsonObject inputs) {
+        var args=new JsonObject();
+        args.addProperty("id",id);
+        args.add("inputs",inputs);
+        return run(body,args);
+    }
+
+    private record Call(String tool, JsonObject args,JsonObject expect) {}
 
     private static JsonElement resolve(JsonElement value, JsonObject provided) {
         if (value.isJsonObject()) {
@@ -165,19 +231,49 @@ final class SkillBook {
                 current = Receipt.blocked("INVALID_STEP_ARGUMENT", ex.getMessage());
             }
             if (current == null) return null;
+            if (step!=null) step.cancel();
+            if (current.state().equals("verified") && call.expect!=null) {
+                JsonElement actual=AICraft.JSON.toJsonTree(current.evidence());
+                String path=call.expect.get("field").getAsString();
+                if(path.startsWith("evidence/")) path=path.substring("evidence/".length());
+                for (String part:path.split("/"))
+                    actual=actual!=null && actual.isJsonObject() ? actual.getAsJsonObject().get(part) : null;
+                if (!call.expect.get("value").equals(actual)) current=Receipt.partial("EXPECTATION_MISMATCH",
+                        Map.of("expect",call.expect,"observed",current.evidence()));
+            }
             effects.add(Map.of("tool", call.tool, "args", call.args, "receipt", current));
             step = null;
-            if (!current.state().equals("verified")) return Receipt.blocked("SKILL_STEP_BLOCKED", evidence());
+            if (!current.state().equals("verified")) {
+                if (current.code().equals("EFFECT_UNCONFIRMED") || current.code().equals("TRANSFER_NOT_VERIFIED"))
+                    return Receipt.partial(current.code(),evidence());
+                return current.state().equals("partial") || effects.size()>1 ? Receipt.partial("SKILL_STEP_INCOMPLETE",evidence())
+                        : Receipt.blocked("SKILL_STEP_BLOCKED",evidence());
+            }
             return effects.size() == calls.size() ? Receipt.verified(evidence()) : null;
         }
 
         private Map<String, Object> evidence() { return Map.of("id", id, "revision", revision, "steps", List.copyOf(effects)); }
         @Override public Object progress() { return evidence(); }
+        @Override public List<String> recoveryEntities() {
+            return calls.stream().filter(c -> Partner.RECOVERABLE_WRITES.contains(c.tool) && c.args.has("entity"))
+                    .map(c -> java.util.UUID.fromString(c.args.get("entity").getAsString()).toString()).distinct().toList();
+        }
         @Override public List<List<Integer>> recoveryTargets() {
-            return calls.stream().filter(call -> List.of("inventory.move", "world.act").contains(call.tool) && call.args.has("pos"))
-                    .map(call -> WorldAccess.coords(Tools.position(call.args, "pos"))).distinct().toList();
+            return calls.stream().filter(call -> Partner.RECOVERABLE_WRITES.contains(call.tool))
+                    .flatMap(call -> {
+                        if (call.tool.equals("build.place_on")) {
+                            var support=Tools.position(call.args,"support");
+                            return java.util.stream.Stream.of(WorldAccess.coords(support),
+                                    WorldAccess.coords(support.relative(RedstoneSkills.face(call.args))));
+                        }
+                        return (call.tool.equals("storage.restock") ? List.of("source","destination") : List.of("pos")).stream()
+                                .filter(call.args::has).map(key -> WorldAccess.coords(Tools.position(call.args,key)));
+                    })
+                    .distinct().toList();
         }
         @Override public void cancel() { if (step != null) step.cancel(); }
+        @Override public boolean allowsTransit(String dimension) { return step!=null && step.allowsTransit(dimension); }
+        @Override public boolean yieldForDefense() { return step==null || step.yieldForDefense(); }
     }
 
     private static String id(JsonObject args) {
@@ -198,14 +294,4 @@ final class SkillBook {
         return value.getAsJsonObject();
     }
 
-    private void commit(JsonObject next) {
-        try {
-            var temp = file.resolveSibling("skills.pending");
-            Files.writeString(temp, AICraft.JSON.toJson(next));
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            data = next;
-        } catch (IOException error) {
-            throw new IllegalStateException("SKILL_CATALOG_WRITE_FAILED", error);
-        }
-    }
 }

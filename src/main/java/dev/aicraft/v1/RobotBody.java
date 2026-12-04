@@ -47,6 +47,7 @@ final class RobotBody implements Baritone.Actuator {
     private final UUID id;
     private final MemoryConnection wire;
     private ServerPlayer player;
+    private PortalTransit.Arrival latestPortal;
     private float forward, strafe;
     private boolean sprint, sneak, jump, attack, use;
     private BlockPos attackTarget;
@@ -68,23 +69,32 @@ final class RobotBody implements Baritone.Actuator {
         var level = owner.level();
         var profile = new GameProfile(id, NAME);
         var actor = new ServerPlayer(server, level, profile, ClientInformation.createDefault());
-        var start = WorldAccess.spawnPosition(owner);
-        if (start == null) throw new IllegalStateException("NO_STANDABLE_SPAWN");
-        Vec3 position = Vec3.atBottomCenterOf(start);
+        Vec3 position = null;
         float yaw = owner.getYRot(), pitch = 0;
         var saved = server.getPlayerList().loadPlayerData(actor.nameAndId());
         if (saved.isPresent()) {
             try (var reporter = new ProblemReporter.ScopedCollector(actor.problemPath(), AICraft.LOG)) {
                 actor.load(TagValueInput.create(reporter, actor.registryAccess(), saved.get()));
             }
-            var savedDimension = saved.get().getString("Dimension").orElse("");
-            if (savedDimension.equals(level.dimension().identifier().toString())
-                    && WorldAccess.standable(level, actor, actor.blockPosition()) && actor.isAlive()) {
-                position = actor.position();
-                yaw = actor.getYRot();
-                pitch = actor.getXRot();
+            var savedLevel = saved.get().getString("Dimension").filter(value->!value.isBlank())
+                    .map(value->MachineFiles.level(server,value)).orElse(null);
+            var savedFeet=actor.blockPosition();
+            if (savedLevel!=null && actor.isAlive() && savedLevel.getWorldBorder().isWithinBounds(savedFeet)
+                    && !savedLevel.isOutsideBuildHeight(savedFeet)) {
+                savedLevel.getChunk(savedFeet.getX()>>4,savedFeet.getZ()>>4);
+                if (WorldAccess.standable(savedLevel,actor,savedFeet)) {
+                    level=savedLevel;
+                    position=actor.position();
+                    yaw=actor.getYRot();
+                    pitch=actor.getXRot();
+                }
             }
             if (!actor.isAlive()) actor.setHealth(actor.getMaxHealth());
+        }
+        if (position==null) {
+            var start=WorldAccess.spawnPosition(owner);
+            if (start==null) throw new IllegalStateException("NO_STANDABLE_SPAWN");
+            position=Vec3.atBottomCenterOf(start);
         }
         actor.snapTo(position, yaw, pitch);
         var wire = new MemoryConnection();
@@ -109,9 +119,16 @@ final class RobotBody implements Baritone.Actuator {
         this.id = player.getUUID();
         this.player = player;
         this.wire = wire;
+        PortalTransit.track(player);
     }
 
     ServerPlayer player() { return player; }
+    PortalTransit.Arrival latestPortal() { return latestPortal; }
+    PortalTransit.Arrival capturePortal() {
+        var arrival=PortalTransit.take(player);
+        if (arrival!=null) latestPortal=arrival;
+        return arrival;
+    }
     int generation() { return generation; }
     long blockBreaks() { return blockBreaks; }
     BlockPos lastBroken() { return lastBroken; }
@@ -123,6 +140,8 @@ final class RobotBody implements Baritone.Actuator {
         if (current == null || !wire.isConnected()) return;
         if (current != player) {
             player = current;
+            PortalTransit.track(player);
+            latestPortal=null;
             generation++;
             deathTicks = 0;
             mining = null;

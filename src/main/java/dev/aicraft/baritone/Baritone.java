@@ -29,6 +29,7 @@ public final class Baritone {
     private final Set<BlockPos> protectedBlocks;
     private final BlockPos origin;
     private final Actuator actuator;
+    private boolean traversalOnly;
 
     public Baritone(ServerPlayer actor, Set<BlockPos> protectedBlocks, Actuator actuator) {
         origin = actor.blockPosition();
@@ -44,6 +45,8 @@ public final class Baritone {
     public PathingBehavior getPathingBehavior() { return pathing; }
     public Look getLookBehavior() { return look; }
     public InputOverride getInputOverrideHandler() { return input; }
+    public void traversalOnly(boolean value) { traversalOnly=value; }
+    public boolean traversalOnly() { return traversalOnly; }
 
     public boolean allowsPathPosition(int x, int z) {
         long dx = x - (long) origin.getX(), dz = z - (long) origin.getZ();
@@ -51,7 +54,7 @@ public final class Baritone {
     }
 
     public boolean mayModify(BlockPos pos) {
-        return bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ())
+        return !traversalOnly && bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ())
                 && !isProtectedEndpoint(pos)
                 && player.world().mayInteract(player.player(), pos)
                 && !player.player().blockActionRestricted(player.world(), pos, player.player().gameMode.getGameModeForPlayer());

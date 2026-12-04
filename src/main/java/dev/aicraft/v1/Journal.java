@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class Journal {
+    final PlaceMemory places = new PlaceMemory();
     private final Path file;
     private final ArrayDeque<JsonObject> history = new ArrayDeque<>();
     private final Map<String, JsonObject> receipts = new LinkedHashMap<>();
@@ -69,6 +70,77 @@ final class Journal {
         } catch (IOException error) {
             throw new IllegalStateException("JOURNAL_UNAVAILABLE", error);
         }
+        if (Set.of("player","answer","task/tracked","goal/queued","goal/interrupted","goal/completed",
+                "goal/archived","goal/superseded","goal/resumed","goal/promoted","goal/cancelled",
+                "tool/call","tool/result","model/request","model/result","model/rejected","model/plan",
+                "job/interrupted","job/reconciled","defense/result","defense/start","goal/supplemented","goal/question",
+                "route/transit").contains(kind)) {
+            var payload=row.get("data");
+            SessionFeed.publish(task,kind,feedText(kind,payload.isJsonObject()?payload.getAsJsonObject():null));
+        }
+    }
+
+    private static String feedText(String kind, JsonObject data) {
+        if (data == null) return kind;
+        try {
+            switch (kind) {
+                case "player" -> { return "玩家 · " + feedString(data, "text"); }
+                case "answer" -> { return "答复 · " + feedString(data, "text"); }
+                case "task/tracked" -> { return "任务 · " + feedString(data, "instruction"); }
+                case "goal/queued" -> { return "登记 · " + feedString(data, "instruction"); }
+                case "goal/supplemented" -> { return "补充 · " + feedString(data, "text"); }
+                case "goal/question" -> { return "等补充 · " + feedString(data, "text"); }
+                case "goal/interrupted" -> { return "插队 · " + feedString(data, "instruction"); }
+                case "goal/completed" -> { return "完成 · " + feedString(data, "instruction"); }
+                case "goal/archived" -> { return "归档 · " + feedString(data, "instruction"); }
+                case "goal/superseded" -> { return "替换任务"; }
+                case "goal/resumed" -> { return "续接 · " + feedString(data, "instruction"); }
+                case "goal/promoted" -> { return "已提高任务优先级"; }
+                case "goal/cancelled" -> { return "已删除 · " + feedString(data, "instruction"); }
+                case "tool/call" -> {
+                    String args = data.has("args") ? clip(data.get("args").toString(), 110) : "";
+                    return "调用 " + feedString(data, "tool") + (args.equals("{}") ? "" : " " + args);
+                }
+                case "tool/result" -> {
+                    var receipt = data.getAsJsonObject("receipt");
+                    if (receipt == null) return "回执 · " + feedString(data, "tool");
+                    String state = receipt.has("state") ? receipt.get("state").getAsString() : "";
+                    String code = receipt.has("code") ? receipt.get("code").getAsString() : "";
+                    String mark = state.equals("verified") ? "✓" : state.equals("partial") ? "…" : "✗";
+                    return mark + " " + feedString(data, "tool") + (code.isBlank() ? "" : " · " + code);
+                }
+                case "model/request" -> { return (data.has("thinkingRequested") && data.get("thinkingRequested").getAsBoolean()
+                        ? "请求深度思考 · " : "思考 · ") + feedString(data,"model"); }
+                case "model/plan" -> { return "计划 · " + feedString(data,"text"); }
+                case "model/result" -> {
+                    String elapsed = data.has("elapsedMs") ? data.get("elapsedMs").getAsString() : "?";
+                    return "返回 · " + elapsed + " ms";
+                }
+                case "model/rejected" -> { return "拒绝 · " + feedString(data, "reason"); }
+                case "job/interrupted" -> { return "作业中断 · " + feedString(data, "reason"); }
+                case "job/reconciled" -> { return "作业复核完成"; }
+                case "defense/start" -> { return "开始本地防御"; }
+                case "route/transit" -> { return "穿门抵达 · "+feedString(data,"dimension"); }
+                case "defense/result" -> {
+                    var observed=data.getAsJsonObject("evidence");
+                    return "防御 · "+feedString(data,"code")+(observed==null?"": " · "+feedString(observed,"threat")
+                            +" · 命中 "+feedString(observed,"hits"));
+                }
+                default -> { return kind; }
+            }
+        } catch (RuntimeException malformed) {
+            return kind;
+        }
+    }
+
+    private static String feedString(JsonObject data, String key) {
+        return data != null && data.has(key) ? clip(data.get(key).getAsString(), 120) : "";
+    }
+
+    private static String clip(String text, int limit) {
+        if (text == null) return "";
+        String plain = text.replace('\n', ' ').replace('\r', ' ').strip();
+        return plain.length() <= limit ? plain : plain.substring(0, limit - 1) + "…";
     }
 
     private void remember(JsonObject row) {
@@ -89,6 +161,7 @@ final class Journal {
                     retain(uncertainty, job, row, 32);
                 }
                 retain(receipts, job, row, 512);
+                places.observe(row);
                 recordObservation(row, data);
             }
             if (kind.equals("job/interrupted") && pending.remove(job) != null) retain(uncertainty, job, row, 32);
@@ -110,6 +183,7 @@ final class Journal {
     }
 
     JsonObject receipt(String job) { return receipts.get(job); }
+    long sequence() { return sequence; }
 
     List<JsonObject> taskReceipts(String id) {
         return bounded(receipts.values().stream().filter(entry -> refersTo(entry, id))
@@ -145,15 +219,36 @@ final class Journal {
     private static JsonObject receiptSummary(JsonObject row) {
         if (row.toString().length() <= 4200) return row;
         var data = row.getAsJsonObject("data");
+        return compact(data);
+    }
+
+    static JsonObject compact(JsonObject data) {
         var receipt = data.getAsJsonObject("receipt");
         var summary = new JsonObject();
-        summary.add("seq", row.get("seq"));
-        for (String field : List.of("job", "tool", "args", "dimension")) {
+        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime")) {
             if (data.has(field)) summary.add(field, data.get(field));
         }
         summary.add("state", receipt.get("state"));
         summary.add("code", receipt.get("code"));
-        summary.addProperty("detailTool", "history.receipt");
+        summary.addProperty("detailTool", "detail.read");
+        if (receipt.get("evidence").isJsonObject()) {
+            var source = receipt.getAsJsonObject("evidence");
+            var e = new JsonObject();
+            for (String key : List.of("position","entity","min","max","dimension","loaded","kind","block","properties",
+                    "processing","gameTime","throughGameTime","matched","observedCells","scanComplete","unknownInventories",
+                    "truncated","slotCount","emptySlots","itemTotalsScope","moved","count","item","totals",
+                    "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",
+                    "unloadedChunks","lastPathIssue","groundResult","rejectedLegs")) {
+                if (source.has(key) && source.get(key).toString().length()<700) e.add(key,source.get(key));
+            }
+            if (source.has("detail") && source.get("detail").isJsonObject()) {
+                var detail=source.getAsJsonObject("detail");
+                for (String key : List.of("prefixEnd","blocker","unloadedChunks","lastPathIssue")) {
+                    if (!e.has(key) && detail.has(key) && detail.get(key).toString().length()<700) e.add(key,detail.get(key));
+                }
+            }
+            summary.add("evidence",e);
+        }
         return summary;
     }
 

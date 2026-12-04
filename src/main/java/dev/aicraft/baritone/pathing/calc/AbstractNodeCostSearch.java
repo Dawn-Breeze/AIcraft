@@ -60,6 +60,23 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
 
     protected boolean cancelRequested;
 
+    /** Representative reachable points from the last search, spread across nearby regions. */
+    public java.util.List<net.minecraft.core.BlockPos> reachableSamples(int limit) {
+        var regions = new java.util.HashMap<Long, PathNode>();
+        for (var node : map.values()) {
+            if (node.previous == null) continue;
+            long region = net.minecraft.core.BlockPos.asLong(node.x >> 2,node.y >> 2,node.z >> 2);
+            var previous = regions.get(region);
+            if (previous == null || sampleCost(node) < sampleCost(previous)) regions.put(region,node);
+        }
+        return regions.values().stream().sorted(java.util.Comparator.comparingDouble(AbstractNodeCostSearch::sampleCost))
+                .limit(limit).map(n -> new net.minecraft.core.BlockPos(n.x,n.y,n.z)).toList();
+    }
+
+    private static double sampleCost(PathNode node) {
+        return node.estimatedCostToGoal + .35 * node.cost;
+    }
+
     /**
      * This is really complicated and hard to explain. I wrote a comment in the old version of MineBot but it was so
      * long it was easier as a Google Doc (because I could insert charts).

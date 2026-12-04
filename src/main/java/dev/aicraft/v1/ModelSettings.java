@@ -2,7 +2,6 @@ package dev.aicraft.v1;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
@@ -16,6 +15,9 @@ import net.minecraft.network.chat.MutableComponent;
 @Environment(EnvType.CLIENT)
 final class ModelSettings extends Screen {
     private EditBox key;
+    private EditBox model;
+    private Model.Config selected;
+    private String draftModel;
     private String source;
     private String hint = "填写后点击「保存并使用」";
 
@@ -29,56 +31,72 @@ final class ModelSettings extends Screen {
     @Override protected void init() {
         int fieldWidth = Math.min(280, width - 24);
         int x = (width - fieldWidth) / 2;
-        int y = height / 2 - 31;
-        var file = Model.keyFile();
+        int y = height / 2 - 62;
+        if (selected==null) selected=Model.currentConfig();
+        var file = Model.keyFile(selected);
         var legacy = file.resolveSibling("localbot.key");
-        boolean environment = !Model.environmentKey().isEmpty();
+        boolean environment = !Model.environmentKey(selected).isEmpty();
         boolean configured = Files.isRegularFile(file);
-        source = environment ? "当前来源：环境变量 DEEPSEEK_API_KEY" : configured ? "当前来源：config/aicraft.key" : "当前尚未配置密钥";
+        source = environment ? "密钥来自 "+(selected.go()?"OPENCODE_API_KEY":"DEEPSEEK_API_KEY")
+                : configured ? "密钥来自 "+file.getFileName() : "当前尚未配置密钥";
 
-        key = addRenderableWidget(new EditBox(font, x, y, fieldWidth, 20, Component.literal("DeepSeek API 密钥")) {
-            @Override protected MutableComponent createNarrationMessage() { return Component.literal("DeepSeek API 密钥"); }
+        addRenderableWidget(Button.builder(Component.literal(selected.go()?"提供商 · OpenCode Go":"提供商 · DeepSeek"),button -> {
+            selected=Model.profile(!selected.go());
+            draftModel=null;
+            key.setValue("");
+            rebuildWidgets();
+        }).bounds(x,y,fieldWidth,20).build());
+        model=addRenderableWidget(new EditBox(font,x,y+24,fieldWidth,20,Component.literal("模型 ID")));
+        model.setMaxLength(128);
+        model.setValue(draftModel==null?selected.model():draftModel);
+        model.setResponder(value->draftModel=value);
+        addRenderableWidget(Button.builder(thinkingLabel(),button -> {
+            String next=switch(selected.thinking()) {
+                case "off" -> "auto";
+                case "auto" -> "on";
+                default -> "off";
+            };
+            selected=new Model.Config(selected.go(),selected.model(),next,selected.effort(),selected.jsonMode());
+            button.setMessage(thinkingLabel());
+        }).bounds(x,y+48,fieldWidth,20).build());
+
+        key = addRenderableWidget(new EditBox(font, x, y+72, fieldWidth, 20, Component.literal("模型 API 密钥")) {
+            @Override protected MutableComponent createNarrationMessage() { return Component.literal("模型 API 密钥"); }
         });
         key.setMaxLength(270);
-        key.setHint(Component.literal(configured ? "粘贴新密钥以替换当前配置" : "粘贴 DeepSeek API 密钥"));
+        key.setHint(Component.literal(configured ? "粘贴新密钥以替换当前配置" : "粘贴当前提供商的 API 密钥"));
         key.addFormatter((text, offset) -> Component.literal("*".repeat(text.length())).getVisualOrderText());
         key.setEditable(!environment);
-        var save = addRenderableWidget(Button.builder(Component.literal("保存并使用"), button -> save(key.getValue()))
-                .bounds(x, y + 27, fieldWidth, 20).build());
-        save.active = !environment;
+        addRenderableWidget(Button.builder(Component.literal("保存并使用"), button -> save(key.getValue()))
+                .bounds(x, y + 96, fieldWidth, 20).build());
 
-        if (!environment && !configured && Files.isRegularFile(legacy)) {
+        if (!selected.go() && !environment && !configured && Files.isRegularFile(legacy)) {
             addRenderableWidget(Button.builder(Component.literal("沿用旧版密钥"), button -> {
                 try {
                     save(Files.readString(legacy));
                 } catch (IOException error) {
-                    hint = "无法读取旧版密钥，请粘贴 DeepSeek API 密钥。";
+                    hint = "无法读取旧版密钥，请粘贴当前提供商的 API 密钥。";
                 }
-            }).bounds(x, y + 51, fieldWidth, 20).build());
+            }).bounds(x, y + 120, fieldWidth, 20).build());
         }
-        if (environment) hint = "要使用窗口保存的新密钥，请先移除环境变量后重启游戏。";
-        else setInitialFocus(key);
+        hint=environment?"已使用环境变量，可直接保存提供商和模型。":"留空密钥可沿用该提供商的已有密钥。";
+    }
+    private Component thinkingLabel() {
+        return Component.literal("深度思考 · "+switch(selected.thinking()) {
+            case "auto" -> "自动（复杂任务）";
+            case "on" -> "开";
+            default -> "关";
+        });
     }
 
     private void save(String text) {
-        String credential = text.strip();
-        if (!credential.matches("[A-Za-z0-9._-]{8,256}")) {
-            hint = "请输入 8 到 256 位字母、数字或 . _ -。";
-            return;
-        }
-        var file = Model.keyFile();
         try {
-            Files.createDirectories(file.getParent());
-            var temp = Files.createTempFile(file.getParent(), "aicraft-key-", ".tmp");
-            try {
-                Files.writeString(temp, credential + System.lineSeparator());
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temp);
-            }
+            Model.saveSettings(selected,model.getValue().strip(),text.strip());
             onClose();
         } catch (IOException error) {
             hint = "保存失败，请检查实例 config 目录的写入权限。";
+        } catch (IllegalArgumentException error) {
+            hint = error.getMessage();
         }
     }
 
@@ -89,9 +107,9 @@ final class ModelSettings extends Screen {
 
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-        int y = height / 2 - 31;
+        int y = height / 2 - 62;
         graphics.centeredText(font, title, width / 2, y - 34, 0xFFFFFFFF);
-        graphics.centeredText(font, "DeepSeek · " + Model.ID + "　" + source, width / 2, y - 17, 0xFFCCCCCC);
-        graphics.centeredText(font, hint, width / 2, y + 80, 0xFFDDDDDD);
+        graphics.centeredText(font, source, width / 2, y - 17, 0xFFCCCCCC);
+        graphics.centeredText(font, hint, width / 2, y + 144, 0xFFDDDDDD);
     }
 }

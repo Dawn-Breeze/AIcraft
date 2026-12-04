@@ -1,5 +1,6 @@
 package dev.aicraft.v1;
 
+import dev.aicraft.v1.mixin.BlockItemPlacement;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
@@ -22,19 +23,36 @@ final class BlockWork implements Work {
     private final Direction face;
     private final String expected, item;
     private final Navigation navigate;
+    private final Map<String, String> desired;
+    private final String supportBlock, placedBlock;
     private BlockState before;
 
     BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected, String item) {
+        this(body, target, operation, face, expected, item, Map.of());
+    }
+
+    BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected,
+              String item, Map<String, String> desired) {
+        this(body,target,operation,face,expected,item,desired,null,null);
+    }
+
+    BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected,
+              String item, Map<String, String> desired, String supportBlock, String placedBlock) {
+        this.supportBlock = supportBlock;
+        this.placedBlock = placedBlock;
+        this.desired = Map.copyOf(desired);
         this.body = body; this.target = target; this.operation = operation; this.face = face;
         this.expected = expected; this.item = item;
         actor = body.player(); world = actor.level();
         clicked = operation == Operation.PLACE ? target.relative(face.getOpposite()) : target;
-        navigate = new Navigation(body, clicked, Navigation.Mode.TOUCH, null, face);
+        navigate = new Navigation(body, clicked, Navigation.Mode.TOUCH, supportBlock, face);
     }
 
     @Override public Receipt tick() {
         var state = WorldAccess.state(world, target);
         if (state == null || actor.level() != world) return Receipt.blocked("TARGET_UNAVAILABLE");
+        if (operation==Operation.USE && state.is(net.minecraft.world.level.block.Blocks.NETHER_PORTAL))
+            return Receipt.blocked("USE_ROUTE_CROSS",evidence(state));
         if (before == null) before = state;
         if (state != before || expected != null && !expected.equals(WorldAccess.id(state))) return Receipt.blocked("TARGET_CHANGED", evidence(state));
         if (operation == Operation.PLACE && !state.canBeReplaced()) return Receipt.blocked("PLACE_TARGET_NOT_REPLACEABLE", evidence(state));
@@ -54,8 +72,19 @@ final class BlockWork implements Work {
             }
         }
         boolean wasSneaking = actor.isShiftKeyDown();
+        float originalYaw = actor.getYRot();
+        float originalPitch = actor.getXRot();
         try {
             if (operation == Operation.PLACE) actor.setShiftKeyDown(true);
+            BlockState prediction=null;
+            if (operation==Operation.PLACE) {
+                var block=(BlockItem)held.getItem();
+                if (oriented() && !chooseOrientation(block,hand,held,hit)) {
+                    return Receipt.blocked("PLACEMENT_PROPERTIES_UNREACHABLE_FROM_FACE",evidence(state));
+                }
+                prediction=predictedPlacement(block,hand,held,hit);
+                if (prediction==null) return Receipt.blocked("PLACEMENT_STATE_REJECTED",evidence(state));
+            }
             var result = RobotBody.use(actor, hit, hand);
             var after = WorldAccess.state(world, target);
             int remaining = actor.getItemInHand(hand).getCount();
@@ -65,15 +94,54 @@ final class BlockWork implements Work {
             evidence.put("openedMenu", opened);
             evidence.put("heldBefore", quantity);
             evidence.put("heldAfter", remaining);
-            boolean verified = result.consumesAction() && (operation == Operation.PLACE
-                    ? after != null && after != before && remaining < quantity
-                    : after != null && after != before || opened || remaining != quantity);
+            if (operation==Operation.PLACE) {
+                evidence.put("predictedBlock",WorldAccess.id(prediction));
+                boolean changed=after!=null && after!=before;
+                boolean spent=remaining<quantity;
+                if (changed && !after.is(prediction.getBlock())) return Receipt.partial("PLACEMENT_BLOCK_MISMATCH",evidence);
+                if (changed && !matches(after)) return Receipt.partial("PLACEMENT_PROPERTIES_MISMATCH",evidence);
+                if (changed && spent && result.consumesAction()) return Receipt.verified(evidence);
+                if (after==before && !spent && !result.consumesAction()) return Receipt.blocked("PLACEMENT_REFUSED",evidence);
+                return Receipt.partial("EFFECT_UNCONFIRMED",evidence);
+            }
+            boolean verified=result.consumesAction() && (after!=null && after!=before || opened || remaining!=quantity);
             return verified ? Receipt.verified(evidence) : Receipt.blocked("EFFECT_UNCONFIRMED", evidence);
         } finally {
             actor.setShiftKeyDown(wasSneaking);
+            if (oriented()) {
+                actor.setYRot(originalYaw);
+                actor.setXRot(originalPitch);
+            }
             if (actor.containerMenu != actor.inventoryMenu) actor.closeContainer();
         }
     }
+
+    private boolean chooseOrientation(BlockItem block, InteractionHand hand, net.minecraft.world.item.ItemStack held,
+                                      net.minecraft.world.phys.BlockHitResult hit) {
+        if (matches(predictedPlacement(block, hand, held, hit))) return true;
+        // Sixteen yaw sectors cover rotation properties as well as cardinal facing.
+        for (int sector = 0; sector < 16; sector++) {
+            actor.setYRot(sector * 22.5f);
+            for (float pitch : new float[]{0, -90, 90}) {
+                actor.setXRot(pitch);
+                if (matches(predictedPlacement(block, hand, held, hit))) return true;
+            }
+        }
+        return false;
+    }
+
+    private BlockState predictedPlacement(BlockItem block, InteractionHand hand, net.minecraft.world.item.ItemStack held,
+                                          net.minecraft.world.phys.BlockHitResult hit) {
+        var context = block.updatePlacementContext(new BlockPlaceContext(actor, hand, held, hit));
+        if (context == null || !context.canPlace() || !target.equals(context.getClickedPos())) return null;
+        return ((BlockItemPlacement) block).aicraft$placementState(context);
+    }
+
+    private boolean matches(BlockState state) {
+        return state != null && (placedBlock == null || placedBlock.equals(WorldAccess.id(state)))
+                && WorldAccess.properties(state).entrySet().containsAll(desired.entrySet());
+    }
+    private boolean oriented() { return placedBlock != null || !desired.isEmpty(); }
 
     private InteractionHand heldHand() {
         if (item == null || item.equals(WorldAccess.item(actor.getMainHandItem()))) return InteractionHand.MAIN_HAND;
@@ -91,13 +159,25 @@ final class BlockWork implements Work {
         var result = new LinkedHashMap<String, Object>();
         result.put("target", WorldAccess.coords(target)); result.put("clicked", WorldAccess.coords(clicked));
         result.put("dimension", WorldAccess.dimension(world));
+        if (supportBlock != null) result.put("supportBlock",supportBlock);
+        if (placedBlock != null) result.put("requestedBlock",placedBlock);
         var contact = navigate.contact();
         if (contact != null) result.put("face", contact.getDirection().getName());
         if (before != null) result.put("before", before.toString());
-        if (after != null) result.put("after", after.toString());
+        if (!desired.isEmpty()) result.put("requestedProperties", desired);
+        if (after != null) {
+            result.put("targetBlock", WorldAccess.id(after));
+            result.put("after", after.toString());
+            result.put("actualProperties", WorldAccess.properties(after));
+        }
         return result;
     }
 
     @Override public void cancel() { navigate.cancel(); }
+    @Override public boolean yieldForDefense() { return navigate.yieldForDefense(); }
+    @Override public java.util.List<java.util.List<Integer>> recoveryTargets() {
+        return operation == Operation.PLACE ? java.util.List.of(WorldAccess.coords(target),WorldAccess.coords(clicked))
+                : java.util.List.of(WorldAccess.coords(target));
+    }
     @Override public Object progress() { return evidence(WorldAccess.state(world, target)); }
 }
