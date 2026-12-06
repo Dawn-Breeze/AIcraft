@@ -157,7 +157,7 @@ final class RobotBody implements Baritone.Actuator {
             return;
         }
         deathTicks = 0;
-        if (player.isRemoved() || WorldAccess.state(player.level(), player.blockPosition()) == null) return;
+        if (player.isRemoved()) return;
         var position = player.position();
         var dimension = player.level();
         player.setShiftKeyDown(sneak);
@@ -173,6 +173,10 @@ final class RobotBody implements Baritone.Actuator {
             return;
         }
         var moved = player.position().subtract(position);
+        if (position.y>=dimension.getMinY() && player.getY()<dimension.getMinY()) {
+            AICraft.LOG.info("event=body_below_build_height dimension={} feet={}",
+                    WorldAccess.dimension(dimension),WorldAccess.coords(player.blockPosition()));
+        }
         player.setKnownMovement(moved);
         if (moved.lengthSqr() > 0 || !player.onGround()) {
             player.doCheckFallDamage(moved.x, moved.y, moved.z, player.onGround());

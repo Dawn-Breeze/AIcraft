@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "aicraft_regression",
+  "version": "1.0.0",
+  "name": "AICraft Regression",
+  "environment": "client",
+  "entrypoints": {"main": ["dev.aicraft.v1.RegressionMod"]},
+  "depends": {"aicraft": ">=3.3.4", "minecraft": "26.3", "fabric-api": ">=0.167.0"}
+}

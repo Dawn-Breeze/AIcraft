@@ -68,6 +68,8 @@ final class PlanningContext {
                 action.addProperty("progress","请依据复核现场和子步骤回执核对");
         }
         data.add("goal",pinned);
+        var landmark=LandmarkGoal.from(goal.get("instruction").getAsString());
+        if (landmark!=null) data.add("landmarkRequired",AICraft.JSON.toJsonTree(landmark));
         String instruction=goal.get("instruction").getAsString();
         var lookup = new StringBuilder(instruction);
         if (pinned.has("checkpoint")) lookup.append(' ').append(pinned.get("checkpoint").getAsString());
@@ -102,8 +104,8 @@ final class PlanningContext {
         data.addProperty("management","catalog.describe {id}, detail.read {job,offset?}, recovery.read {offset?}, skills.save {id,description,params,steps:[{tool,args,expect?:{field,value}}]} 参数引用 {$arg:名称}。skills.study {id,description,guide,source,job?,params?,steps?} 是本世界的教学与总结技能。玩家教机器用法时 source=taught；自己发现可复用规律时 source=observed 并引用真实已验证 job。写清适用地点、前提、操作和验收。在完成任务前按需记录。skills.read {id,revision?} 按需读取，skills.activate {id,revision} 启用或用0停用。已启用技能直接 local.<id> {参数}；skills.run {id,inputs,revision?} 可试用指定版本。skills.reload {} 重新载入存档技能。普通红石交互可用 redstone.interact，信号回读 redstone.inspect。");
         data.addProperty("worldSkillUsage","教学或总结均可传 machine=[x,y,z] 绑定当前位置的机器方块与维度。guide 写明触发条件、操作顺序、预期效果、失败时何时停止。玩家教学直接启用；自主总结留作候选。expect.field 用 / 分隔直接引用本步回执 evidence 的字段；不符就停止后续动作。机器现场读取用 redstone.inspect，展示框用 redstone.frame。");
         data.addProperty("crafting","craft.plan {output,amount,pos?,recipe?,pickup?} 核对实际网格和配方，craft.execute 还必须选择 delivery。常规制作或带走用 inventory；喷射合成、向外供货或玩家指定抛出时用 drop。脚边有原料堆或持续供料时 pickup=true；idleTicks 是断料后等待时间。amount 是产物件数，按整份配方进位。3x3 传工作台 pos。部分完成用 stored/ejected 对账后只做剩余数量。");
-        data.addProperty("travel","travel.assess {pos,radius?,maxRockets?} 评估，travel.go {pos,method,radius?,maxRockets?,maxPearls?} 才执行；assess 不接受 method。maxRockets 是每段预算 0..16，根据授权填写，不是背包总数。按评估结论选方法；超出珍珠射程时要先改变起点或改走其他方式。允许消耗时可用 auto 综合步行和换乘。pos 是站立脚位，按实际落点验收；未确认时先复查。");
-        data.addProperty("routes","命名地点、跨维度或主世界长距离优先用 route.list {query?}、route.plan 和 route.go。目的地用 to=名称 或 pos=[x,y,z] 加可选 dimension；maxPearls 默认0。已知下界转运路线由本地比较耗时。未验证的下界门用 route.cross {pos} 实际穿门并自动记录方向。回原地查询 route.history 或用 route.back。lastTransit 说明实际出入口；换维后按实际维度重算。route.mark 和 route.link 只记录玩家指定或可靠验收的地点。");
+        data.addProperty("travel","travel.assess {pos,radius?,maxRockets?} 只读评估，travel.go {pos,method,radius?,maxRockets?,maxPearls?} 执行。maxRockets 为授权预算 0..16。若玩家要求鞘翅直飞且目标已知，FLIGHT_TARGET_UNLOADED 或 FLIGHT_CORRIDOR_UNLOADED 后调用 travel.go method=elytra，让本地临时加载和核验航道。跨虚空直飞只需起飞点和最终落点，无需中继平台。TARGET_NOT_STANDABLE 指已加载且无法站稳。不要自行切换交通方式或改变地形来完成指定的试飞。");
+        data.addProperty("routes","命名地点先用 route.list {query?} 或 memory.recall {query}，然后用 route.plan、route.go 的 to=已有名称或别名。遇到未知名称要求返回时查询路线和历史，不用当前脚位创建缺失的旧目标。上次行程包括中断和实际完成的路段，route.history 可读，route.resume 可续行，route.back 回起点。route.cross {} 查附近的门。登记命名地点用 route.mark {id,name?,aliases?,source?,pos?,anchor?,job?}。玩家说这里用 source=speaker；看向的对象用 focus；先抵达需要登记的对象时用 source=arrival 或本任务到达 job。anchor 是对象方块，pos 是脚位。若 landmarkRequired.arrival=true，确认登记和到达指向同一脚位。");
         data.addProperty("combat","lastDefense 是已经逐刻处理的防御回执。玩家明确要求主动击杀敌对生物时，先用 world.entities {type,center?} 找目标，接近到 12 格，再用 combat.engage {entity:UUID}。待命和赶路中的防御由本地接管。");
         data.addProperty("equipment","读取自己的背包可用 inventory.inspect {} 或 body.status {}；检查指定物品用 pack.count {item}。穿戴用 pack.equip {item}，如鞘翅。传容器位置的 inventory.inspect 才读取那个容器。玩家已经教授具体装置操作时优先沿用实际回执，不用查通用教程补推测出的工作原理。");
         data.addProperty("pathFinding","前往箱子、按钮和工作站等方块时 world.goto 用 mode=near 或 touch，feet 用于站立格。回执的 blocksMoved 和 feet 是实际推进，UNLOADED_FRONTIER 和 unloadedChunks 表示探到未加载边界。基于实际脚位、换乘候选和加载变化继续，原地无进展时换策略。按玩家授权使用珍珠和烟花。长途优先比较 route.plan 的下界网络，route.go 的 rejectedLegs 提供失败路段。memory.recall 的 kind=stand 查历史站位，一律复核现场。");

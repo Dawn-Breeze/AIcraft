@@ -1,0 +1,26 @@
+{
+  "id": "void-flight",
+  "fixture": "saved",
+  "start": [5,255,4],
+  "observer": [4,255,7],
+  "wearElytra": true,
+  "platforms": [
+    {"from":[1,254,0],"to":[11,254,9]},
+    {"from":[228,245,0],"to":[252,245,12]}
+  ],
+  "blocks": [],
+  "inventory": [{"slot":0,"item":"minecraft:firework_rocket","count":8}],
+  "steps": [
+    {"id":"initial-target-unloaded","op":"chunk","pos":[240,246,6],"withinTicks":240,"expect":{"loaded":false}},
+    {
+      "id":"fly-and-land",
+      "op":"call",
+      "tool":"travel.go",
+      "args":{"method":"elytra","pos":[240,246,6],"radius":2,"maxRockets":8},
+      "timeoutTicks":1200,
+      "traceEveryTicks":4,
+      "expect":{"state":"verified","evidence":{"preparation":"ready","legs":[{"target":[240,246,6],"result":"OK","flight":{"grounded":true,"flight":{"goArounds":0}}}]}}
+    },
+    {"id":"grounded-at-the-destination","op":"feet","expect":{"grounded":true,"dimension":"minecraft:overworld"}}
+  ]
+}

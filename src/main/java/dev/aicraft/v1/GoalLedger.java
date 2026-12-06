@@ -9,6 +9,9 @@ import java.util.Map;
 
 /** Durable scheduling state, separate from append-only evidence and vanilla world saves. */
 final class GoalLedger {
+    record ReplyTarget(String id,String instruction,String state,String question,String kind,long askedAt,long repliedAt) {
+        long focusAt() { return Math.max(askedAt,repliedAt); }
+    }
     final Path file;
     JsonObject goal;
     private final List<JsonObject> backlog = new ArrayList<>();
@@ -59,13 +62,40 @@ final class GoalLedger {
         return task.get("id").getAsString();
     }
 
-    List<String> awaiting(String owner, String kind) {
+    List<ReplyTarget> replyTargets(String owner) {
         var pending = new ArrayList<JsonObject>();
         if (currentVisible()) pending.add(goal);
         pending.addAll(backlog);
-        return pending.stream().filter(task -> owner.equals(task.get("owner").getAsString()) && task.has("question")
-                        && (kind.equals(task.getAsJsonObject("question").get("kind").getAsString()) || kind.equals("any")))
-                .map(task -> task.get("id").getAsString()).toList();
+        return pending.stream().filter(task -> owner.equals(task.get("owner").getAsString()) && !task.has("cancelRequested"))
+                .map(GoalLedger::replyTarget)
+                .sorted(java.util.Comparator.<ReplyTarget>comparingLong(t->-t.focusAt())
+                        .thenComparingInt(t->!t.question().isEmpty()?0:t.state().equals("active")?1:2))
+                .toList();
+    }
+
+    private static ReplyTarget replyTarget(JsonObject task) {
+        var question=task.getAsJsonObject("question");
+        var updates=task.getAsJsonArray("updates");
+        var reply=updates==null || updates.isEmpty()?null:updates.get(updates.size()-1).getAsJsonObject().getAsJsonObject("scene");
+        return new ReplyTarget(task.get("id").getAsString(),task.get("instruction").getAsString(),
+                task.get("state").getAsString(), question==null?"":question.get("text").getAsString(),
+                question==null?"":question.get("kind").getAsString(),
+                question!=null && question.has("seq")?question.get("seq").getAsLong():0,
+                reply!=null && reply.has("afterSeq")?reply.get("afterSeq").getAsLong()+1:0);
+    }
+
+    boolean acceptsReply(String owner,ReplyTarget target) {
+        return replyTargets(owner).stream().anyMatch(candidate->candidate.id().equals(target.id())
+                && candidate.askedAt()==target.askedAt() && candidate.repliedAt()==target.repliedAt()
+                && candidate.question().equals(target.question()));
+    }
+
+    void retryAutomaticPause(String id) {
+        var task=currentVisible() && id.equals(id())?goal:queued(id);
+        if (!task.get("state").getAsString().equals("paused") || task.has("manualPause") || task.has("action")) return;
+        task.addProperty("state",task==goal?"active":task.has("priority")?"urgent":"queued");
+        task.remove("reason");
+        save();
     }
 
     String supplement(String id, String owner, String text, JsonObject scene) {
@@ -87,10 +117,11 @@ final class GoalLedger {
         return task.get("instruction").getAsString();
     }
 
-    void awaitInput(String question, String kind) {
+    void awaitInput(String question, String kind,long sequence) {
         var data = new JsonObject();
         data.addProperty("text", question);
         data.addProperty("kind", kind);
+        data.addProperty("seq",sequence);
         goal.add("question", data);
         state("waiting_input");
     }

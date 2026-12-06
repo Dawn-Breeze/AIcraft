@@ -111,18 +111,28 @@ final class Model {
     static Request request(List<Map<String, String>> messages,String session,String complexity,boolean shorterRetry) {
         var cfg=config();
         boolean deep=cfg.thinking.equals("on") || cfg.thinking.equals("auto") && !complexity.isEmpty() && !shorterRetry;
+        return request(cfg,messages,session,complexity,deep,
+                deep?(shorterRetry?12288:8192):shorterRetry?4096:2400,deep?120:40);
+    }
+
+    static CompletableFuture<String> routeMessage(List<Map<String,String>> messages,String session) {
+        return request(config(),messages,session,"message_routing",false,384,8).result();
+    }
+
+    private static Request request(Config cfg,List<Map<String,String>> messages,String session,
+                                   String complexity,boolean deep,int tokens,int timeout) {
         var payload=new LinkedHashMap<String,Object>();
         payload.put("model",cfg.model);
         payload.put("messages",messages);
         payload.put("stream",false);
-        payload.put("max_tokens",deep?(shorterRetry?12288:8192):shorterRetry?4096:2400);
+        payload.put("max_tokens",tokens);
         if(cfg.jsonMode) payload.put("response_format",Map.of("type","json_object"));
         if(!cfg.go) payload.put("thinking",Map.of("type",deep?"enabled":"disabled"));
         if(deep) payload.put("reasoning_effort",cfg.effort);
         var builder=HttpRequest.newBuilder(URI.create(cfg.go ?
                     "https://opencode.ai/inference/go/openai/v1/chat/completions":"https://api.deepseek.com/chat/completions"))
-                .timeout(Duration.ofSeconds(deep?120:40)).header("Authorization","Bearer "+key(cfg))
-                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/3.3.0");
+                .timeout(Duration.ofSeconds(timeout)).header("Authorization","Bearer "+key(cfg))
+                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/3.3.5");
         if(cfg.go) builder.header("x-opencode-session",session);
         var request=builder.POST(HttpRequest.BodyPublishers.ofString(AICraft.JSON.toJson(payload))).build();
         var result=HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {

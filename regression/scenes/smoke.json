@@ -1,0 +1,108 @@
+{
+  "id": "smoke",
+  "start": [2, 0, 2],
+  "blocks": [
+    {"pos": [7, -1, 2], "block": "minecraft:bedrock"},
+    {"pos": [8, 0, 3], "block": "minecraft:barrel"}
+  ],
+  "inventory": [{"slot": 0, "item": "minecraft:cobblestone", "count": 4}],
+  "steps": [
+    {
+      "id": "walk-to-landmark",
+      "op": "call",
+      "tool": "world.goto",
+      "args": {"mode": "feet", "pos": {"$pos": [7, 0, 2]}},
+      "timeoutTicks": 200,
+      "expect": {"state": "verified", "code": "OK"}
+    },
+    {
+      "id": "verify-physical-arrival",
+      "op": "feet",
+      "expect": {"feet": {"$pos": [7, 0, 2]}, "grounded": true, "dimension": "minecraft:overworld"}
+    },
+    {
+      "id": "register-landmark",
+      "op": "call",
+      "tool": "route.mark",
+      "args": {"id": "regression-platform", "name": "回归平台", "source": "arrival", "job": {"$job": "walk-to-landmark"}},
+      "timeoutTicks": 20,
+      "expect": {"state": "verified", "evidence": {"supportBlock": "minecraft:bedrock", "sourceJob": {"$job": "walk-to-landmark"}}}
+    },
+    {
+      "id": "add-landmark-alias",
+      "op": "call",
+      "tool": "route.alias",
+      "args": {"to": "回归平台", "alias": "测试台"},
+      "timeoutTicks": 20,
+      "expect": {"state": "verified", "evidence": {"id": "regression-platform", "aliases": ["测试台"]}}
+    },
+    {
+      "id": "read-landmark-from-disk",
+      "op": "routePoint",
+      "point": "regression-platform",
+      "expect": {
+        "feet": {"$pos": [7, 0, 2]},
+        "landmark": {
+          "anchor": {"$pos": [7, -1, 2]},
+          "support": {"$pos": [7, -1, 2]},
+          "supportBlock": "minecraft:bedrock",
+          "aliases": ["测试台"]
+        }
+      }
+    },
+    {
+      "id": "register-second-landmark",
+      "op": "call",
+      "tool": "route.mark",
+      "args": {"id": "regression-west", "pos": {"$pos": [3, 0, 2]}},
+      "timeoutTicks": 20,
+      "expect": {"state": "verified"}
+    },
+    {
+      "id": "leave-landmark",
+      "op": "call",
+      "tool": "world.goto",
+      "args": {"mode": "feet", "pos": {"$pos": [3, 0, 2]}},
+      "timeoutTicks": 200,
+      "expect": {"state": "verified"}
+    },
+    {
+      "id": "verify-walk-learned-a-directed-edge",
+      "op": "routeEdge",
+      "from": "regression-platform",
+      "to": "regression-west",
+      "mode": "walk",
+      "expect": {"verified": true}
+    },
+    {
+      "id": "navigate-by-alias",
+      "op": "call",
+      "tool": "route.go",
+      "args": {"to": "测试台"},
+      "timeoutTicks": 240,
+      "expect": {"state": "verified", "evidence": {"feet": {"$pos": [7, 0, 2]}}}
+    },
+    {
+      "id": "put-by-row-and-column",
+      "op": "call",
+      "tool": "inventory.put",
+      "args": {"pos": {"$pos": [8, 0, 3]}, "slot": {"row": 2, "column": 3}, "item": "minecraft:cobblestone", "amount": 4},
+      "timeoutTicks": 200,
+      "expect": {"state": "verified"}
+    },
+    {
+      "id": "verify-physical-slot",
+      "op": "slot",
+      "pos": [8, 0, 3],
+      "slot": 11,
+      "expect": {"item": "minecraft:cobblestone", "count": 4}
+    },
+    {
+      "id": "verify-neighbor-unchanged",
+      "op": "slot",
+      "pos": [8, 0, 3],
+      "slot": 10,
+      "expect": {"item": "minecraft:air", "count": 0}
+    }
+  ]
+}

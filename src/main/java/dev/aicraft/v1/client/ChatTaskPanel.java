@@ -3,7 +3,7 @@ package dev.aicraft.v1.client;
 import dev.aicraft.v1.SessionFeed;
 import java.util.List;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
+import java.lang.ref.WeakReference;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -12,13 +12,15 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-final class ChatTaskPanel extends AbstractWidget {
+public final class ChatTaskPanel extends AbstractWidget {
     private static final int MAX_ROWS = 4;
     private static final int ROW_HEIGHT = 16;
     private static final int EVENT_HEIGHT = 10;
     private static final int BUTTON_HEIGHT = 13;
+    private static WeakReference<ChatTaskPanel> activePanel = new WeakReference<>(null);
 
     private final Minecraft client;
     private final ChatScreen screen;
@@ -34,20 +36,20 @@ final class ChatTaskPanel extends AbstractWidget {
 
     static void attach(Minecraft client, ChatScreen screen) {
         var panel = new ChatTaskPanel(client, screen);
+        activePanel = new WeakReference<>(panel);
         ScreenEvents.afterExtract(screen).register((ignored, graphics, x, y, delta) -> {
             panel.extractRenderState(graphics, x, y, delta);
             for (var button : panel.buttons) button.extractRenderState(graphics, x, y, delta);
         });
-        ScreenMouseEvents.allowMouseClick(screen).register((ignored, event) -> {
-            if (event.button() != 0) return true;
-            for (var button : panel.buttons) {
-                if (button.visible && button.active && button.isMouseOver(event.x(), event.y())) {
-                    button.onClick(event, false);
-                    return false;
-                }
-            }
-            return true;
-        });
+    }
+
+    public static boolean handleClick(ChatScreen screen, MouseButtonEvent event, boolean doubleClick) {
+        var panel=activePanel.get();
+        if (panel==null || panel.screen!=screen || event.button()!=0) return false;
+        for (var button : panel.buttons) {
+            if (button.mouseClicked(event,doubleClick)) return true;
+        }
+        return false;
     }
 
     private ChatTaskPanel(Minecraft client, ChatScreen screen) {
@@ -199,6 +201,7 @@ final class ChatTaskPanel extends AbstractWidget {
                     }
                     input.setValue(prefix + task.id() + " " + draft);
                     input.moveCursorToEnd(false);
+                    screen.setFocused(input);
                     break;
                 }
             }

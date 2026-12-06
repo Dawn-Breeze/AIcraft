@@ -438,5 +438,10 @@ final class WorldAccess {
             }
             return reply;
         }
+
+        BlockPos nearest() {
+            var match=results.stream().min(MATCH_ORDER).orElse(null);
+            return match==null?null:match.pos();
+        }
     }
 }

@@ -15,18 +15,27 @@ import net.minecraft.world.phys.Vec3;
 /** Predicts a few vanilla glide steps. The server remains the sole owner of actual movement. */
 final class ElytraPilot {
     private static final float[] TURNS = {0, -18, 18, -38, 38, -75, 75};
-    private static final float[] PITCHES = {-28, -12, 0, 12, 24, 40};
+    private static final float[] FINAL_TURNS = {0, -10, 10, -22, 22};
+    private static final float[] PITCHES = {-46, -28, -12, 0, 12, 24, 40};
+    private static final float[] CLIMB_PITCHES = {-75, -60, -46, -32, 0};
     private static final int HORIZON = 9;
+    private static final int LANDING_HORIZON = 14;
+    private static final int MAX_GO_AROUNDS = 3;
     private final RobotBody body;
     private final ServerPlayer actor;
     private final BlockPos goal;
     private final List<Vec3> course;
     private int waypoint;
     private BlockPos landing;
+    private Vec3 approachHeading;
     private float yaw, pitch;
     private int ticks, recoveryTicks, searchAt, missingCourse;
     private String phase = "cruise";
     private String recovery = "";
+    private Vec3 climbDirection;
+    private double climbHeight;
+    private Vec3 reentry;
+    private int goArounds, goAroundStarted;
 
     ElytraPilot(RobotBody body, BlockPos goal) {
         this(body,goal,List.of());
@@ -45,6 +54,9 @@ final class ElytraPilot {
         if (!recovery.isEmpty()) return;
         recovery = reason;
         landing = null;
+        approachHeading = null;
+        climbDirection = null;
+        reentry = null;
         searchAt = 0;
         phase = "recovery";
     }
@@ -53,21 +65,49 @@ final class ElytraPilot {
 
     Map<String, Object> progress() {
         return Map.of("phase", phase, "recovery", recovery, "landing", landing == null ? java.util.List.of() : WorldAccess.coords(landing),
-                "waypoint",waypoint,"waypoints",course.size(),
+                "waypoint",waypoint,"waypoints",course.size(),"goArounds",goArounds,
                 "velocity", java.util.List.of(actor.getDeltaMovement().x, actor.getDeltaMovement().y, actor.getDeltaMovement().z));
     }
 
-    boolean steer(int rocketTicks, boolean boostAvailable) {
+    boolean steer(int rocketTicks, boolean boostAvailable,boolean hasFuel) {
         ticks++;
         Vec3 position = actor.position();
         Vec3 target = Vec3.atBottomCenterOf(goal);
         double speed = actor.getDeltaMovement().horizontalDistance();
         double distance = target.subtract(position).horizontalDistance();
+        if (climbDirection != null && position.y >= climbHeight - 2 && rocketTicks == 0) {
+            climbDirection = null;
+            searchAt = 0;
+        }
+        if (!recovering() && climbDirection == null && reentry == null && missedLanding(position)) {
+            beginGoAround(position, target, hasFuel || rocketTicks > 0);
+        }
+        if (climbDirection != null && ticks - goAroundStarted >= 75) recover("GO_AROUND_NOT_ESTABLISHED");
+        if (climbDirection != null) {
+            phase = "go_around";
+            return steerGoAround(rocketTicks,boostAvailable);
+        }
+        if (reentry != null) {
+            if (position.subtract(reentry).horizontalDistance() > 7 || position.y > reentry.y + 4) {
+                phase = "reentry";
+                chooseControl(reentry,null,rocketTicks);
+                body.look(yaw,pitch);
+                if (missingCourse >= 8 || ticks-goAroundStarted >= 170) recover("NO_SAFE_REENTRY");
+                return false;
+            }
+            reentry = null;
+        }
         while (waypoint<course.size() && course.get(waypoint).distanceToSqr(position)<25) waypoint++;
         boolean followingCourse=!recovering() && waypoint<course.size();
-        if (recovering() || landing != null || !followingCourse && distance < Math.max(16, speed * 19)) {
+        double approachDistance = Math.max(24, speed * 28 + Math.max(0, position.y - target.y));
+        if (recovering() || landing != null || !followingCourse && distance < approachDistance) {
             if (ticks >= searchAt && (landing == null || !safe(landing) || position.y < landing.getY() - .15)) {
-                landing = chooseLanding(recovering() || position.y < goal.getY() - 1);
+                var available = chooseLanding(recovering() || position.y < goal.getY() - 1);
+                if (available != null && !available.equals(landing)) {
+                    var inbound = Vec3.atBottomCenterOf(available).subtract(position).multiply(1,0,1);
+                    approachHeading = inbound.horizontalDistance() >= 3 ? inbound.normalize() : horizontalHeading();
+                }
+                landing = available;
                 searchAt = ticks + 8;
             }
         }
@@ -76,8 +116,8 @@ final class ElytraPilot {
         phase = recovering() ? "recovery" : destination == null ? "cruise" : remaining <= 8 ? "landing" : "approach";
         Vec3 aim;
         if (destination != null) {
-            double slopeHeight = Math.min(10, remaining * .26);
-            aim = destination.add(0, slopeHeight, 0);
+            double along = destination.subtract(position).dot(approachHeading);
+            aim = recovering() ? destination : destination.add(approachHeading.scale(14 - along));
         } else if (recovering()) {
             Vec3 heading = horizontalHeading();
             aim = position.add(heading.scale(12)).add(0, -2, 0);
@@ -99,13 +139,68 @@ final class ElytraPilot {
         return requestBoost && boostCourse && !recovering();
     }
 
+    private boolean missedLanding(Vec3 position) {
+        if (landing == null) return false;
+        double along = Vec3.atBottomCenterOf(landing).subtract(position).dot(approachHeading);
+        return position.y < landing.getY() - .18 || along < -10 && position.y > landing.getY() + 2;
+    }
+
+    private void beginGoAround(Vec3 position,Vec3 target,boolean hasThrust) {
+        if (!hasThrust || goArounds >= MAX_GO_AROUNDS) {
+            recover(hasThrust ? "GO_AROUND_LIMIT" : "GO_AROUND_NO_THRUST");
+            return;
+        }
+        goArounds++;
+        goAroundStarted = ticks;
+        var entry = target.subtract(approachHeading.scale(36)).add(0,9,0);
+        if (clear(entry,target.add(0,.5,0))) reentry = entry;
+        landing = null;
+        approachHeading = null;
+        searchAt = 0;
+        waypoint = course.size();
+        var outward = position.subtract(target).multiply(1,0,1).normalize();
+        if (outward.lengthSqr() == 0) outward = horizontalHeading();
+        var side = new Vec3(-outward.z,0,outward.x);
+        if (side.dot(horizontalHeading()) < 0) side = side.scale(-1);
+        // Clear the platform's side before turning back above it.
+        climbDirection = outward.add(side).normalize();
+        climbHeight = Math.max(position.y + 9,target.y + 13);
+    }
+
+    private boolean steerGoAround(int rocketTicks,boolean boostAvailable) {
+        var position = actor.position();
+        var velocity = actor.getDeltaMovement();
+        var ahead = position.add(climbDirection.scale(7));
+        var aim = new Vec3(ahead.x,climbHeight,ahead.z);
+        float escapeYaw = (float)(Math.toDegrees(Math.atan2(climbDirection.z,climbDirection.x)) - 90);
+        if (rocketTicks == 0) {
+            float turn = Mth.wrapDegrees(escapeYaw - yaw);
+            float nextYaw = yaw + Mth.clamp(turn,-26f,26f);
+            float nextPitch = pitch + Mth.clamp(-62f - pitch,-14f,14f);
+            double gravity = actor.getAttributeValue(Attributes.GRAVITY);
+            boolean ready = boostAvailable && Math.abs(turn) <= 26 && nextPitch <= -42;
+            // Establish the climbing attitude before evaluating the rocket trajectory.
+            if (Double.isFinite(trajectory(position,velocity,aim,null,nextYaw,nextPitch,gravity,ready?18:0))) {
+                yaw = nextYaw;
+                pitch = nextPitch;
+                missingCourse = 0;
+                body.look(yaw,pitch);
+                return ready;
+            }
+        }
+        chooseControl(aim,null,rocketTicks);
+        body.look(yaw,pitch);
+        if (missingCourse >= 16) recover("NO_SAFE_GO_AROUND");
+        return false;
+    }
+
     String cleanupTick() {
         if (!body.online() || !actor.isAlive()) return "BODY_UNAVAILABLE";
         if (actor.onGround()) return "LANDED";
         if (!actor.isFallFlying() && ++recoveryTicks >= 120) return "LANDING_UNCONFIRMED";
         if (!actor.isFallFlying()) return null;
         recoveryTicks++;
-        steer(0, false);
+        steer(0, false, false);
         if (recoveryTicks == 180 || recoveryTicks == 210) {
             BlockPos below = BlockPos.containing(actor.position());
             for (int offset = 0; offset <= 2; offset++) {
@@ -173,9 +268,10 @@ final class ElytraPilot {
         double best = Double.POSITIVE_INFINITY;
         float chosenYaw = yaw;
         float chosenPitch = pitch;
-        for (float turn : TURNS) {
+        float[] pitches = climbDirection != null ? CLIMB_PITCHES : PITCHES;
+        for (float turn : destination != null && !recovering() ? FINAL_TURNS : TURNS) {
             float nextYaw = yaw + Mth.clamp(Mth.wrapDegrees(targetYaw + turn - yaw), -26f, 26f);
-            for (float candidate : PITCHES) {
+            for (float candidate : pitches) {
                 float nextPitch = pitch + Mth.clamp(candidate - pitch, -14f, 14f);
                 double score = trajectory(position, velocity, aim, destination, nextYaw, nextPitch, gravity, rocketTicks);
                 if (score < best) {
@@ -204,15 +300,16 @@ final class ElytraPilot {
                               float nextYaw, float nextPitch, double gravity, int rocketTicks) {
         Vec3 origin = position;
         Vec3 direction = Vec3.directionFromRotation(nextPitch, nextYaw);
-        for (int step = 0; step < HORIZON; step++) {
+        int horizon = destination == null ? HORIZON : LANDING_HORIZON;
+        for (int step = 0; step < horizon; step++) {
             velocity = glide(velocity, direction, nextPitch, gravity);
             Vec3 next = position.add(velocity);
             if (destination != null && position.y >= destination.y && next.y <= destination.y) {
                 double fraction = (position.y - destination.y) / Math.max(.0001, position.y - next.y);
                 Vec3 touch = position.lerp(next, fraction);
-                if (touch.subtract(destination).horizontalDistance() <= .85 && velocity.y > -.46
+                if (canTouchDown(touch,destination,velocity)
                         && sweep(origin, position, touch.add(0,.02,0))) {
-                    return -18 + touch.distanceToSqr(destination) * 6 + velocity.horizontalDistance() * 3;
+                    return -18 + touch.subtract(destination).horizontalDistance() * 2 + velocity.horizontalDistance() * 5;
                 }
             }
             if (!sweep(origin, position, next)) return Double.POSITIVE_INFINITY;
@@ -220,12 +317,36 @@ final class ElytraPilot {
             if (step < rocketTicks) velocity = velocity.scale(.5).add(direction.scale(.85));
         }
         Vec3 error = aim.subtract(position);
-        double score = error.horizontalDistance() + Math.abs(error.y) * 1.8;
-        if (destination != null && position.y < destination.y + .35) score += 20;
-        if (destination != null && position.subtract(destination).horizontalDistance() < 7) {
-            score += velocity.horizontalDistance() * 3 + Math.max(0,-velocity.y-.28) * 10;
-        }
+        double score = destination == null || recovering()
+                ? error.horizontalDistance() + Math.abs(error.y) * 1.8
+                : approachError(position,velocity,destination);
         return score + Math.abs(Mth.wrapDegrees(nextYaw-yaw)) * .016;
+    }
+
+    private double approachError(Vec3 position,Vec3 velocity,Vec3 destination) {
+        var offset = destination.subtract(position);
+        double along = offset.dot(approachHeading);
+        double crossTrack = offset.multiply(1,0,1).subtract(approachHeading.scale(along)).length();
+        double desiredHeight = destination.y + Math.max(0,along) * .22;
+        double late = Math.max(0,-along);
+        double speed = velocity.horizontalDistance();
+        double desiredSpeed = Mth.clamp(.52 + along * .025, .52, 1.2);
+        return crossTrack * 4 + Math.abs(position.y - desiredHeight) * 5 + late * 3
+                + Math.max(0,speed - desiredSpeed) * 5;
+    }
+
+    private boolean canTouchDown(Vec3 touch,Vec3 destination,Vec3 velocity) {
+        if (velocity.y <= -.46 || touch.subtract(destination).horizontalDistance() > 10) return false;
+        var floor = BlockPos.containing(touch.x,destination.y,touch.z);
+        if (!safe(floor)) return false;
+        var forward = velocity.multiply(1,0,1);
+        if (forward.horizontalDistance() <= .38) return true;
+        // A faster touchdown needs support along the remaining ground motion.
+        for (int tick = 1; tick <= 3; tick++) {
+            var runway = touch.add(forward.scale(tick));
+            if (!safe(BlockPos.containing(runway.x,destination.y,runway.z))) return false;
+        }
+        return true;
     }
 
     private boolean sweep(Vec3 origin, Vec3 from, Vec3 to) {

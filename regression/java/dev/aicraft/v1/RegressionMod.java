@@ -1,0 +1,485 @@
+package dev.aicraft.v1;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Set;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+/** Development-only test entry point. The entire scenario runs on the integrated server thread. */
+public final class RegressionMod implements ModInitializer {
+    private static final Set<String> CALLS = Set.of("world.goto", "route.mark", "route.alias", "route.list",
+            "route.cross", "route.go", "route.history", "route.resume", "inventory.put", "inventory.take", "inventory.inspect",
+            "travel.go");
+    private final Map<MinecraftServer, Run> runs = new IdentityHashMap<>();
+    private final boolean unattended = Boolean.getBoolean("aicraft.regression.autorun");
+    private boolean autoStarted;
+
+    @Override public void onInitialize() {
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> dispatcher.register(
+                Commands.literal("aicraft-regression").then(Commands.literal("run")
+                        .executes(context -> start(context.getSource().getPlayerOrException())))));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            var run = runs.get(server);
+            if (run != null && run.tick()) {
+                runs.remove(server);
+                if (unattended) closeClient();
+            } else if (run == null && unattended && !autoStarted) {
+                var owner = server.getPlayerList().getPlayers().stream()
+                        .filter(player -> server.isSingleplayerOwner(player.nameAndId())).findFirst().orElse(null);
+                if (owner != null && Files.isRegularFile(server.getWorldPath(LevelResource.ROOT)
+                        .resolve("aicraft-regression").resolve("run.json"))) {
+                    autoStarted = true;
+                    if (start(owner) == 0) closeClient();
+                }
+            }
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            var run = runs.remove(server);
+            if (run != null) run.finish("aborted", "WORLD_CLOSED");
+        });
+    }
+
+    private static void closeClient() {
+        var client = Minecraft.getInstance();
+        client.execute(client::stop);
+    }
+
+    private int start(ServerPlayer owner) {
+        var server = owner.level().getServer();
+        var directory = server.getWorldPath(LevelResource.ROOT).resolve("aicraft-regression");
+        try {
+            var manifest = read(directory.resolve("run.json"));
+            if (manifest.get("schema").getAsInt() != 1 || !Files.isRegularFile(directory.resolve("scene.json")))
+                throw new IllegalArgumentException("请使用 prepare 创建测试存档。");
+            var script = Files.readAllBytes(directory.resolve("scene.json"));
+            if (!checksum(script).equals(manifest.get("sceneSha256").getAsString()))
+                throw new IllegalArgumentException("用例文件已变化，请重新准备测试副本。");
+            if (runs.containsKey(server) || Files.exists(directory.resolve("started")))
+                throw new IllegalStateException("这份测试副本已运行。重复测试请从基准存档创建新副本。");
+            if (owner.level() != server.overworld()) throw new IllegalArgumentException("请在主世界启动测试。");
+            var entry = FabricLoader.getInstance().getEntrypoints("main", ModInitializer.class).stream()
+                    .filter(AICraft.class::isInstance).map(AICraft.class::cast).findFirst().orElseThrow();
+            var partner = entry.localPartner(owner);
+            if (!partner.taskSuggestions(false).isEmpty()) throw new IllegalStateException("测试需要空任务队列。");
+            var scene = JsonParser.parseString(new String(script, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            var run = new Run(owner, partner, directory, manifest, scene);
+            Files.writeString(directory.resolve("started"), manifest.get("run").getAsString(), StandardOpenOption.CREATE_NEW);
+            runs.put(server, run);
+            AICraft.reply(owner, "开始回归 · " + manifest.get("run").getAsString());
+            return 1;
+        } catch (IOException | RuntimeException error) {
+            AICraft.reply(owner, "无法启动回归 · " + error.getMessage());
+            return 0;
+        } catch (NoSuchMethodError oldBuild) {
+            AICraft.reply(owner, "测试模组需要同一次构建生成的 AICraft JAR。");
+            return 0;
+        }
+    }
+
+    private static String checksum(byte[] value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA256_UNAVAILABLE", error);
+        }
+    }
+
+    private static JsonObject read(Path path) throws IOException {
+        return JsonParser.parseString(Files.readString(path)).getAsJsonObject();
+    }
+
+    private static final class Run {
+        final ServerPlayer owner;
+        final Partner partner;
+        final Path directory;
+        final JsonObject manifest;
+        final JsonObject scene;
+        final JsonArray steps;
+        final JsonArray observations = new JsonArray();
+        JsonArray trace = new JsonArray();
+        Work tracedWork;
+        boolean flightDisturbed;
+        final Map<String,String> jobs = new HashMap<>();
+        final BlockPos origin;
+        final boolean savedFixture;
+        final long started;
+        ServerPlayer actor;
+        int index;
+        long stepStarted;
+        String job;
+        JsonElement actual;
+
+        Run(ServerPlayer owner, Partner partner, Path directory, JsonObject manifest, JsonObject scene) {
+            this.owner = owner;
+            this.partner = partner;
+            this.directory = directory;
+            this.manifest = manifest;
+            this.scene = scene;
+            steps = scene.getAsJsonArray("steps");
+            if (steps.isEmpty()) throw new IllegalArgumentException("EMPTY_SCENE");
+            savedFixture = scene.has("fixture") && Tools.string(scene, "fixture", 16).equals("saved");
+            origin = savedFixture ? BlockPos.ZERO : new BlockPos(2, 250, 2);
+            started = owner.level().getGameTime();
+        }
+
+        boolean tick() {
+            try {
+                if (owner.isRemoved() || owner.level().getServer().isPublished()
+                        || owner.level() != owner.level().getServer().overworld())
+                    throw new IllegalStateException("OWNER_OR_WORLD_CHANGED");
+                if (!partner.taskSuggestions(false).isEmpty()) throw new IllegalStateException("UNEXPECTED_QUEUED_TASK");
+                if (actor == null) {
+                    setup();
+                    stepStarted = time();
+                    return false;
+                }
+                var step = steps.get(index).getAsJsonObject();
+                String op = Tools.string(step, "op", 16);
+                boolean complete = op.equals("call") ? call(step) : check(op, step);
+                if (!complete) return false;
+                var observation = AICraft.JSON.toJsonTree(Map.of("id", step.get("id").getAsString(),
+                        "tick", time() - started, "actual", actual)).getAsJsonObject();
+                if (job != null) {
+                    observation.addProperty("job", job);
+                    jobs.put(step.get("id").getAsString(), job);
+                }
+                if (!trace.isEmpty()) observation.add("trace", trace);
+                observations.add(observation);
+                index++;
+                stepStarted = time();
+                job = null;
+                actual = null;
+                trace = new JsonArray();
+                tracedWork = null;
+                flightDisturbed = false;
+                return index == steps.size() && finish("passed", null);
+            } catch (IOException | RuntimeException error) {
+                if (job != null && partner.directReceipt(job) == null) partner.stop(owner);
+                return finish("failed", error.getMessage());
+            }
+        }
+
+        private long time() { return owner.level().getGameTime(); }
+
+        private void setup() {
+            var world = owner.level();
+            if (!savedFixture) {
+                if (world.isOutsideBuildHeight(origin.above(3))) throw new IllegalArgumentException("FIXTURE_HEIGHT_UNAVAILABLE");
+                world.getChunk(origin.getX() >> 4, origin.getZ() >> 4);
+                for (var cell : BlockPos.betweenClosed(origin.below(), origin.offset(11, -1, 11)))
+                    world.setBlockAndUpdate(cell, Blocks.STONE.defaultBlockState());
+                for (var cell : BlockPos.betweenClosed(origin, origin.offset(11, 2, 11)))
+                    world.setBlockAndUpdate(cell, Blocks.AIR.defaultBlockState());
+            }
+            if (scene.has("platforms")) {
+                for (var value : scene.getAsJsonArray("platforms")) buildPlatform(value.getAsJsonObject());
+            }
+            for (var value : scene.getAsJsonArray("blocks")) setBlock(value.getAsJsonObject());
+            var observer = Vec3.atBottomCenterOf(savedFixture ? position(scene, "observer") : origin.offset(10, 0, 10));
+            world.getChunk(BlockPos.containing(observer).getX() >> 4, BlockPos.containing(observer).getZ() >> 4);
+            move(owner, observer);
+            partner.spawn(owner);
+            actor = world.getServer().getPlayerList().getPlayerByName(RobotBody.NAME);
+            if (actor == null || actor.level() != world) throw new IllegalStateException("FIXTURE_BOT_UNAVAILABLE");
+            move(actor, Vec3.atBottomCenterOf(position(scene, "start")));
+            actor.getInventory().clearContent();
+            if (scene.has("wearElytra") && scene.get("wearElytra").getAsBoolean())
+                actor.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
+            for (var value : scene.getAsJsonArray("inventory")) {
+                var stock = value.getAsJsonObject();
+                var key = Identifier.parse(Tools.string(stock, "item", 100));
+                if (!BuiltInRegistries.ITEM.containsKey(key)) throw new IllegalArgumentException("UNKNOWN_FIXTURE_ITEM " + key);
+                actor.getInventory().setItem(Tools.integer(stock.get("slot"), "slot", 0, 35),
+                        new ItemStack(BuiltInRegistries.ITEM.getValue(key), Tools.integer(stock.get("count"), "count", 1, 64)));
+            }
+        }
+
+        private static void move(ServerPlayer player, Vec3 point) {
+            player.teleportTo(player.level(), point.x, point.y, point.z, Set.of(), 0, 0, true);
+            player.setDeltaMovement(Vec3.ZERO);
+            player.setOnGround(true);
+        }
+
+        private void buildPlatform(JsonObject platform) {
+            var from = position(platform,"from");
+            var to = position(platform,"to");
+            var world = owner.level();
+            long width = Math.abs(from.getX() - (long) to.getX()) + 1;
+            long length = Math.abs(from.getZ() - (long) to.getZ()) + 1;
+            if (from.getY() != to.getY() || width * length > 2048 || world.isOutsideBuildHeight(from)
+                    || !world.getWorldBorder().isWithinBounds(from) || !world.getWorldBorder().isWithinBounds(to))
+                throw new IllegalArgumentException("PLATFORM_OUTSIDE_FIXTURE_LIMITS");
+            for (var cell : BlockPos.betweenClosed(from,to)) {
+                world.getChunk(cell.getX() >> 4,cell.getZ() >> 4);
+                world.setBlockAndUpdate(cell,Blocks.STONE.defaultBlockState());
+            }
+        }
+
+        private BlockPos position(JsonObject value, String key) {
+            var offset = Tools.position(value, key);
+            if (savedFixture) return offset;
+            if (offset.getX() < 0 || offset.getX() > 11 || offset.getY() < -1 || offset.getY() > 2
+                    || offset.getZ() < 0 || offset.getZ() > 11)
+                throw new IllegalArgumentException("POSITION_OUTSIDE_FIXTURE " + offset);
+            return origin.offset(offset);
+        }
+
+        private JsonElement absolute(JsonElement value) {
+            if (value.isJsonObject()) {
+                var object = value.getAsJsonObject();
+                if (object.size() == 1 && object.has("$pos"))
+                    return AICraft.JSON.toJsonTree(WorldAccess.coords(position(object, "$pos")));
+                if (object.size() == 1 && object.has("$job")) {
+                    var job = jobs.get(Tools.string(object, "$job", 100));
+                    if (job == null) throw new IllegalArgumentException("UNKNOWN_PRIOR_STEP_JOB");
+                    return AICraft.JSON.toJsonTree(job);
+                }
+                var result = new JsonObject();
+                object.asMap().forEach((key, element) -> result.add(key, absolute(element)));
+                return result;
+            }
+            if (value.isJsonArray()) {
+                var result = new JsonArray();
+                value.getAsJsonArray().forEach(element -> result.add(absolute(element)));
+                return result;
+            }
+            return value;
+        }
+
+        private boolean call(JsonObject step) {
+            if (job == null) {
+                String tool = Tools.string(step, "tool", 50);
+                if (!CALLS.contains(tool)) throw new IllegalArgumentException("TOOL_NOT_ENABLED_IN_REGRESSION " + tool);
+                job = partner.direct(owner, tool, absolute(step.getAsJsonObject("args")).getAsJsonObject());
+                if (step.has("traceEveryTicks") || step.has("disturbFlight")) tracedWork = currentWork();
+                stepStarted = time();
+                return false;
+            }
+            var result = partner.directReceipt(job);
+            if (result == null) {
+                int timeout = Tools.integer(step.get("timeoutTicks"), "timeoutTicks", 1, 2400);
+                long elapsed = time() - stepStarted;
+                if (step.has("disturbFlight") && !flightDisturbed) disturbFlight(step.getAsJsonObject("disturbFlight"));
+                if (step.has("traceEveryTicks")
+                        && elapsed % Tools.integer(step.get("traceEveryTicks"), "traceEveryTicks", 1, 2400) == 0
+                        && trace.size() < 128) {
+                    var p = actor.position();
+                    var v = actor.getDeltaMovement();
+                    var sample = AICraft.JSON.toJsonTree(Map.of("tick", elapsed,
+                            "position", java.util.List.of(p.x,p.y,p.z), "velocity", java.util.List.of(v.x,v.y,v.z),
+                            "grounded", actor.onGround(), "gliding", actor.isFallFlying())).getAsJsonObject();
+                    if (tracedWork != null) sample.add("progress", AICraft.JSON.toJsonTree(tracedWork.progress()));
+                    trace.add(sample);
+                }
+                if (time() - stepStarted >= timeout) throw new IllegalStateException("JOB_TIMEOUT " + job);
+                return false;
+            }
+            actual = result.getAsJsonObject("data").getAsJsonObject("receipt");
+            if (step.has("disturbFlight") && !flightDisturbed)
+                throw new IllegalStateException("FLIGHT_DISTURBANCE_DID_NOT_RUN");
+            compare(absolute(step.get("expect")), actual, "receipt");
+            return true;
+        }
+
+        private void disturbFlight(JsonObject fault) {
+            if (!(tracedWork instanceof ElytraJourney) || !actor.isFallFlying()) return;
+            var progress = AICraft.JSON.toJsonTree(tracedWork.progress()).getAsJsonObject();
+            var flight = progress.getAsJsonObject("flight");
+            if (flight == null || !flight.has("flight")) return;
+            var pilot = flight.getAsJsonObject("flight");
+            if (!pilot.get("phase").getAsString().equals(Tools.string(fault,"phase",20))) return;
+            var feet = position(fault,"pos");
+            var velocity = fault.getAsJsonArray("velocity");
+            actor.snapTo(Vec3.atBottomCenterOf(feet),actor.getYRot(),actor.getXRot());
+            actor.setDeltaMovement(new Vec3(velocity.get(0).getAsDouble(),velocity.get(1).getAsDouble(),
+                    velocity.get(2).getAsDouble()));
+            flightDisturbed = true;
+        }
+
+        private Work currentWork() {
+            try {
+                var field = Partner.class.getDeclaredField("work");
+                field.setAccessible(true);
+                return (Work) field.get(partner);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("TRACE_WORK_UNAVAILABLE", error);
+            }
+        }
+
+        private boolean check(String op, JsonObject step) throws IOException {
+            actual = switch (op) {
+                case "feet" -> AICraft.JSON.toJsonTree(Map.of("feet", WorldAccess.coords(actor.blockPosition()),
+                        "grounded", actor.onGround(), "dimension", WorldAccess.dimension(actor.level())));
+                case "block" -> AICraft.JSON.toJsonTree(Map.of("block", WorldAccess.id(
+                        owner.level().getBlockState(position(step, "pos")))));
+                case "chunk" -> {
+                    var pos = position(step, "pos");
+                    yield AICraft.JSON.toJsonTree(Map.of("loaded",
+                            owner.level().getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null));
+                }
+                case "setBlock" -> setBlock(step);
+                case "slot" -> {
+                    var block = owner.level().getBlockEntity(position(step, "pos"));
+                    if (!(block instanceof Container inventory)) throw new IllegalStateException("CONTAINER_MISSING");
+                    var stack = inventory.getItem(Tools.integer(step.get("slot"), "slot", 0, inventory.getContainerSize() - 1));
+                    yield AICraft.JSON.toJsonTree(Map.of("item", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
+                            "count", stack.getCount()));
+                }
+                case "routePoint" -> read(directory.resolveSibling("aicraft").resolve("routes-v1.json"))
+                        .getAsJsonObject("points").get(Tools.string(step, "point", 64));
+                case "routeTrip" -> read(directory.resolveSibling("aicraft").resolve("routes-v1.json")).get("lastTrip");
+                case "routeEdge" -> routeEdge(step);
+                case "routeReply" -> routeReply(step);
+                default -> throw new IllegalArgumentException("UNKNOWN_STEP " + op);
+            };
+            if (step.has("expect")) {
+                try {
+                    compare(absolute(step.get("expect")), actual, op);
+                } catch (IllegalStateException mismatch) {
+                    if (!op.equals("setBlock") && step.has("withinTicks") && time() - stepStarted
+                            < Tools.integer(step.get("withinTicks"), "withinTicks", 1, 2400)) return false;
+                    throw mismatch;
+                }
+            }
+            return true;
+        }
+
+        private JsonElement routeReply(JsonObject step) throws IOException {
+            if (!Model.key().isBlank()) throw new IllegalStateException("ROUTING_FIXTURE_REQUIRES_NO_MODEL_KEY");
+            GoalLedger ledger;
+            try {
+                // Seed a pending question in the actual Partner without opening a model session.
+                var field = Partner.class.getDeclaredField("ledger");
+                field.setAccessible(true);
+                ledger = (GoalLedger) field.get(partner);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("ROUTING_FIXTURE_UNAVAILABLE", error);
+            }
+            var player = owner.getUUID().toString();
+            var scene = Perception.snapshot(owner);
+            ledger.begin("定位要操作的平台", scene, player, false);
+            ledger.awaitInput("平台的具体位置在哪里？", "position", 1);
+            String waiting = ledger.id();
+            String queued = ledger.enqueue("另一项独立任务", scene, player, false);
+            try {
+                partner.say(owner, Tools.string(step, "message", 100));
+                var saved = read(ledger.file);
+                var backlog = saved.getAsJsonArray("backlog");
+                var updates = saved.getAsJsonArray("updates");
+                var data = new JsonObject();
+                data.addProperty("originalTaskRetained", waiting.equals(saved.get("id").getAsString()));
+                data.addProperty("originalTaskUpdates", updates.size());
+                data.addProperty("queuedCount", backlog.size());
+                data.addProperty("queuedTaskRetained", queued.equals(backlog.get(0).getAsJsonObject().get("id").getAsString()));
+                data.addProperty("queuedTaskUpdates", backlog.get(0).getAsJsonObject().getAsJsonArray("updates").size());
+                if (!updates.isEmpty()) {
+                    var update = updates.get(0).getAsJsonObject();
+                    data.add("update", update.get("text"));
+                    data.addProperty("answersOriginalQuestion", update.has("answerTo"));
+                }
+                return data;
+            } finally {
+                ledger.removeQueued(queued);
+                ledger.finishCancellation(false);
+            }
+        }
+
+        private JsonElement routeEdge(JsonObject step) throws IOException {
+            var edges = read(directory.resolveSibling("aicraft").resolve("routes-v1.json")).getAsJsonArray("edges");
+            for (var entry : edges) {
+                var edge = entry.getAsJsonObject();
+                if (edge.get("from").equals(step.get("from")) && edge.get("to").equals(step.get("to"))
+                        && edge.get("mode").equals(step.get("mode"))) return edge;
+            }
+            return com.google.gson.JsonNull.INSTANCE;
+        }
+
+        private JsonElement setBlock(JsonObject step) {
+            var position = position(step, "pos");
+            var key = Identifier.parse(Tools.string(step, "block", 100));
+            if (!BuiltInRegistries.BLOCK.containsKey(key)) throw new IllegalArgumentException("UNKNOWN_FIXTURE_BLOCK " + key);
+            var world = owner.level();
+            if (world.isOutsideBuildHeight(position) || !world.getWorldBorder().isWithinBounds(position))
+                throw new IllegalArgumentException("POSITION_OUTSIDE_WORLD");
+            world.getChunk(position.getX() >> 4, position.getZ() >> 4);
+            world.setBlockAndUpdate(position, BuiltInRegistries.BLOCK.getValue(key).defaultBlockState());
+            return AICraft.JSON.toJsonTree(Map.of("block", WorldAccess.id(world.getBlockState(position))));
+        }
+
+        private static void compare(JsonElement expected, JsonElement observed, String path) {
+            if (expected.isJsonObject() && observed != null && observed.isJsonObject()) {
+                expected.getAsJsonObject().asMap().forEach((key, value) ->
+                        compare(value, observed.getAsJsonObject().get(key), path + "." + key));
+                return;
+            }
+            if (expected.isJsonArray() && observed != null && observed.isJsonArray()
+                    && expected.getAsJsonArray().size() == observed.getAsJsonArray().size()) {
+                for (int entry = 0; entry < expected.getAsJsonArray().size(); entry++)
+                    compare(expected.getAsJsonArray().get(entry), observed.getAsJsonArray().get(entry), path + "[" + entry + "]");
+                return;
+            }
+            if (!expected.equals(observed))
+                throw new IllegalStateException(path + " · expected " + expected + " · observed " + observed);
+        }
+
+        boolean finish(String status, String reason) {
+            var result = new JsonObject();
+            result.add("run", manifest.get("run"));
+            result.add("scene", scene.get("id"));
+            result.addProperty("status", status);
+            result.addProperty("elapsedTicks", time() - started);
+            result.add("origin", AICraft.JSON.toJsonTree(WorldAccess.coords(origin)));
+            result.add("steps", observations);
+            if (index < steps.size()) result.add("failedStep", steps.get(index).getAsJsonObject().get("id"));
+            if (reason != null) result.addProperty("reason", reason);
+            if (job != null) result.addProperty("job", job);
+            if (actual != null) result.add("actual", actual);
+            if (!trace.isEmpty()) result.add("trace", trace);
+            try {
+                var temporary = directory.resolve("result.pending");
+                Files.writeString(temporary, AICraft.JSON.toJson(result) + "\n");
+                try {
+                    Files.move(temporary, directory.resolve("result.json"), StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException error) {
+                    Files.move(temporary, directory.resolve("result.json"));
+                }
+                AICraft.reply(owner, "回归 " + status + " · " + index + "/" + steps.size());
+            } catch (IOException error) {
+                AICraft.LOG.error("event=regression_report_failed", error);
+                AICraft.reply(owner, "回归报告写入失败 · " + error.getMessage());
+            }
+            return true;
+        }
+    }
+}

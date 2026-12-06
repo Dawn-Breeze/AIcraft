@@ -27,6 +27,13 @@ public final class AICraft implements ModInitializer {
     static final Gson JSON = new Gson();
     private final Map<MinecraftServer, Partner> partners = new IdentityHashMap<>();
 
+    Partner localPartner(ServerPlayer owner) {
+        if (!allowed(owner)) throw new IllegalArgumentException("LOCAL_WORLD_OWNER_REQUIRED");
+        var partner = partners.get(owner.level().getServer());
+        if (partner == null) throw new IllegalStateException("PARTNER_UNAVAILABLE");
+        return partner;
+    }
+
     @Override public void onInitialize() {
         WikiArchive.preload();
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, player, type) -> {

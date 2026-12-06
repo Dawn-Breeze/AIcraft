@@ -4,12 +4,16 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.NetherPortalBlock;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /** One nether portal leg, including vanilla cooldown and exit clearance. */
 final class PortalCrossing implements Work {
@@ -22,6 +26,7 @@ final class PortalCrossing implements Work {
     private List<BlockPos> alternatives = List.of();
     private String phase="approaching";
     private int ticks, exitStarted;
+    private int cooldown, cooldownStalled, cooldownDeadline;
 
     PortalCrossing(RobotBody body, BlockPos entrance) {
         this.body=body;
@@ -40,6 +45,32 @@ final class PortalCrossing implements Work {
         alternatives=clearance(body.player());
     }
 
+    static Work nearest(RobotBody body) {
+        var actor=body.player();
+        var world=actor.level();
+        var feet=actor.blockPosition();
+        var min=new BlockPos(feet.getX()-24,Math.max(world.getMinY(),feet.getY()-10),feet.getZ()-24);
+        var max=new BlockPos(feet.getX()+24,Math.min(world.getMaxY(),feet.getY()+10),feet.getZ()+24);
+        var scan=new WorldAccess.Scan(world,min,max,feet,state->state.is(Blocks.NETHER_PORTAL),
+                item->true,false,false,false,null);
+        return new Work() {
+            private PortalCrossing crossing;
+            @Override public Receipt tick() {
+                if (crossing!=null) return crossing.tick();
+                if (min.getY()>max.getY()) return Receipt.blocked("HEIGHT_OUTSIDE_DIMENSION");
+                if (!scan.tick()) return null;
+                var door=scan.nearest();
+                if (door==null) return Receipt.blocked("NO_NEARBY_PORTAL",scan.result());
+                crossing=new PortalCrossing(body,door);
+                return crossing.tick();
+            }
+            @Override public boolean allowsTransit(String dimension) { return crossing!=null && crossing.allowsTransit(dimension); }
+            @Override public boolean yieldForDefense() { return crossing==null || crossing.yieldForDefense(); }
+            @Override public void cancel() { if (crossing!=null) crossing.cancel(); }
+            @Override public Object progress() { return crossing==null?Map.of("phase","finding_nearby_portal"):crossing.progress(); }
+        };
+    }
+
     @Override public Receipt tick() {
         var actor=body.player();
         ticks++;
@@ -51,7 +82,7 @@ final class PortalCrossing implements Work {
             alternatives=clearance(actor);
         }
         if (arrival!=null) {
-            if (actor.onGround() && safe(actor,actor.blockPosition()) && !inside(actor)) {
+            if (actor.onGround() && safe(actor,actor.blockPosition()) && !touchesPortal(actor,actor.getBoundingBox().inflate(.2,0,.2))) {
                 phase="arrived";
                 var departure=arrival.departure();
                 boolean correct=departure.world()==source && departure.mode().equals("nether")
@@ -69,8 +100,16 @@ final class PortalCrossing implements Work {
                 clearNavigation();
                 phase="cooldown";
                 alternatives=clearance(actor);
+                cooldownStalled=0;
+                cooldown=actor.getPortalCooldown();
+                cooldownDeadline=ticks+Math.max(160,cooldown+80);
             }
-            return inside(actor) || navigation!=null ? advanceClearance("PORTAL_COOLDOWN_EXIT_BLOCKED",1800) : null;
+            int now=actor.getPortalCooldown();
+            cooldownStalled=now<cooldown ? 0 : cooldownStalled+1;
+            cooldown=now;
+            if (inside(actor) || navigation!=null || cooldownStalled>=8)
+                return advanceClearance("PORTAL_COOLDOWN_EXIT_BLOCKED",cooldownDeadline);
+            return ticks>cooldownDeadline?Receipt.blocked("PORTAL_COOLDOWN_STALLED",progress()):null;
         }
         if (phase.equals("cooldown")) {
             clearNavigation();
@@ -112,7 +151,8 @@ final class PortalCrossing implements Work {
         var origin=actor.blockPosition();
         var result=new ArrayList<BlockPos>();
         for (var pos:BlockPos.betweenClosed(origin.offset(-5,-2,-5),origin.offset(5,2,5))) {
-            if (pos.distSqr(origin)>=2 && safe(actor,pos)) result.add(pos.immutable());
+            var feet=actor.getDimensions(Pose.STANDING).makeBoundingBox(Vec3.atBottomCenterOf(pos)).inflate(.65,0,.65);
+            if (pos.distSqr(origin)>=2 && safe(actor,pos) && !touchesPortal(actor,feet)) result.add(pos.immutable());
         }
         return result.stream().sorted(Comparator.comparingDouble(origin::distSqr)).limit(10).toList();
     }
@@ -121,7 +161,7 @@ final class PortalCrossing implements Work {
         return safe(actor.level(),actor,pos);
     }
 
-    private static boolean safe(ServerLevel world,ServerPlayer actor,BlockPos pos) {
+    static boolean safe(ServerLevel world,ServerPlayer actor,BlockPos pos) {
         var support=WorldAccess.state(world,pos.below());
         return support!=null && !support.is(Blocks.MAGMA_BLOCK) && !support.is(Blocks.CAMPFIRE)
                 && !support.is(Blocks.SOUL_CAMPFIRE) && !portalCell(world,pos)
@@ -148,8 +188,20 @@ final class PortalCrossing implements Work {
     }
 
     static boolean inside(ServerPlayer actor) {
-        var pos=actor.blockPosition();
-        return portalCell(actor.level(),pos) || portalCell(actor.level(),pos.above());
+        return touchesPortal(actor,actor.getBoundingBox());
+    }
+
+    private static boolean touchesPortal(ServerPlayer actor,AABB box) {
+        var world=actor.level();
+        var min=BlockPos.containing(box.minX,box.minY,box.minZ);
+        var max=BlockPos.containing(box.maxX,box.maxY,box.maxZ);
+        for (var pos:BlockPos.betweenClosed(min,max)) {
+            var state=WorldAccess.state(world,pos);
+            if (state!=null && (state.is(Blocks.NETHER_PORTAL) || state.is(Blocks.END_PORTAL) || state.is(Blocks.END_GATEWAY))
+                    && state.getEntityInsideCollisionShape(world,pos,actor).toAabbs().stream()
+                            .anyMatch(shape->box.intersects(shape.move(pos)))) return true;
+        }
+        return false;
     }
 
     private static BlockPos entryFeet(ServerPlayer actor,BlockPos entry) {
@@ -220,6 +272,8 @@ final class PortalCrossing implements Work {
         result.put("feet",WorldAccess.coords(actor.blockPosition()));
         result.put("dimension",WorldAccess.dimension(actor.level()));
         result.put("cooldownTicks",actor.getPortalCooldown());
+        result.put("touchingPortal",inside(actor));
+        result.put("cooldownStalledTicks",cooldownStalled);
         if (arrival!=null) result.put("arrival",WorldAccess.coords(arrival.feet()));
         return result;
     }

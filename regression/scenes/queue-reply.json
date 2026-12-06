@@ -1,0 +1,34 @@
+{
+  "id": "queue-reply",
+  "start": [2,0,2],
+  "blocks": [],
+  "inventory": [],
+  "steps": [
+    {
+      "id": "recheck-stays-with-the-task-that-asked",
+      "op": "routeReply",
+      "message": "现在呢",
+      "expect": {
+        "originalTaskRetained": true,
+        "originalTaskUpdates": 1,
+        "queuedCount": 1,
+        "queuedTaskRetained": true,
+        "queuedTaskUpdates": 0,
+        "answersOriginalQuestion": true
+      }
+    },
+    {
+      "id": "referential-reply-stays-with-the-task-that-asked",
+      "op": "routeReply",
+      "message": "就是刚才那个",
+      "expect": {
+        "originalTaskRetained": true,
+        "originalTaskUpdates": 1,
+        "queuedCount": 1,
+        "queuedTaskRetained": true,
+        "queuedTaskUpdates": 0,
+        "answersOriginalQuestion": true
+      }
+    }
+  ]
+}

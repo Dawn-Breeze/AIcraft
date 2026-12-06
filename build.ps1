@@ -1,7 +1,8 @@
 param(
     [string]$MinecraftRoot = (Join-Path (Split-Path $PSScriptRoot -Parent) '.minecraft'),
     [string]$Profile = '26.3-Fabric 0.20.1',
-    [string]$JavaHome = "$env:APPDATA\.minecraft\runtime\java-runtime-epsilon"
+    [string]$JavaHome = "$env:APPDATA\.minecraft\runtime\java-runtime-epsilon",
+    [switch]$Regression
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,10 +45,29 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed.' }
     & (Join-Path $JavaHome 'bin/jar.exe') --create --file (Join-Path $stage "$name.jar") -C $classes . -C $resources .
     if ($LASTEXITCODE -ne 0) { throw 'JAR creation failed.' }
+    $regressionSources = Join-Path $stage 'sources/regression'
+    New-Item -ItemType Directory -Path $regressionSources -Force | Out-Null
+    foreach ($entry in @('java', 'resources', 'scenes', 'README.md', 'run.py')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "regression/$entry") -Destination $regressionSources -Recurse
+    }
     $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'import-wiki.py', 'wiki-pages-26.3.tsv', 'README.md') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $sourceInputs += $regressionSources
     Compress-Archive -LiteralPath $sourceInputs -DestinationPath (Join-Path $stage "$name-sources.zip")
-    foreach ($file in @("$name.jar", "$name-sources.zip")) {
+    $outputs = @("$name.jar", "$name-sources.zip")
+    if ($Regression) {
+        $testClasses = Join-Path $stage 'regression'
+        New-Item -ItemType Directory -Path $testClasses | Out-Null
+        $testSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'regression/java') -Recurse -Filter '*.java' |
+            Select-Object -ExpandProperty FullName)
+        & (Join-Path $JavaHome 'bin/javac.exe') --release 25 -encoding UTF-8 -proc:none -classpath "$classes;$classpath" -d $testClasses @testSources
+        if ($LASTEXITCODE -ne 0) { throw 'Regression mod compilation failed.' }
+        $testJar = "aicraft-regression-$($manifest.version).jar"
+        & (Join-Path $JavaHome 'bin/jar.exe') --create --file (Join-Path $stage $testJar) -C $testClasses . -C (Join-Path $PSScriptRoot 'regression/resources') .
+        if ($LASTEXITCODE -ne 0) { throw 'Regression JAR creation failed.' }
+        $outputs += $testJar
+    }
+    foreach ($file in $outputs) {
         $target = Join-Path $dist $file
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
         [IO.File]::Move((Join-Path $stage $file), $target)

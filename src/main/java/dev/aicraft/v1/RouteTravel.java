@@ -12,30 +12,47 @@ final class RouteTravel implements Work {
     private final RobotBody body;
     private final RouteBook.Point goal;
     private final RouteBook.Point origin;
+    private final String tripId;
+    private final List<RouteBook.Leg> legs=new ArrayList<>();
     private final Set<RouteBook.Edge> excluded=new HashSet<>();
     private final List<String> checkpoints=new ArrayList<>();
     private final List<Map<String,Object>> rejected=new ArrayList<>();
     private RouteBook.Edge edge;
     private RouteBook.Point reached;
     private Navigation navigation;
+    private RouteBook.Location legStart;
+    private final List<List<Integer>> legVia=new ArrayList<>();
     private PortalCrossing netherCrossing;
     private PortalTransit.Arrival priorPortal;
     private Vec3 beforePortal;
     private String fromDimension;
     private int pearls, elapsed, attempts;
     private boolean crossing, fired;
+    private boolean settled;
 
     RouteTravel(RouteBook book,RobotBody body,RouteBook.Point goal,int pearls) {
+        this(book,body,goal,pearls,null);
+    }
+    RouteTravel(RouteBook book,RobotBody body,RouteBook.Point goal,int pearls,RouteBook.Trip previous) {
         this.book=book; this.body=body; this.goal=goal; this.pearls=pearls;
         var actor=body.player();
-        origin=new RouteBook.Point("@destination",WorldAccess.dimension(actor.level()),WorldAccess.coords(actor.blockPosition()),null,"");
+        origin=previous==null?new RouteBook.Point("@destination",WorldAccess.dimension(actor.level()),WorldAccess.coords(actor.blockPosition()),null,""):
+                previous.origin();
+        tripId=previous==null||previous.id()==null?UUID.randomUUID().toString():previous.id();
+        if (previous!=null) {
+            checkpoints.addAll(previous.passed());
+            legs.addAll(previous.legs());
+        }
     }
     @Override public Receipt tick() {
         var actor=body.player();
         if (actor.containerMenu!=actor.inventoryMenu) return failed("MENU_BUSY");
         if (edge==null) {
-            if (matches(goal,2)) {
-                if (!checkpoints.isEmpty()) book.arrived(origin,goal,checkpoints);
+            if (actor.onGround() && goal.dimension().equals(WorldAccess.dimension(actor.level()))
+                    && actor.blockPosition().equals(walkingGoal(goal)) && PortalCrossing.safe(actor,actor.blockPosition())) {
+                book.verifiedLegacyFeet(goal,actor);
+                recordTrip("complete","OK");
+                settled=true;
                 return Receipt.verified(progress());
             }
             if (reached!=null && !matches(reached,8)) reached=null;
@@ -43,6 +60,7 @@ final class RouteTravel implements Work {
             if ((plan==null || plan.edges().isEmpty()) && reached!=null) plan=book.plan(body,goal,pearls,excluded,null);
             if (plan==null || plan.edges().isEmpty() || attempts++>=128) return failed("NO_REACHABLE_ROUTE");
             edge=plan.edges().getFirst();
+            legStart=RouteBook.location(actor);
             var end=edge.to().equals(goal.id())?goal:book.point(edge.to());
             if (edge.mode().equals("walk")) {
                 if(!startWalk(walkingGoal(end))) return rejectLeg("NO_LOADED_WALK_PREFIX",Map.of("target",end.feet()));
@@ -56,12 +74,23 @@ final class RouteTravel implements Work {
             }
         }
         elapsed++;
+        if (edge.mode().equals("walk") && elapsed%10==0 && actor.onGround() && legVia.size()<24) {
+            var position=actor.blockPosition();
+            var last=legVia.isEmpty()?legStart.pos():new BlockPos(legVia.getLast().get(0),legVia.getLast().get(1),legVia.getLast().get(2));
+            if (last.distSqr(position)>=16*16) legVia.add(WorldAccess.coords(position));
+        }
         if (netherCrossing!=null) {
             var result=netherCrossing.tick();
             if (result==null) return null;
             if (body.latestPortal()!=priorPortal) book.clearedPortal(body,body.latestPortal());
             if (result.state().equals("verified") && expectedOutlet(book.point(edge.to()))) return finishLeg();
             if (body.latestPortal()!=priorPortal) {
+                var actual=body.latestPortal();
+                if (actual!=null) {
+                    var arrival=new RouteBook.Location(WorldAccess.dimension(actual.world()),WorldAccess.coords(actual.feet()));
+                    legs.add(new RouteBook.Leg(edge.from(),"",actual.departure().mode(),elapsed,legStart,arrival,List.of()));
+                    recordTrip("in_progress","PORTAL_OUTLET_CHANGED");
+                }
                 reached=null;
                 return rejectLeg("PORTAL_OUTLET_CHANGED",result.evidence());
             }
@@ -132,8 +161,24 @@ final class RouteTravel implements Work {
         var actor=body.player();
         var portal=end.portal();
         if (portal!=null && !PortalCrossing.safe(actor,end.pos())) {
+            var remembered=book.rememberedPortalStand(end,actor);
+            if (remembered!=null) return remembered;
             var approach=PortalCrossing.approachStand(actor.level(),actor,portal);
             if (approach!=null) return approach;
+        } else if (portal==null && (end.landmark()==null || end.landmark().support()==null)
+                && WorldAccess.state(actor.level(),end.pos())!=null
+                && !WorldAccess.standable(actor.level(),actor,end.pos())) {
+            for (int dy:new int[]{-1,1,-2,2}) if (PortalCrossing.safe(actor,end.pos().above(dy))) return end.pos().above(dy);
+            if (!end.id().equals("@destination")) return end.pos();
+            BlockPos best=null;
+            double cost=Double.POSITIVE_INFINITY;
+            for (var pos:BlockPos.betweenClosed(end.pos().offset(-2,-2,-2),end.pos().offset(2,2,2))) {
+                double distance=pos.distSqr(end.pos());
+                if (distance>4 || !PortalCrossing.safe(actor,pos)) continue;
+                double score=distance*8+Math.min(8,Math.sqrt(actor.blockPosition().distSqr(pos)));
+                if (score<cost) { best=pos.immutable(); cost=score; }
+            }
+            if (best!=null) return best;
         }
         return end.pos();
     }
@@ -186,9 +231,13 @@ final class RouteTravel implements Work {
         return point.dimension().equals(WorldAccess.dimension(actor.level())) && actor.blockPosition().distSqr(point.pos())<=radius*radius;
     }
     private Receipt finishLeg() {
+        var completed=edge.to().equals(goal.id())?goal:book.point(edge.to());
+        book.verifiedLegacyFeet(completed,body.player());
         book.traversed(edge,elapsed);
         checkpoints.add(edge.to());
+        legs.add(new RouteBook.Leg(edge.from(),edge.to(),edge.mode(),elapsed,legStart,RouteBook.location(body.player()),List.copyOf(legVia)));
         reached=edge.to().equals(goal.id())?goal:book.point(edge.to());
+        recordTrip("in_progress","");
         resetLeg();
         return null;
     }
@@ -204,8 +253,9 @@ final class RouteTravel implements Work {
         return null;
     }
     private void resetLeg() {
-        cancel();
+        stopLeg();
         edge=null; navigation=null; netherCrossing=null; crossing=false; fired=false; elapsed=0;
+        legVia.clear();
     }
     @Override public boolean allowsTransit(String dimension) {
         if (netherCrossing!=null) return netherCrossing.allowsTransit(dimension);
@@ -219,15 +269,33 @@ final class RouteTravel implements Work {
         return true;
     }
     private Receipt failed(String code) {
-        return attempts>0 ? Receipt.partial(code,progress()) : Receipt.blocked(code,progress());
+        boolean advanced=advanced();
+        if (advanced) recordTrip("partial",code);
+        settled=true;
+        return advanced ? Receipt.partial(code,progress()) : Receipt.blocked(code,progress());
+    }
+    private boolean advanced() {
+        var actual=RouteBook.location(body.player());
+        return !legs.isEmpty() || !actual.dimension().equals(origin.dimension()) || !actual.feet().equals(origin.feet());
+    }
+    private void recordTrip(String status,String code) {
+        if (advanced()) book.rememberTrip(new RouteBook.Trip(origin,goal,List.copyOf(checkpoints),tripId,status,code,
+                List.copyOf(legs),RouteBook.location(body.player()),pearls));
     }
     @Override public Object progress() {
         var actor=body.player();
-        return Map.of("target",goal.id(),"dimension",WorldAccess.dimension(actor.level()),"feet",WorldAccess.coords(actor.blockPosition()),
+        return Map.of("target",goal.id(),"trip",tripId,"dimension",WorldAccess.dimension(actor.level()),"feet",WorldAccess.coords(actor.blockPosition()),
             "checkpoints",List.copyOf(checkpoints),"next",edge==null?"":edge.to(),"pearlsRemaining",pearls,"crossing",crossing,
                 "rejectedLegs",List.copyOf(rejected));
     }
     @Override public void cancel() {
+        if (!settled) {
+            recordTrip("interrupted","ROUTE_INTERRUPTED");
+            settled=true;
+        }
+        stopLeg();
+    }
+    private void stopLeg() {
         if(navigation!=null) navigation.cancel();
         if(netherCrossing!=null) netherCrossing.cancel();
         body.stop();

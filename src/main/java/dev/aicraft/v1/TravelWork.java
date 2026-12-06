@@ -18,6 +18,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 final class TravelWork implements Work {
+    static final int MAX_DIRECT_FLIGHT=512;
     private record Shot(Vec3 direction, Vec3 landing, double error) {}
     private final RobotBody body;
     private final ServerPlayer actor;
@@ -30,6 +31,8 @@ final class TravelWork implements Work {
     private ThrownEnderpearl pearl;
     private int ticks, rockets, lastBoost=-60;
     private boolean launched, airborne, finishOnFoot;
+    private BlockPos touchdown;
+    private int landingSettleTicks;
     private ElytraPilot pilot;
     private Navigation approach;
     private List<Vec3> flightCourse=List.of();
@@ -40,14 +43,14 @@ final class TravelWork implements Work {
                     var assessment=new TravelWork(body,args,"assess");
                     return Work.immediate(assessment::assess);
                 });
-        tools.register("travel.go","前往 pos（站立脚位），method=auto|walk|pearl|elytra。auto 步行遇阻后搜索换乘点，按 maxPearls 0..4 和 maxRockets 0..16 的授权预算执行。显式 pearl 或 elytra 按 radius 1..8 验收落点。","pos method","radius maxRockets maxPearls allowElytra",TravelWork::create);
+        tools.register("travel.go","前往 pos（站立脚位），method=auto|walk|pearl|elytra。显式 elytra 可以临时加载并核验有界航道和落点，从起点直飞越过没有中继的虚空。按 maxPearls 0..4 和 maxRockets 0..16 的预算行动，radius 1..8 验收落点。","pos method","radius maxRockets maxPearls allowElytra",TravelWork::create);
     }
     private static Work create(RobotBody body,JsonObject args) {
         String method=Tools.string(args,"method",12);
         if (method.equals("auto")) return MixedNavigation.create(body,args,Navigation.Mode.FEET,null,1,1);
         if (!Set.of("walk","pearl","elytra").contains(method)) throw new IllegalArgumentException("EXPECTED_WALK_PEARL_ELYTRA");
         var travel=new TravelWork(body,args,method);
-        travel.finishOnFoot=method.equals("elytra");
+        if (method.equals("elytra")) return new ElytraJourney(body,travel.target,travel.radius,travel.maxRockets);
         return method.equals("walk") ? new Navigation(body,travel.target,Navigation.Mode.FEET,null).exploreFrontier() : travel;
     }
     private TravelWork(RobotBody body,JsonObject args,String method) {
@@ -99,20 +102,41 @@ final class TravelWork implements Work {
         ItemStack wings=actor.getItemBySlot(EquipmentSlot.CHEST);
         if (!wings.is(Items.ELYTRA) || wings.isDamageableItem() && wings.getMaxDamage()-wings.getDamageValue()<4)
             return "NEED_USABLE_ELYTRA_EQUIPPED";
-        if (!WorldAccess.standable(actor.level(),actor,target)) return "TARGET_NOT_STANDABLE";
+        var world=actor.level();
+        if (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)) return "TARGET_OUTSIDE_WORLD";
         double distance=start.distanceTo(destination);
-        if (distance<12 || distance>160) return "OUTSIDE_OPEN_FLIGHT_RANGE";
+        if (distance<12 || distance>MAX_DIRECT_FLIGHT) return "OUTSIDE_OPEN_FLIGHT_RANGE";
         double ascent=target.getY()-start.y;
         boolean boost=maxRockets>0 && quantity(Items.FIREWORK_ROCKET)>0;
+        int minimumLongBoosts=(int)Math.ceil(Math.max(0,distance-120)/52+Math.max(0,ascent)/50);
+        if (distance>160 && Math.min(maxRockets,quantity(Items.FIREWORK_ROCKET))<minimumLongBoosts)
+            return "LONG_FLIGHT_ROCKET_RESERVE_SHORT";
         if (grounded && !boost) return "NEED_ROCKET_FOR_GROUND_TAKEOFF";
         if (!boost && start.y-destination.y<distance*.18) return "NEED_MORE_GLIDE_HEIGHT_OR_ROCKETS";
+        if (world.getChunkSource().getChunkNow(target.getX()>>4,target.getZ()>>4)==null) return "FLIGHT_TARGET_UNLOADED";
+        if (!WorldAccess.standable(world,actor,target)) return "TARGET_NOT_STANDABLE";
         var cruise=destination.add(0,Math.max(5, Math.min(14,ascent+8)),0);
         if (grounded && !clear(eye,eye.add(0,1.5,0))) return "TAKEOFF_OVERHEAD_BLOCKED";
-        if (!clear(cruise,destination.add(0,1,0))) return "LANDING_APPROACH_OBSTRUCTED_OR_UNLOADED";
+        if (!FlightChunkLease.loadedLine(world,cruise,destination.add(0,1,0))) return "FLIGHT_LANDING_UNLOADED";
+        if (!clear(cruise,destination.add(0,1,0))) return "LANDING_APPROACH_OBSTRUCTED";
         var lower=start.add(0,.35,0);
-        if (clear(eye,cruise) && clear(lower,cruise.add(0,-.6,0))) return "OPEN_CORRIDOR_AVAILABLE";
-        if (!boost) return "CORRIDOR_OBSTRUCTED_OR_UNLOADED";
         var heading=destination.subtract(start).multiply(1,0,1).normalize();
+        if (distance>160 || ascent>18) {
+            double lead=Math.min(42,destination.subtract(start).horizontalDistance()/3);
+            var approach=destination.subtract(heading.scale(lead)).add(0,9,0);
+            if (clear(eye,approach) && clear(lower,approach.add(0,-.6,0))
+                    && clear(approach,destination.add(0,.4,0))) {
+                flightCourse=List.of(approach);
+                return "OPEN_CORRIDOR_AVAILABLE";
+            }
+        }
+        if (clear(eye,cruise) && clear(lower,cruise.add(0,-.6,0))) {
+            if (distance>160 || ascent>18) flightCourse=List.of(cruise);
+            return "OPEN_CORRIDOR_AVAILABLE";
+        }
+        boolean directLoaded=FlightChunkLease.loadedLine(world,eye,cruise)
+                && FlightChunkLease.loadedLine(world,lower,cruise.add(0,-.6,0));
+        if (!boost || distance>160) return directLoaded?"FLIGHT_CORRIDOR_BLOCKED":"FLIGHT_CORRIDOR_UNLOADED";
         var side=new Vec3(-heading.z,0,heading.x);
         var mid=start.lerp(cruise,.48);
         for (int height:new int[]{0,6,12}) for (int offset:new int[]{0,6,-6,12,-12}) {
@@ -124,7 +148,7 @@ final class TravelWork implements Work {
                 return "OPEN_CORRIDOR_AVAILABLE";
             }
         }
-        return "CORRIDOR_OBSTRUCTED_OR_UNLOADED";
+        return directLoaded?"FLIGHT_CORRIDOR_BLOCKED":"FLIGHT_CORRIDOR_UNLOADED";
     }
     String preview(BlockPos from) {
         var start=Vec3.atBottomCenterOf(from);
@@ -135,6 +159,8 @@ final class TravelWork implements Work {
         if (distance<4 || distance>48) return "OUTSIDE_PEARL_RANGE";
         return findShot(eye.add(0,-.1,0),Vec3.ZERO)==null ? "NO_PREDICTED_LANDING" : "PREDICTED_LANDING_AVAILABLE";
     }
+    String previewFlight() { return flightStatus(); }
+    TravelWork finishOnFoot() { finishOnFoot=true; return this; }
     private Shot findShot(Vec3 start,Vec3 motion) {
         var delta=destination.subtract(start);
         double yaw=Math.atan2(delta.z,delta.x);
@@ -162,7 +188,7 @@ final class TravelWork implements Work {
         return best;
     }
     private boolean clear(Vec3 start, Vec3 end) {
-        return WorldAccess.loadedRay(actor.level(),start,end) &&
+        return FlightChunkLease.loadedLine(actor.level(),start,end) &&
                 actor.level().clip(new ClipContext(start,end,ClipContext.Block.COLLIDER,ClipContext.Fluid.NONE,actor))
                         .getType()==net.minecraft.world.phys.HitResult.Type.MISS;
     }
@@ -203,6 +229,12 @@ final class TravelWork implements Work {
             if (actor.onGround()) body.input(0,0,false,false,true,false,false);
         }
         if (actor.onGround() && airborne) {
+            if (touchdown == null) touchdown = actor.blockPosition();
+            body.stop();
+            if (actor.getDeltaMovement().horizontalDistance() > .12) {
+                return ++landingSettleTicks <= 24 ? null : failure("LANDING_NOT_STABLE");
+            }
+            if (!PortalCrossing.safe(actor,actor.blockPosition())) return failure("LANDING_NOT_STANDABLE");
             if (arrived()) return Receipt.verified(progress());
             if (finishOnFoot && actor.position().distanceTo(destination)<=32) {
                 approach=new Navigation(body,target,Navigation.Mode.FEET,null);
@@ -210,9 +242,13 @@ final class TravelWork implements Work {
             }
             return failure("LANDED_OUTSIDE_TARGET");
         }
+        if (landingSettleTicks > 0 && !actor.onGround()) {
+            landingSettleTicks = 0;
+            if (!actor.isFallFlying()) actor.tryToStartFallFlying();
+        }
         if (!actor.onGround() && !actor.isFallFlying() && !airborne) actor.tryToStartFallFlying();
         if (!actor.isFallFlying()) {
-            if (!actor.onGround() && airborne && ticks<640) return null;
+            if (!actor.onGround() && airborne && ticks<flightDeadline()+160) return null;
             return ticks>=25 ? failure("GLIDE_NOT_ACTIVE") : null;
         }
         if (!airborne) {
@@ -221,15 +257,17 @@ final class TravelWork implements Work {
         }
         airborne=true;
         launched=true;
-        if (ticks>=480) pilot.recover("FLIGHT_TIMEOUT");
+        if (ticks>=flightDeadline()) pilot.recover("FLIGHT_TIMEOUT");
         int rocketTicks=Math.max(0,22-(ticks-lastBoost));
-        boolean boost=pilot.steer(rocketTicks,rockets<maxRockets && ticks-lastBoost>=30);
+        boolean hasFuel=rockets<maxRockets && quantity(Items.FIREWORK_ROCKET)>0;
+        boolean boost=pilot.steer(rocketTicks,hasFuel && ticks-lastBoost>=30,hasFuel);
         if (boost && use(Items.FIREWORK_ROCKET)) {
             rockets++;
             lastBoost=ticks;
         }
-        return ticks>=720 ? failure("EFFECT_UNCONFIRMED") : null;
+        return ticks>=flightDeadline()+240 ? failure("EFFECT_UNCONFIRMED") : null;
     }
+    private int flightDeadline() { return Math.max(480,(int)(origin.distanceTo(destination)*2.5)); }
     private boolean arrived() { return actor.onGround() && actor.position().distanceTo(destination)<=radius; }
     private int quantity(Item item) {
         int count=actor.getOffhandItem().is(item) ? actor.getOffhandItem().getCount() : 0;
@@ -259,6 +297,7 @@ final class TravelWork implements Work {
         result.put("rocketsUsed",rockets);
         result.put("grounded",actor.onGround());
         result.put("launched",launched);
+        if (touchdown != null) result.put("touchdown",WorldAccess.coords(touchdown));
         if (pilot!=null) result.put("flight",pilot.progress());
         if (approach!=null) result.put("groundApproach",true);
         return result;
