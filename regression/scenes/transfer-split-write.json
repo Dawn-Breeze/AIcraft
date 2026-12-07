@@ -1,0 +1,19 @@
+{
+  "id": "transfer-split-write",
+  "transferTest": true,
+  "start": [2,0,2],
+  "blocks": [{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"}],
+  "inventory": [],
+  "steps": [
+    {"id":"stock-source","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"start-transfer","op":"transferStart","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:cobblestone","amount":96},"faultAfterDelivery":64},
+    {"id":"wait-for-persisted-intent","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":0,"pending":"PUT","writes":1}}},
+    {"id":"simulate-only-backpack-state-saved","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:air","count":0},
+    {"id":"close-with-disagreeing-slots","op":"restart"},
+    {"id":"resume-the-task","op":"transferResume"},
+    {"id":"block-instead-of-repeating-inconsistent-write","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":0,"pending":"PUT","writes":1},"lastResult":{"receipt":{"code":"TRANSFER_WRITE_UNCERTAIN"}}}},
+    {"id":"no-speculative-delivery","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"no-source-replay","op":"slot","pos":[1,0,2],"slot":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"no-phantom-backpack-cargo","op":"packSlot","slot":9,"expect":{"item":"minecraft:air","count":0}}
+  ]
+}

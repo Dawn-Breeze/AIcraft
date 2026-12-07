@@ -1,0 +1,16 @@
+{
+  "id": "portable-crafting",
+  "portableTest": true,
+  "start": [2,0,2],
+  "blocks": [],
+  "fillBackpack": {"item":"minecraft:stone","count":64},
+  "inventory": [{"slot":0,"item":"minecraft:oak_log","count":64},{"slot":9,"item":"minecraft:shulker_box","count":1}],
+  "steps": [
+    {"id":"bind-permanent-box","op":"portableCommand","action":"bind shulker 9","expect":{"shulker":{"state":"ready","items":0}}},
+    {"id":"enable-portable-expansion","op":"portableCommand","action":"on","expect":{"enabled":true}},
+    {"id":"craft-while-ordinary-backpack-has-no-space","op":"call","tool":"craft.execute","args":{"output":"minecraft:oak_planks","amount":4,"delivery":"inventory"},"timeoutTicks":200,"expect":{"state":"verified"}},
+    {"id":"read-portable-crafted-output","op":"call","tool":"pack.portable_inventory","args":{},"timeoutTicks":30,"expect":{"state":"verified","evidence":{"shulker":{"state":"ready","items":4,"occupied":{"0":{"stack":{"item":"minecraft:oak_planks","count":4}}}}}}},
+    {"id":"only-one-log-consumed","op":"packSlot","slot":0,"expect":{"item":"minecraft:oak_log","count":63}},
+    {"id":"permanent-box-is-still-reserved","op":"packSlot","slot":9,"expect":{"item":"minecraft:shulker_box","count":1,"reserved":true}}
+  ]
+}

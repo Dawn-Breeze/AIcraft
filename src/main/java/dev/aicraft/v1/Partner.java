@@ -13,7 +13,7 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Single writer for one body. Player messages and completed jobs wake the scheduler at action boundaries. */
 final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
-    static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure",
+    static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
         "world.act","world.goto","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
         "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run");
     private final MinecraftServer server;
@@ -21,6 +21,7 @@ final class Partner {
     private final SkillBook skills;
     private final Journal journal;
     private final GoalLedger ledger;
+    private final PortableStorage portableStorage;
     private final Map<String,ObservationWait> suspendedWaits=new LinkedHashMap<>();
     private final MachineRuntime machines;
     private final RouteBook routes;
@@ -30,6 +31,7 @@ final class Partner {
     private CompletableFuture<TaskMessageRouter.Decision> messageRouting;
     private final ArrayDeque<PlayerMessage> inbox=new ArrayDeque<>();
     private final String messageRoutingSession=UUID.randomUUID().toString();
+    private final String transferSession=UUID.randomUUID().toString();
     private Work work;
     private JsonObject call;
     private int generation, delay, errors, repeats;
@@ -83,7 +85,12 @@ final class Partner {
             });
         skills=new SkillBook(dir,tools);
         ledger=new GoalLedger(dir);
+        portableStorage=new PortableStorage(dir);
         if (ledger.goal!=null) owner=UUID.fromString(ledger.goal.get("owner").getAsString());
+        if (ledger.state().equals("active") && transfer() != null) {
+            ledger.goal.addProperty("manualPause",true);
+            ledger.state("paused");
+        }
     }
     private ServerPlayer player() { return owner==null?null:server.getPlayerList().getPlayer(owner); }
     private void tell(String text) { AICraft.reply(player(),text); }
@@ -91,14 +98,40 @@ final class Partner {
         owner=p.getUUID();
         if (body!=null && body.online()) return;
         if (body!=null) body.remove();
-        body=RobotBody.spawn(p);
+        body=RobotBody.spawn(p,portableStorage);
     }
     void spawn(ServerPlayer p) { ensure(p); defensePaused=false; tell("机器人已在线。"); }
-    void status(ServerPlayer p) { AICraft.reply(p,ledger.state()+" "+(body==null?"离线":WorldAccess.body(body.player()))); }
+    void portableStatus(ServerPlayer p) {
+        ensure(p);
+        AICraft.reply(p,AICraft.JSON.toJson(portableStorage.status(body.player(),false)));
+    }
+    void portableEnabled(ServerPlayer p,boolean enabled) {
+        portableStorage.enabled(enabled);
+        AICraft.reply(p,enabled ? "随身扩容已开启。" : "随身扩容已关闭，原库存和装备绑定已保留。");
+    }
+    void portableBind(ServerPlayer p,PortableStorage.Pocket pocket,int slot) {
+        if (work!=null || ledger.transferHoldsCargo()) throw new IllegalStateException("请先结算当前作业和在途货物。");
+        ensure(p);
+        portableStorage.bind(body.player(),pocket,slot);
+        portableStatus(p);
+    }
+    void portableRelease(ServerPlayer p,PortableStorage.Pocket pocket) {
+        if (work!=null || ledger.transferHoldsCargo()) throw new IllegalStateException("请先结算当前作业和在途货物。");
+        ensure(p);
+        portableStorage.release(body.player(),pocket);
+        portableStatus(p);
+    }
+    void status(ServerPlayer p) {
+        AICraft.reply(p,ledger.state()+" "+(body==null?"离线":WorldAccess.body(body.player())));
+        var transfer=transfer();
+        if (transfer!=null && !ledger.finished()) AICraft.reply(p,transferProgress(transfer));
+    }
     void tasks(ServerPlayer p) {
         var rows=ledger.tasks();
         if (rows.isEmpty()) AICraft.reply(p,"当前没有任务。");
         for (var task : rows) AICraft.reply(p,task.get("state")+" "+task.get("id")+" "+task.get("instruction"));
+        var transfer=transfer();
+        if (transfer!=null && !ledger.finished()) AICraft.reply(p,transferProgress(transfer));
     }
     Map<String,String> taskSuggestions(boolean queuedOnly) {
         var result=new LinkedHashMap<String,String>();
@@ -140,6 +173,7 @@ final class Partner {
         if(ledger.goal!=null && id.equals(ledger.id()) && !ledger.finished()) {
             invalidateRequest();
             interrupt("TASK_REMOVED");
+            if (ledger.transferHoldsCargo()) tell("已取消搬运，作业可能仍有货物留在机器人背包，请核对原货位和背包。");
             if (defense!=null) { defense.cancel(); defense=null; }
             finishCancellation(false);
             startLanding("正在安全降落 · 原任务已移除");
@@ -197,14 +231,20 @@ final class Partner {
     }
 
     private void appendReply(ServerPlayer player,String id,String text,JsonObject scene,boolean recheck) {
+        if (recheck && ledger.goal!=null && id.equals(ledger.id()) && transfer()!=null && !ledger.goal.has("unreadUpdate")) {
+            resume(player,id);
+            return;
+        }
         if (recheck) text="请根据我现在的位置和最新现场重新检查刚才等待的条件。玩家原话："+text;
         String instruction=ledger.supplement(id,player.getUUID().toString(),text,scene);
         suspendedWaits.remove(id);
         journal.append("goal/supplemented",id,Map.of("text",text,"scene",scene));
         if (id.equals(ledger.id())) {
             invalidateRequest();
+            if (work instanceof TransferWork) interrupt("TRANSFER_UPDATED");
             if (work instanceof ObservationWait wait && id.equals(call.get("tracked").getAsString()))
                 settle(Work.Receipt.partial("WAIT_UPDATED",wait.progress()));
+            if (transfer()!=null && !ledger.goal.has("manualPause")) ledger.state("active");
             errors=0; repeats=0; delay=0; lastAttempt="";
         }
         AICraft.reply(player,"已补充 · "+instruction.substring(0,Math.min(60,instruction.length())));
@@ -236,7 +276,8 @@ final class Partner {
     void newGoal(ServerPlayer p,String text) {
         if(text.isBlank() || text.length()>4000 || Model.key().isBlank()) throw new IllegalArgumentException("请检查目标长度和模型密钥。");
         if(cancellationPending()) throw new IllegalStateException("当前任务正在结束，请稍后建立新任务。");
-        if(ledger.goal!=null && (ledger.goal.has("action") || work!=null)) throw new IllegalStateException("请先让当前动作结算或完成中断复核。");
+        if(ledger.goal!=null && (ledger.goal.has("action") || work!=null || transfer()!=null && !ledger.finished()))
+            throw new IllegalStateException("请先完成、取消或结算当前任务。");
         ensure(p);
         defensePaused=false;
         stopRouting();
@@ -419,8 +460,61 @@ final class Partner {
         if(tool.equals("task.stop")) { stop(p); return null; }
         if(work!=null || request!=null || defense!=null || clearingPortal!=null || landing!=null
                 || landingUnconfirmed || ledger.state().equals("active")) throw new IllegalStateException("机器人正在执行或收尾。");
-        ensure(p); start(tool,args,false);
+        if (ledger.transferHoldsCargo() && worldAction(tool)) throw new IllegalStateException("背包有在途货物或搬运写入待复核，请先恢复或取消该任务。");
+        ensure(p);
+        if (TransferWork.TOOL.equals(tool)) {
+            if (ledger.goal!=null && !ledger.finished() || !ledger.tasks().isEmpty())
+                throw new IllegalStateException("请先完成现有任务，再用命令建立搬运任务。");
+            validateTransfer(args,true);
+            ledger.begin("定量搬运",messageAnchor(p),p.getUUID().toString(),false);
+            defensePaused=false;
+            switched();
+            start(tool,args,true, null, true);
+        } else start(tool,args,false);
         return call.get("job").getAsString();
+    }
+
+    void transferAmount(ServerPlayer player,int amount) {
+        var state=transfer();
+        if (state==null || ledger.finished() || !player.getUUID().toString().equals(ledger.goal.get("owner").getAsString()))
+            throw new IllegalStateException("当前没有可改量的搬运任务。");
+        reviseTransfer(state,amount);
+    }
+
+    private void reviseTransfer(TransferWork.State state,int amount) {
+        if (amount<state.delivered) throw new IllegalArgumentException("新总量不能小于已交付的 "+state.delivered+" 件");
+        if (state.pending!=null) throw new IllegalArgumentException("请先恢复并核对未结算的槽位，再修改总量。");
+        if (work instanceof TransferWork) interrupt("TRANSFER_AMOUNT_CHANGED");
+        invalidateRequest();
+        if (state.amount!=amount) { state.amount=amount; state.revision++; }
+        ledger.goal.remove("unreadUpdate");
+        ledger.goal.remove("reason");
+        ledger.goal.remove("manualPause");
+        ledger.goal.remove("question");
+        ledger.goal.addProperty("state","active");
+        defensePaused=false;
+        saveTransfer(state);
+        journal.append("transfer/revised",ledger.id(),state.summary());
+        tell(transferProgress(state));
+    }
+
+    private TransferWork.State transfer() {
+        return ledger.goal==null ? null : AICraft.JSON.fromJson(ledger.goal.get("transfer"),TransferWork.State.class);
+    }
+
+    private void saveTransfer(TransferWork.State state) {
+        ledger.goal.add("transfer",AICraft.JSON.toJsonTree(state));
+        ledger.save();
+    }
+
+    private TransferWork.Spec validateTransfer(JsonObject args,boolean manual) {
+        tools.validateShape(TransferWork.TOOL,args.keySet());
+        Tools.integer(args.get("amount"),"amount",1,TransferWork.MAX_AMOUNT);
+        return TransferWork.Spec.read(args,WorldAccess.dimension(body.player().level()),manual);
+    }
+
+    private static String transferProgress(TransferWork.State state) {
+        return "搬运 · 已交付 "+state.delivered+"/"+state.amount+" · 在途 "+state.inTransit()+" · 剩余 "+(state.amount-state.delivered);
     }
     JsonObject directReceipt(String job) { return journal.receipt(job); }
     private Work create(String tool,JsonObject args,boolean agent) {
@@ -517,19 +611,34 @@ final class Partner {
         start(tool,args,agent,null);
     }
     private void start(String tool,JsonObject args,boolean agent,JsonObject resumeWait) {
+        start(tool,args,agent,resumeWait,false);
+    }
+    private void start(String tool,JsonObject args,boolean agent,JsonObject resumeWait,boolean manualTransfer) {
         boolean writes=worldAction(tool);
         if(agent && ledger.goal.get("learning").getAsBoolean() && (writes || tool.equals("skills.activate"))) throw new IllegalArgumentException("REVIEW_ONLY");
         if(writes && ledger.goal!=null && ledger.goal.has("action")) throw new IllegalArgumentException("RECONCILE_FIRST");
-        Work next=create(tool,args,agent);
+        boolean transferring=TransferWork.TOOL.equals(tool);
+        String job=UUID.randomUUID().toString();
+        Work next;
+        if (transferring) {
+            var state=transfer();
+            if (state==null) {
+                var spec=validateTransfer(args,manualTransfer);
+                state=new TransferWork.State(spec,args.get("amount").getAsInt(),transferSession,job);
+                saveTransfer(state);
+            }
+            job=state.job;
+            next=new TransferWork(body,state,transferSession,this::saveTransfer);
+        } else next=create(tool,args,agent);
         call=new JsonObject();
-        call.addProperty("job",UUID.randomUUID().toString());
+        call.addProperty("job",job);
         call.addProperty("tool",tool);
         call.addProperty("scope",ObservationReport.scope(tool));
         call.add("args",args.deepCopy());
         call.addProperty("tracked",agent?ledger.id():"");
         call.addProperty("dimension",WorldAccess.dimension(body.player().level()));
         call.addProperty("body",body.player().getUUID().toString());
-        call.addProperty("worldAction",agent && writes);
+        call.addProperty("worldAction",agent && writes && !transferring);
         motionStart=Set.of("world.goto","travel.go").contains(tool) && body.player().onGround()
                 ?RouteBook.location(body.player()):null;
         motionVia.clear();
@@ -539,7 +648,7 @@ final class Partner {
         var entities = new LinkedHashSet<>(next.recoveryEntities());
         if (args.has("entity")) entities.add(UUID.fromString(args.get("entity").getAsString()).toString());
         call.add("entities",AICraft.JSON.toJsonTree(entities));
-        if(agent && writes) {
+        if(agent && writes && !transferring) {
             ledger.goal.remove("deferredWait");
             ledger.goal.remove("recoveryScene");
             ledger.goal.add("action",call.deepCopy());
@@ -602,6 +711,11 @@ final class Partner {
                 if (body!=null && body.online() && body.player().isAlive() && !body.player().onGround()) return;
                 landingUnconfirmed=false;
             }
+            if (work instanceof TransferWork && !ledger.transferHoldsCargo() && ledger.activate(null,true)) {
+                interrupt("TRANSFER_YIELDED_TO_URGENT_TASK");
+                switched();
+                return;
+            }
             if(tickDefense()) return;
             if(work!=null) {
                 if(!body.online() || !body.player().isAlive()) {
@@ -654,6 +768,10 @@ final class Partner {
             if(delay>0) { delay--; return; }
             ensure(player());
             if(!body.player().isAlive()) return;
+            if (ledger.goal.has("transfer") && !ledger.goal.has("unreadUpdate")) {
+                start(TransferWork.TOOL,new JsonObject(),true);
+                return;
+            }
             if (ledger.goal.has("deferredWait") && !ledger.goal.has("unreadUpdate")) {
                 var saved=ledger.goal.getAsJsonObject("deferredWait");
                 if (WorldAccess.dimension(body.player().level()).equals(saved.get("dimension").getAsString())) {
@@ -760,6 +878,7 @@ final class Partner {
     }
     private void settle(Work.Receipt result) {
         boolean agent=!call.get("tracked").getAsString().isEmpty();
+        boolean transferring=work instanceof TransferWork;
         if (agent && work instanceof ObservationWait wait) {
             if (Set.of("WAIT_DEFERRED_FOR_TASK","WOKEN_BY_MESSAGE").contains(result.code())) parkWait(wait);
             else {
@@ -826,6 +945,23 @@ final class Partner {
             ledger.save();
         } else tell(AICraft.JSON.toJson(result));
         call=null;
+        if (transferring) {
+            var state=transfer();
+            if (!result.state().equals("verified")) {
+                var progress=transferProgress(state)+" · "+TransferWork.pauseMessage(result.code())+" · 处理后用 /aicraft resume";
+                pause(progress);
+            } else {
+                ledger.goal.remove("transfer");
+                ledger.goal.remove("reason");
+                var message=transferProgress(state);
+                if (state.spec.finishGoal()) {
+                    ledger.state("complete");
+                    journal.append("goal/completed",ledger.id(),Map.of("instruction",ledger.instruction(),"text",message,"job",state.job));
+                } else ledger.save();
+                tell(message);
+            }
+            return;
+        }
         if (agent && result.evidence() instanceof Map<?,?> draft) {
             if (result.code().equals("MACHINE_DETAIL_REQUESTED")) finishTeachingQuestion(String.valueOf(draft.get("question")));
             else if (Set.of("MACHINE_TEACH_INCOMPLETE","MACHINE_IDENTITY_INCOMPLETE").contains(result.code())
@@ -898,6 +1034,20 @@ final class Partner {
         if(planNote!=null && planNote.isJsonPrimitive() && planNote.getAsJsonPrimitive().isString()) {
             String plan=planNote.getAsString().strip();
             if(!plan.isEmpty() && plan.length()<=120) journal.append("model/plan",ledger.id(),Map.of("text",plan));
+        }
+        if (ledger.goal.has("transfer")) {
+            if (reply.has("transferAmount")) {
+                reviseTransfer(transfer(),Tools.integer(reply.get("transferAmount"),"transferAmount",1,TransferWork.MAX_AMOUNT));
+                return;
+            }
+            if (reply.has("resumeTransfer") && Tools.bool(reply,"resumeTransfer")) {
+                ledger.goal.remove("unreadUpdate");
+                ledger.goal.remove("reason");
+                ledger.save();
+                return;
+            }
+            if (!reply.has("ask") && !reply.has("blocked")) throw new IllegalArgumentException("ACTIVE_TRANSFER_REQUIRES_UPDATE_OR_RESUME");
+            if (reply.has("blocked")) { pause(Tools.string(reply,"blocked",1200)); return; }
         }
         if(reply.has("ask")) {
             if (ledger.goal.has("action")) throw new IllegalArgumentException("RECONCILE_FIRST");

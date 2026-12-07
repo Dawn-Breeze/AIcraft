@@ -30,6 +30,10 @@ final class GoalLedger {
     String state() { return goal == null ? "idle" : goal.get("state").getAsString(); }
     boolean finished() { return state().equals("complete") || state().equals("cancelled"); }
     boolean queuePaused() { return goal!=null && goal.has("queuePaused"); }
+    boolean transferHoldsCargo() {
+        var transfer = goal == null || finished() ? null : goal.getAsJsonObject("transfer");
+        return transfer != null && (transfer.has("carry") || transfer.has("pending"));
+    }
     void begin(String text, JsonObject anchor, String owner, boolean learning) {
         begin(text,anchor,owner,learning,new JsonArray());
     }
@@ -128,7 +132,7 @@ final class GoalLedger {
 
 
     boolean activate(String id, boolean urgentOnly) {
-        if (goal != null && goal.has("action")) return false;
+        if (goal != null && (goal.has("action") || transferHoldsCargo())) return false;
         if (urgentOnly && goal!=null && goal.has("priority") && state().equals("active")) return false;
         var next=backlog.stream().filter(t -> {
             String state=t.get("state").getAsString();

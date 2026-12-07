@@ -1,4 +1,4 @@
-# AICraft 3.3.5（Minecraft Java 26.3）
+# AICraft 3.4.1（Minecraft Java 26.3）
 
 打开聊天后，右上角显示当前任务和待执行队列。按钮通过鼠标使用，聊天框保留键盘焦点。发送的 `@机器人` 消息和 `/aicraft` 命令会在聊天中带「[你]」显示。「+」把输入框切换到补充该任务的命令，「↑」提高优先级，「×」删除任务。删除当前任务后，列表立即移除该任务，空中降落和机器停机分别由本地流程收尾。
 
@@ -33,6 +33,22 @@
 ## 无模型回归
 
 开发时可用测试模组从基准存档复制出独立的一轮运行，按 JSON 脚本调用真实工具，核对游戏现场和持久化记录。步骤见 [无模型回归](regression/README.md)。
+
+## 定量搬运
+
+直接委托两个已知容器之间的搬运可以使用 `/aicraft do inventory.transfer {"from":[2,74,0],"to":[10,74,0],"item":"minecraft:cobblestone","amount":96}`。命令无需模型，使用机器人当前维度，支持普通箱子（含双箱）、陷阱箱和木桶。也可以用自然语言委托模型绑定位置和物品。搬运每批使用主背包中一个空槽，源箱缺货、目的箱满、在途槽变化或容器被替换会报告当前进度并暂停。
+
+`/aicraft tasks` 与 `/aicraft status` 显示已交付、在途和剩余数量。退出后重开用 `/aicraft resume`，修复缺料等阻塞后也用同一入口。`/aicraft transfer amount 80` 修改当前作业的总交付量并继续，在途多出的物品退回来源。删除任务会停止后续移动，已经拿到的物品留在机器人背包。
+
+发生未结槽位写入时，模组核对两端的完整物品及组件。两端均符合写入前状态才可以重做，均符合写入后状态才补记交付。存档重开时还会复核上次作业触及的槽位。若真值冲突，处理现场后再恢复。
+
+## 随身背包扩容
+
+先让机器人持有一只潜影盒和一个末影箱，再按机器人背包的零基槽号登记。例如 `/aicraft quickshulker bind shulker 9` 和 `/aicraft quickshulker bind ender 10`。两个位置可独立登记，绑定和开关随存档保存，默认关闭。
+
+- `/aicraft quickshulker on|off|status` 控制或查看扩容。普通背包放不下时，拾取、普通容器取货和合成成品收存可把散装物品放进常驻盒，把装了货的潜影盒放进机器人的末影库存。
+- `/aicraft do pack.portable_inventory {}` 可查看两处内槽。`/aicraft do pack.portable_move {"storage":"shulker","direction":"withdraw","slot":0,"packSlot":11,"amount":16}` 把常驻盒第 0 槽的 16 件物品取到机器人普通背包第 11 槽。对外存货时，带明确物品 ID 或组件条件的 `inventory.put` 可直接使用扩容库存。
+- 关闭开关仍保留库存和装备保护。清空对应库存后可用 `/aicraft quickshulker release shulker` 或 `release ender` 解绑。常驻装备受保护，普通装货盒可以按整盒交付。
 
 ## 等待加工、槽位和方块状态
 

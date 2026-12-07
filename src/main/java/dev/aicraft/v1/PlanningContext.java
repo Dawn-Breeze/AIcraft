@@ -35,7 +35,9 @@ final class PlanningContext {
         当任务涉及尚无可靠依据的玩法流程、工作站机制、交易条件或物品用途时，主动调用 knowledge.consult，query 填简短主题或机制词，无需玩家要求查询。
         读取返回的正文和来源，检查是否回答了当前问题。需要更多内容时使用 knowledge.read 或换词检索。有结构化配方的步骤再用 knowledge.recipes 核对。
         把与当前任务相关的规则及页面和小节 ID 记进 checkpoint，续轮沿用；资料未覆盖时保留未知。只需移动或搬运已识别物品时直接读取现场。
-        容器操作每次都要在 args 传 pos 或 entity。pos 可以直接取已验证容器的三维坐标。工作站槽位可以用角色名。lastError 给出被拒调用及原因，修正参数后重试。
+        单容器操作传 pos 或 entity。工作站槽位可以用角色名。两处普通箱子或木桶之间按总量搬运，优先用 inventory.transfer {from,to,item,amount,components?,finishGoal?}。只有这一趟搬运就是完整委托才用 finishGoal=true。amount 是需要交付的总量。
+        goal.transfer 存在且有玩家补充时，当前搬运已暂停在写入边界。明确改总量用 {"transferAmount":整数}，沿用已有两端、物品和已交付量。仅催办、查询现有进度或沿用原委托用 {"resumeTransfer":true}。需要换货物或换目的地时问清处置现有货物的要求。lastError 给出被拒调用及原因。
+        scene.portable 提供随身扩容状态。开启时 inventory.take 在普通背包放不下时使用扩容，inventory.put 可按明确的 item 或 components 从扩容取货。用 pack.portable_inventory 核对内槽，用 pack.portable_move 把物品挪到普通背包格。背包中 protectedGear 标记的常驻潜影盒和末影箱要保留。常驻盒以散装件计，末影库存以整盒计。
         使用服务端查询自行消歧、读背包或查配方。优先采用确定性组合动作，尽量自主解决。确实需要玩家提供信息时用 {"ask":"一个具体问题","answerKind":"position|value|text"} 保存当前任务等待补充；游戏现场无法继续用 {"blocked":"原因"}。
         detail.read {job,offset} 分页读取本目标回执。ref 只是回执引用。action 是上次可能部分落地的调用，先观察所有受影响目标及背包，用 {"reconcile":"该调用的job","checkpoint":"现场证据和剩余步骤"} 恢复。
         每次只返回一个决定，不要包在 content/action 对象内。scene 是机器人当前现场，messageScene 是说话人当时的现场，robotAtMessage 是当时的机器人。先确定所问对象、属性、范围和时间。当前状态需新鲜现场数据，历史地点可用 memory.recall 定位后复查。
@@ -49,6 +51,10 @@ final class PlanningContext {
                                           List<Map<String,Object>> machines) {
         var data = new JsonObject();
         var pinned=goal.deepCopy();
+        if (pinned.has("transfer")) {
+            var transfer = AICraft.JSON.fromJson(pinned.get("transfer"),TransferWork.State.class);
+            pinned.add("transfer",AICraft.JSON.toJsonTree(transfer.summary()));
+        }
         if (pinned.has("updates")) {
             var updates=pinned.getAsJsonArray("updates");
             if(updates.size()>3) {

@@ -13,7 +13,7 @@ python .\regression\run.py inspect "$saves\wtest"
 $run = python .\regression\run.py prepare --template "$saves\wtest" --saves $saves
 ~~~
 
-把这次构建的 `aicraft-3.3.5+26.3.jar` 和 `aicraft-regression-3.3.5+26.3.jar` 放入同一测试实例的 `mods`。退出实例后再换包，测试实例里只留这一份 AICraft。测试模组需要同一次构建的 AICraft。
+把这次构建的 `aicraft-3.4.1+26.3.jar` 和 `aicraft-regression-3.4.1+26.3.jar` 放入同一测试实例的 `mods`。退出实例后再换包，测试实例里只留这一份 AICraft。测试模组需要同一次构建的 AICraft。
 
 `prepare` 会输出新副本的路径。单人游戏列表可能有同名世界，以条目中显示的文件夹名 `aicraft-test-smoke-…` 确认打开的是新副本。进入主世界后执行 `/aicraft-regression run`，等待聊天里显示结果。每份副本运行一次，复测时重新执行 `prepare`。
 
@@ -45,3 +45,7 @@ python .\regression\run.py archive $run --out .\build\regression-results
 隔离实例启动时可传 JVM 参数 `-Daicraft.regression.autorun=true`。客户端载入带本轮清单的测试副本后会自动运行，报告写完即关闭客户端。
 
 [正常直飞](scenes/void-flight.json) 和 [低于落台后的复飞](scenes/void-flight-go-around.json) 使用两块固定石台，需要一份空中航道无遮挡的主世界基准档。第二条用例在进场时把机器人移到落台外侧、低于台面的位置，随后验证实际接地与复飞次数。
+
+[退出续送](scenes/transfer-reopen.json)、[更换同类型容器](scenes/transfer-replaced.json)、[未结写入已完成](scenes/transfer-unsettled-write.json) 和 [两端只保存了一侧](scenes/transfer-split-write.json) 包含 `restart`。手动运行时，脚本会在指定游戏刻暂停任务，随后退出并重开同一测试副本，再执行 `/aicraft-regression run`。自动模式会在匹配到指定状态的同一个游戏刻请求停服并退出客户端，再用同一存档启动即可续跑。重开时保留机器人和槽位，跳过重新布置夹具。[满箱与修改总量](scenes/transfer-revise.json) 和 [补货后续跑](scenes/transfer-replenish.json) 一次运行即可完成。
+
+[随身扩容](scenes/portable-storage.json) 在普通背包全满时验证货源取货和实际掉落物拾取。用两个不同的内库存接收散装物品及装货的潜影盒，测试正常重开、关闭开关、原位读写和拒绝把两件常驻装备存入外部容器。[满背包合成](scenes/portable-crafting.json) 核对合成的成品进入常驻盒以及原料消耗。

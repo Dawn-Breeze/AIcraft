@@ -24,7 +24,7 @@ final class SurvivalSkills {
                     var filter=Tools.components(args);
                     return Work.immediate(()->equip(body.player(),id,filter));
                 });
-        tools.register("pack.count", "统计自身36格中匹配 item 和可选 components 的数量，列出槽位。", "item", "components",
+        tools.register("pack.count", "统计普通背包中的物品，开启随身扩容时另列 shulker、ender 和可用总数 availableCount。", "item", "components",
                 (body, args) -> Work.immediate(() -> count(body.player(), args)));
         tools.register("pack.restock_slot", "从自身背包补快捷栏。slot=0..8，item，target=1..64，支持 components。保留不同物品，按实际缺口补。", "item slot target", "components",
                 (body, args) -> Work.immediate(() -> restockSlot(body.player(), args)));
@@ -53,7 +53,7 @@ final class SurvivalSkills {
         var inv=actor.getInventory();
         for(int i=0;i<36;i++) {
             var stack=inv.getItem(i);
-            if(!id.equals(WorldAccess.item(stack)) || !ItemFacts.matches(actor.level(),stack,filter)) continue;
+            if(PortableStorage.reserved(stack) || !id.equals(WorldAccess.item(stack)) || !ItemFacts.matches(actor.level(),stack,filter)) continue;
             var equip=stack.get(net.minecraft.core.component.DataComponents.EQUIPPABLE);
             if(equip==null || !actor.canUseSlot(equip.slot())) continue;
             var result=equip.swapWithEquipmentSlot(stack,actor);
@@ -82,11 +82,15 @@ final class SurvivalSkills {
         var slots = new LinkedHashMap<Integer, Integer>();
         for (int i = 0; i < 36; i++) {
             var stack = actor.getInventory().getItem(i);
-            if (!id.equals(WorldAccess.item(stack)) || !ItemFacts.matches(actor.level(), stack, components)) continue;
+            if (PortableStorage.reserved(stack) || !id.equals(WorldAccess.item(stack)) || !ItemFacts.matches(actor.level(), stack, components)) continue;
             slots.put(i, stack.getCount());
             total += stack.getCount();
         }
-        return Work.Receipt.verified(Map.of("item", id, "count", total, "slots", slots));
+        var portable = PortableStorage.of(actor.getInventory());
+        if (portable==null || !portable.configured()) return Work.Receipt.verified(Map.of("item",id,"count",total,"slots",slots));
+        var carried = portable.count(actor,id,components);
+        return Work.Receipt.verified(Map.of("item",id,"count",total,"slots",slots,"portable",carried,
+                "availableCount",total+carried.values().stream().mapToInt(Integer::intValue).sum()));
     }
 
     private static Work.Receipt restockSlot(ServerPlayer actor, JsonObject args) {
@@ -96,12 +100,12 @@ final class SurvivalSkills {
         int target = Tools.integer(args.get("target"), "target", 1, 64);
         var inv = actor.getInventory();
         var dest = inv.getItem(slot);
-        if (!dest.isEmpty() && (!id.equals(WorldAccess.item(dest)) || !ItemFacts.matches(actor.level(), dest, filter)))
+        if (PortableStorage.reserved(dest) || !dest.isEmpty() && (!id.equals(WorldAccess.item(dest)) || !ItemFacts.matches(actor.level(), dest, filter)))
             return Work.Receipt.blocked("DESTINATION_OCCUPIED");
         int before = dest.getCount();
         for (int i = 0; i < 36 && dest.getCount() < target; i++) {
             var source = inv.getItem(i);
-            if (i == slot || source.isEmpty() || !id.equals(WorldAccess.item(source)) || !ItemFacts.matches(actor.level(), source, filter)
+            if (i == slot || source.isEmpty() || PortableStorage.reserved(source) || !id.equals(WorldAccess.item(source)) || !ItemFacts.matches(actor.level(), source, filter)
                     || !dest.isEmpty() && !ItemStack.isSameItemSameComponents(source, dest)) continue;
             int amount = Math.min(source.getCount(), Math.min(target, source.getMaxStackSize()) - dest.getCount());
             if (amount <= 0) continue;

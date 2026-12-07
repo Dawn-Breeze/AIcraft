@@ -35,6 +35,10 @@ final class Perception {
     static JsonObject recovery(ServerPlayer actor, JsonObject action) {
         var scene = new JsonObject();
         scene.add("body", AICraft.JSON.toJsonTree(WorldAccess.body(actor)));
+        var portable = PortableStorage.of(actor.getInventory());
+        if (portable != null && portable.configured() && Set.of("inventory.take","inventory.put","pack.portable_move","craft.execute")
+                .contains(action.get("tool").getAsString()))
+            scene.add("portable",AICraft.JSON.toJsonTree(portable.status(actor,true)));
         boolean covered = action.get("dimension").getAsString().equals(WorldAccess.dimension(actor.level()));
         var observations = new com.google.gson.JsonArray();
         if (covered) {
@@ -60,6 +64,8 @@ final class Perception {
 
     static JsonObject nearby(ServerPlayer actor) {
         var data = snapshot(actor);
+        var portable = PortableStorage.of(actor.getInventory());
+        if (portable != null && portable.configured()) data.add("portable",AICraft.JSON.toJsonTree(portable.status(actor,false)));
         var sample = new LinkedHashMap<String,String>();
         var feet = actor.blockPosition();
         for (var direction : net.minecraft.core.Direction.values()) {

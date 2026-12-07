@@ -54,6 +54,7 @@ final class SkillBook {
             if (!raw.isJsonObject()) throw new IllegalArgumentException("EXPECTED_STEP_OBJECT");
             var step = raw.getAsJsonObject();
             String tool = Tools.string(step, "tool", 64);
+            if (tool.equals(TransferWork.TOOL)) throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK");
             var arguments = object(step, "args");
             tools.validateShape(tool, arguments.keySet());
             resolve(arguments, params);

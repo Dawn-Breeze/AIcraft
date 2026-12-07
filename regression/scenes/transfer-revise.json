@@ -1,0 +1,25 @@
+{
+  "id": "transfer-revise",
+  "transferTest": true,
+  "start": [2,0,2],
+  "blocks": [{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"}],
+  "inventory": [{"slot":0,"item":"minecraft:cobblestone","count":16}],
+  "steps": [
+    {"id":"stock-first-stack","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-stack","op":"setSlot","pos":[1,0,2],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"fill-destination-stack","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:cobblestone","count":50},
+    {"id":"fill-remaining-destination-slots","op":"setSlot","pos":[10,0,2],"slot":1,"item":"minecraft:stone","count":64,"through":26},
+    {"id":"start-persistent-transfer","op":"transferStart","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:cobblestone","amount":96}},
+    {"id":"partial-delivery-when-full","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":14,"inTransit":50,"writes":2},"lastResult":{"receipt":{"code":"TRANSFER_DESTINATION_FULL"}}}},
+    {"id":"held-cargo-when-full","op":"packSlot","slot":9,"expect":{"item":"minecraft:cobblestone","count":50}},
+    {"id":"free-destination-slot","op":"setSlot","pos":[10,0,2],"slot":1,"item":"minecraft:air","count":0},
+    {"id":"revise-total-and-resume","op":"transferAmount","amount":40},
+    {"id":"finish-revised-quantity","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","progress":{"amount":40,"revision":2,"delivered":40,"inTransit":0,"writes":4}}},
+    {"id":"first-slot-capacity-respected","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"net-delivery","op":"slot","pos":[10,0,2],"slot":1,"expect":{"item":"minecraft:cobblestone","count":26}},
+    {"id":"surplus-returned-to-source","op":"slot","pos":[1,0,2],"slot":0,"expect":{"item":"minecraft:cobblestone","count":24}},
+    {"id":"unused-source-stack","op":"slot","pos":[1,0,2],"slot":1,"expect":{"item":"minecraft:cobblestone","count":32}},
+    {"id":"bag-cleared-after-return","op":"packSlot","slot":9,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"original-items-untouched","op":"packSlot","slot":0,"expect":{"item":"minecraft:cobblestone","count":16}}
+  ]
+}

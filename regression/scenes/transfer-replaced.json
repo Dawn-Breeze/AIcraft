@@ -1,0 +1,20 @@
+{
+  "id": "transfer-replaced",
+  "transferTest": true,
+  "start": [2,0,2],
+  "blocks": [{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"}],
+  "inventory": [{"slot":0,"item":"minecraft:cobblestone","count":16}],
+  "steps": [
+    {"id":"stock-first-stack","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-stack","op":"setSlot","pos":[1,0,2],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-persistent-transfer","op":"transferStart","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:cobblestone","amount":96}},
+    {"id":"pause-before-unloading","op":"transferStop","withinTicks":700,"expect":{"state":"active","progress":{"delivered":0,"inTransit":64,"writes":1}}},
+    {"id":"remove-original-barrel","op":"setBlock","pos":[10,0,2],"block":"minecraft:air"},
+    {"id":"replace-with-same-type","op":"setBlock","pos":[10,0,2],"block":"minecraft:barrel"},
+    {"id":"reopen-with-replaced-barrel","op":"restart"},
+    {"id":"resume-with-replaced-barrel","op":"transferResume"},
+    {"id":"do-not-write-to-replacement","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":0,"inTransit":64,"writes":1},"lastResult":{"receipt":{"code":"TRANSFER_STORAGE_CHANGED"}}}},
+    {"id":"replacement-remains-empty","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"cargo-remains-held","op":"packSlot","slot":9,"expect":{"item":"minecraft:cobblestone","count":64}}
+  ]
+}

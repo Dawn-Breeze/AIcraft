@@ -1,0 +1,24 @@
+{
+  "id": "transfer-reopen",
+  "transferTest": true,
+  "start": [2,0,2],
+  "blocks": [{"pos":[1,0,2],"block":"minecraft:chest"},{"pos":[10,0,2],"block":"minecraft:barrel"}],
+  "inventory": [{"slot":0,"item":"minecraft:cobblestone","count":16}],
+  "steps": [
+    {"id":"stock-first-stack","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-stack","op":"setSlot","pos":[1,0,2],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-persistent-transfer","op":"transferStart","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:cobblestone","amount":96}},
+    {"id":"close-world-with-second-batch-in-transit","op":"restart","withinTicks":700,"expect":{"state":"active","progress":{"delivered":64,"inTransit":32,"writes":3}}},
+    {"id":"reopen-keeps-task-paused","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":64,"inTransit":32,"writes":3}}},
+    {"id":"read-saved-cargo","op":"packSlot","slot":9,"expect":{"item":"minecraft:cobblestone","count":32}},
+    {"id":"read-already-delivered-stack","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"resume-from-saved-task","op":"transferResume"},
+    {"id":"complete-without-duplicate-write","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","progress":{"delivered":96,"inTransit":0,"writes":4}}},
+    {"id":"first-stack","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"second-stack","op":"slot","pos":[10,0,2],"slot":1,"expect":{"item":"minecraft:cobblestone","count":32}},
+    {"id":"source-first-empty","op":"slot","pos":[1,0,2],"slot":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"source-second-empty","op":"slot","pos":[1,0,2],"slot":1,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"clear-reserved-slot","op":"packSlot","slot":9,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"original-items-untouched","op":"packSlot","slot":0,"expect":{"item":"minecraft:cobblestone","count":16}}
+  ]
+}

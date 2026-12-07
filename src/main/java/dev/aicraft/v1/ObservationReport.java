@@ -12,7 +12,7 @@ final class ObservationReport {
             case "world.block","world.wait_block","farm.inspect","build.faces","redstone.inspect" -> "block";
             case "inventory.inspect","inventory.wait_processing" -> "container";
             case "inventory.wait_item" -> "slot";
-            case "pack.count","body.status" -> "body";
+            case "pack.count","body.status","pack.portable_inventory" -> "body";
             case "memory.recall" -> "history";
             case "craft.plan" -> "recipe";
             case "travel.assess" -> "travel";

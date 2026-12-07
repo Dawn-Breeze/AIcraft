@@ -29,9 +29,14 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -40,7 +45,7 @@ import net.minecraft.world.phys.Vec3;
 public final class RegressionMod implements ModInitializer {
     private static final Set<String> CALLS = Set.of("world.goto", "route.mark", "route.alias", "route.list",
             "route.cross", "route.go", "route.history", "route.resume", "inventory.put", "inventory.take", "inventory.inspect",
-            "travel.go");
+            "travel.go", "inventory.move", "pack.portable_inventory", "pack.portable_move", "pack.count", "craft.execute");
     private final Map<MinecraftServer, Run> runs = new IdentityHashMap<>();
     private final boolean unattended = Boolean.getBoolean("aicraft.regression.autorun");
     private boolean autoStarted;
@@ -53,7 +58,10 @@ public final class RegressionMod implements ModInitializer {
             var run = runs.get(server);
             if (run != null && run.tick()) {
                 runs.remove(server);
-                if (unattended) closeClient();
+                if (unattended) {
+                    if (run.restarting) server.halt(false);
+                    closeClient();
+                }
             } else if (run == null && unattended && !autoStarted) {
                 var owner = server.getPlayerList().getPlayers().stream()
                         .filter(player -> server.isSingleplayerOwner(player.nameAndId())).findFirst().orElse(null);
@@ -85,16 +93,19 @@ public final class RegressionMod implements ModInitializer {
             var script = Files.readAllBytes(directory.resolve("scene.json"));
             if (!checksum(script).equals(manifest.get("sceneSha256").getAsString()))
                 throw new IllegalArgumentException("用例文件已变化，请重新准备测试副本。");
-            if (runs.containsKey(server) || Files.exists(directory.resolve("started")))
+            var restart = directory.resolve("restart.json");
+            boolean resuming = Files.isRegularFile(restart) && !Files.exists(directory.resolve("result.json"));
+            if (runs.containsKey(server) || !resuming && Files.exists(directory.resolve("started")))
                 throw new IllegalStateException("这份测试副本已运行。重复测试请从基准存档创建新副本。");
             if (owner.level() != server.overworld()) throw new IllegalArgumentException("请在主世界启动测试。");
             var entry = FabricLoader.getInstance().getEntrypoints("main", ModInitializer.class).stream()
                     .filter(AICraft.class::isInstance).map(AICraft.class::cast).findFirst().orElseThrow();
             var partner = entry.localPartner(owner);
-            if (!partner.taskSuggestions(false).isEmpty()) throw new IllegalStateException("测试需要空任务队列。");
+            if (!resuming && !partner.taskSuggestions(false).isEmpty()) throw new IllegalStateException("测试需要空任务队列。");
             var scene = JsonParser.parseString(new String(script, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-            var run = new Run(owner, partner, directory, manifest, scene);
-            Files.writeString(directory.resolve("started"), manifest.get("run").getAsString(), StandardOpenOption.CREATE_NEW);
+            var run = new Run(owner, partner, directory, manifest, scene, resuming ? read(restart) : null, unattended);
+            if (resuming) Files.delete(restart);
+            else Files.writeString(directory.resolve("started"), manifest.get("run").getAsString(), StandardOpenOption.CREATE_NEW);
             runs.put(server, run);
             AICraft.reply(owner, "开始回归 · " + manifest.get("run").getAsString());
             return 1;
@@ -126,13 +137,18 @@ public final class RegressionMod implements ModInitializer {
         final JsonObject manifest;
         final JsonObject scene;
         final JsonArray steps;
-        final JsonArray observations = new JsonArray();
+        final JsonArray observations;
         JsonArray trace = new JsonArray();
         Work tracedWork;
         boolean flightDisturbed;
+        boolean restarting;
         final Map<String,String> jobs = new HashMap<>();
         final BlockPos origin;
         final boolean savedFixture;
+        final boolean transferFixture;
+        final boolean portableFixture;
+        final boolean resumed;
+        final boolean unattended;
         final long started;
         ServerPlayer actor;
         int index;
@@ -140,17 +156,26 @@ public final class RegressionMod implements ModInitializer {
         String job;
         JsonElement actual;
 
-        Run(ServerPlayer owner, Partner partner, Path directory, JsonObject manifest, JsonObject scene) {
+        Run(ServerPlayer owner, Partner partner, Path directory, JsonObject manifest, JsonObject scene, JsonObject restart,
+            boolean unattended) {
             this.owner = owner;
             this.partner = partner;
             this.directory = directory;
             this.manifest = manifest;
             this.scene = scene;
+            this.unattended = unattended;
             steps = scene.getAsJsonArray("steps");
             if (steps.isEmpty()) throw new IllegalArgumentException("EMPTY_SCENE");
             savedFixture = scene.has("fixture") && Tools.string(scene, "fixture", 16).equals("saved");
+            transferFixture = scene.has("transferTest") && Tools.bool(scene,"transferTest");
+            portableFixture = scene.has("portableTest") && Tools.bool(scene,"portableTest");
+            resumed = restart != null;
+            if (resumed && (!transferFixture && !portableFixture || !restart.get("run").equals(manifest.get("run"))))
+                throw new IllegalArgumentException("RESTART_CHECKPOINT_MISMATCH");
+            index = resumed ? restart.get("next").getAsInt() : 0;
+            observations = resumed ? restart.getAsJsonArray("observations") : new JsonArray();
             origin = savedFixture ? BlockPos.ZERO : new BlockPos(2, 250, 2);
-            started = owner.level().getGameTime();
+            started = resumed ? restart.get("worldTickStarted").getAsLong() : owner.level().getGameTime();
         }
 
         boolean tick() {
@@ -158,9 +183,10 @@ public final class RegressionMod implements ModInitializer {
                 if (owner.isRemoved() || owner.level().getServer().isPublished()
                         || owner.level() != owner.level().getServer().overworld())
                     throw new IllegalStateException("OWNER_OR_WORLD_CHANGED");
-                if (!partner.taskSuggestions(false).isEmpty()) throw new IllegalStateException("UNEXPECTED_QUEUED_TASK");
+                if (!transferFixture && !partner.taskSuggestions(false).isEmpty()) throw new IllegalStateException("UNEXPECTED_QUEUED_TASK");
                 if (actor == null) {
-                    setup();
+                    if (resumed) spawnActor();
+                    else setup();
                     stepStarted = time();
                     return false;
                 }
@@ -168,6 +194,7 @@ public final class RegressionMod implements ModInitializer {
                 String op = Tools.string(step, "op", 16);
                 boolean complete = op.equals("call") ? call(step) : check(op, step);
                 if (!complete) return false;
+                if (op.equals("transferStop")) partner.stop(owner);
                 var observation = AICraft.JSON.toJsonTree(Map.of("id", step.get("id").getAsString(),
                         "tick", time() - started, "actual", actual)).getAsJsonObject();
                 if (job != null) {
@@ -183,6 +210,15 @@ public final class RegressionMod implements ModInitializer {
                 trace = new JsonArray();
                 tracedWork = null;
                 flightDisturbed = false;
+                if (op.equals("restart")) {
+                    if (index >= steps.size()) throw new IllegalStateException("RESTART_REQUIRES_FOLLOWUP");
+                    if (!unattended) partner.stop(owner);
+                    Files.writeString(directory.resolve("restart.json"),AICraft.JSON.toJson(Map.of("run",manifest.get("run"),
+                            "next",index,"observations",observations,"worldTickStarted",started)),StandardOpenOption.CREATE_NEW);
+                    restarting = true;
+                    AICraft.reply(owner,"已保存回归进度。退出并重开这份测试存档，再运行回归。");
+                    return true;
+                }
                 return index == steps.size() && finish("passed", null);
             } catch (IOException | RuntimeException error) {
                 if (job != null && partner.directReceipt(job) == null) partner.stop(owner);
@@ -209,20 +245,25 @@ public final class RegressionMod implements ModInitializer {
             var observer = Vec3.atBottomCenterOf(savedFixture ? position(scene, "observer") : origin.offset(10, 0, 10));
             world.getChunk(BlockPos.containing(observer).getX() >> 4, BlockPos.containing(observer).getZ() >> 4);
             move(owner, observer);
-            partner.spawn(owner);
-            actor = world.getServer().getPlayerList().getPlayerByName(RobotBody.NAME);
-            if (actor == null || actor.level() != world) throw new IllegalStateException("FIXTURE_BOT_UNAVAILABLE");
+            spawnActor();
             move(actor, Vec3.atBottomCenterOf(position(scene, "start")));
             actor.getInventory().clearContent();
             if (scene.has("wearElytra") && scene.get("wearElytra").getAsBoolean())
                 actor.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
+            if (scene.has("fillBackpack")) {
+                var filler = item(scene.getAsJsonObject("fillBackpack"));
+                for (int slot=0;slot<36;slot++) actor.getInventory().setItem(slot,filler.copy());
+            }
             for (var value : scene.getAsJsonArray("inventory")) {
                 var stock = value.getAsJsonObject();
-                var key = Identifier.parse(Tools.string(stock, "item", 100));
-                if (!BuiltInRegistries.ITEM.containsKey(key)) throw new IllegalArgumentException("UNKNOWN_FIXTURE_ITEM " + key);
-                actor.getInventory().setItem(Tools.integer(stock.get("slot"), "slot", 0, 35),
-                        new ItemStack(BuiltInRegistries.ITEM.getValue(key), Tools.integer(stock.get("count"), "count", 1, 64)));
+                actor.getInventory().setItem(Tools.integer(stock.get("slot"), "slot", 0, 35),item(stock));
             }
+        }
+
+        private void spawnActor() {
+            partner.spawn(owner);
+            actor = owner.level().getServer().getPlayerList().getPlayerByName(RobotBody.NAME);
+            if (actor == null || actor.level() != owner.level()) throw new IllegalStateException("FIXTURE_BOT_UNAVAILABLE");
         }
 
         private static void move(ServerPlayer player, Vec3 point) {
@@ -349,12 +390,16 @@ public final class RegressionMod implements ModInitializer {
                             owner.level().getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null));
                 }
                 case "setBlock" -> setBlock(step);
+                case "setSlot" -> setSlot(step);
+                case "packSlot" -> stack(actor.getInventory().getItem(Tools.integer(step.get("slot"),"slot",0,35)));
+                case "transferStart", "transferProgress", "transferAmount", "transferResume", "transferStop" -> transferStep(op,step);
+                case "portableCommand", "portablePickup" -> portableStep(op,step);
+                case "restart" -> portableFixture ? portableStep(op,step) : transferStep(op,step);
                 case "slot" -> {
                     var block = owner.level().getBlockEntity(position(step, "pos"));
                     if (!(block instanceof Container inventory)) throw new IllegalStateException("CONTAINER_MISSING");
                     var stack = inventory.getItem(Tools.integer(step.get("slot"), "slot", 0, inventory.getContainerSize() - 1));
-                    yield AICraft.JSON.toJsonTree(Map.of("item", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
-                            "count", stack.getCount()));
+                    yield stack(stack);
                 }
                 case "routePoint" -> read(directory.resolveSibling("aicraft").resolve("routes-v1.json"))
                         .getAsJsonObject("points").get(Tools.string(step, "point", 64));
@@ -373,6 +418,100 @@ public final class RegressionMod implements ModInitializer {
                 }
             }
             return true;
+        }
+
+        private JsonElement portableStep(String op,JsonObject step) {
+            if (!portableFixture || !Model.key().isBlank()) throw new IllegalStateException("PORTABLE_FIXTURE_REQUIRES_NO_MODEL_KEY");
+            if (op.equals("portableCommand")) {
+                String action = Tools.string(step,"action",40);
+                if (!action.matches("on|off|status|bind (shulker|ender) [0-9]{1,2}|release (shulker|ender)"))
+                    throw new IllegalArgumentException("PORTABLE_FIXTURE_COMMAND_NOT_ALLOWED");
+                owner.level().getServer().getCommands().performPrefixedCommand(owner.createCommandSourceStack(),"aicraft quickshulker "+action);
+            }
+            if (op.equals("portablePickup")) {
+                var entity = new ItemEntity(actor.level(),actor.getX(),actor.getY(),actor.getZ(),item(step));
+                entity.setNoPickUpDelay();
+                if (!actor.level().addFreshEntity(entity)) throw new IllegalStateException("FIXTURE_DROP_FAILED");
+                entity.playerTouch(actor);
+                int remaining = entity.isRemoved() ? 0 : entity.getItem().getCount();
+                entity.discard();
+                return AICraft.JSON.toJsonTree(Map.of("remaining",remaining));
+            }
+            return AICraft.JSON.toJsonTree(PortableStorage.of(actor.getInventory()).status(actor,true));
+        }
+
+        private JsonElement transferStep(String op,JsonObject step) throws IOException {
+            if (!transferFixture || !Model.key().isBlank()) throw new IllegalStateException("TRANSFER_FIXTURE_REQUIRES_NO_MODEL_KEY");
+            switch (op) {
+                case "transferStart" -> {
+                    var id = partner.direct(owner,TransferWork.TOOL,absolute(step.getAsJsonObject("args")).getAsJsonObject());
+                    if (step.has("faultAfterDelivery")) injectTransferFault(step.get("faultAfterDelivery").getAsInt());
+                    return AICraft.JSON.toJsonTree(Map.of("job",id));
+                }
+                case "transferAmount" -> partner.transferAmount(owner,Tools.integer(step.get("amount"),"amount",1,TransferWork.MAX_AMOUNT));
+                case "transferResume" -> partner.resume(owner);
+                default -> { }
+            }
+            var task = read(directory.resolveSibling("aicraft").resolve("active-goal-v3.json"));
+            if (task.has("transfer")) {
+                var state = AICraft.JSON.fromJson(task.get("transfer"),TransferWork.State.class);
+                task.add("progress",AICraft.JSON.toJsonTree(state.summary()));
+            } else if (task.has("lastResult")) {
+                task.add("progress",task.getAsJsonObject("lastResult").getAsJsonObject("receipt").get("evidence"));
+            }
+            return task;
+        }
+
+        private void injectTransferFault(int delivered) {
+            try {
+                var work = (TransferWork)currentWork();
+                var field = TransferWork.class.getDeclaredField("save");
+                field.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                var original = (java.util.function.Consumer<TransferWork.State>)field.get(work);
+                java.util.function.Consumer<TransferWork.State> checkpoint = state -> {
+                    if (state.delivered == delivered && !state.summary().containsKey("pending"))
+                        throw new IllegalStateException("FIXTURE_WRITE_APPLIED_CHECKPOINT_NOT_SAVED");
+                    original.accept(state);
+                };
+                field.set(work,checkpoint);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("TRANSFER_FAULT_SETUP_FAILED",error);
+            }
+        }
+
+        private JsonElement setSlot(JsonObject step) {
+            var block = owner.level().getBlockEntity(position(step,"pos"));
+            if (!(block instanceof Container inventory)) throw new IllegalStateException("CONTAINER_MISSING");
+            int slot = Tools.integer(step.get("slot"),"slot",0,inventory.getContainerSize()-1);
+            int last = step.has("through") ? Tools.integer(step.get("through"),"through",slot,inventory.getContainerSize()-1) : slot;
+            var item = item(step);
+            for (int i=slot;i<=last;i++) inventory.setItem(i,item.copy());
+            inventory.setChanged();
+            return stack(inventory.getItem(slot));
+        }
+
+        private static JsonElement stack(ItemStack stack) {
+            return AICraft.JSON.toJsonTree(Map.of("item",BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),"count",stack.getCount(),
+                    "reserved",PortableStorage.reserved(stack),"name",stack.getHoverName().getString()));
+        }
+
+        private static ItemStack item(JsonObject fixture) {
+            var key = Identifier.parse(Tools.string(fixture,"item",100));
+            if (!BuiltInRegistries.ITEM.containsKey(key)) throw new IllegalArgumentException("UNKNOWN_FIXTURE_ITEM " + key);
+            int count = Tools.integer(fixture.get("count"),"count",0,64);
+            if (count==0) return ItemStack.EMPTY;
+            var stack = new ItemStack(BuiltInRegistries.ITEM.getValue(key),count);
+            if (fixture.has("name")) stack.set(DataComponents.CUSTOM_NAME,Component.literal(Tools.string(fixture,"name",75)));
+            if (fixture.has("contents")) {
+                var items = NonNullList.withSize(27,ItemStack.EMPTY);
+                for (var raw : fixture.getAsJsonArray("contents")) {
+                    var inner = raw.getAsJsonObject();
+                    items.set(Tools.integer(inner.get("slot"),"slot",0,26),item(inner));
+                }
+                stack.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(items));
+            }
+            return stack;
         }
 
         private JsonElement routeReply(JsonObject step) throws IOException {

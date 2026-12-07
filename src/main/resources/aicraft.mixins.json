@@ -1,6 +1,6 @@
 {
   "required": true,
   "package": "dev.aicraft.v1.mixin",
-  "mixins": ["BlockItemPlacement","CraftingPickup","PortalArrival"],
+  "mixins": ["BlockItemPlacement","CraftingPickup","PortalArrival","StorageIdentity","PortableInventory","PortablePickup"],
   "client": ["ChatTaskClick"]
 }

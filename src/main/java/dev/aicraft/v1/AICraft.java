@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import net.fabricmc.api.EnvType;
@@ -78,6 +79,12 @@ public final class AICraft implements ModInitializer {
                 .executes(ctx -> command(ctx.getSource(), Partner::status))
                 .then(Commands.literal("spawn").executes(ctx -> command(ctx.getSource(), Partner::spawn)))
                 .then(Commands.literal("status").executes(ctx -> command(ctx.getSource(), Partner::status)))
+                .then(Commands.literal("quickshulker").executes(ctx -> command(ctx.getSource(),Partner::portableStatus))
+                        .then(Commands.literal("status").executes(ctx -> command(ctx.getSource(),Partner::portableStatus)))
+                        .then(Commands.literal("on").executes(ctx -> command(ctx.getSource(),(partner,player) -> partner.portableEnabled(player,true))))
+                        .then(Commands.literal("off").executes(ctx -> command(ctx.getSource(),(partner,player) -> partner.portableEnabled(player,false))))
+                        .then(Commands.literal("bind").then(portableBinding("shulker")).then(portableBinding("ender")))
+                        .then(Commands.literal("release").then(portableRelease("shulker")).then(portableRelease("ender"))))
                 .then(Commands.literal("tasks").executes(ctx -> command(ctx.getSource(), Partner::tasks))
                         .then(Commands.literal("reply").then(Commands.argument("id",StringArgumentType.word())
                                 .suggests(commands.tasks(false))
@@ -97,6 +104,10 @@ public final class AICraft implements ModInitializer {
                 .then(Commands.literal("urgent").then(Commands.argument("goal", StringArgumentType.greedyString())
                         .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.enqueue(owner,StringArgumentType.getString(ctx,"goal"),true)))))
                 .then(Commands.literal("stop").executes(ctx -> command(ctx.getSource(), Partner::stop)))
+                .then(Commands.literal("transfer").then(Commands.literal("amount")
+                        .then(Commands.argument("amount", IntegerArgumentType.integer(1,TransferWork.MAX_AMOUNT))
+                            .executes(ctx -> command(ctx.getSource(), (partner,player) ->
+                                partner.transferAmount(player,IntegerArgumentType.getInteger(ctx,"amount")))))))
                 .then(Commands.literal("new").then(Commands.argument("goal", StringArgumentType.greedyString())
                         .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.newGoal(owner, StringArgumentType.getString(ctx,"goal"))))))
                 .then(Commands.literal("resume").executes(ctx -> command(ctx.getSource(), Partner::resume))
@@ -127,6 +138,17 @@ public final class AICraft implements ModInitializer {
     private static JsonObject object(String input) {
         try { return JsonParser.parseString(input).getAsJsonObject(); }
         catch (RuntimeException e) { throw new IllegalArgumentException("EXPECTED_JSON_OBJECT"); }
+    }
+
+    private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> portableBinding(String pocket) {
+        return Commands.literal(pocket).then(Commands.argument("slot",IntegerArgumentType.integer(0,PortableStorage.PACK_SIZE-1))
+                .executes(ctx -> command(ctx.getSource(),(partner,player) -> partner.portableBind(player,
+                        PortableStorage.Pocket.parse(pocket),IntegerArgumentType.getInteger(ctx,"slot")))));
+    }
+
+    private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> portableRelease(String pocket) {
+        return Commands.literal(pocket).executes(ctx -> command(ctx.getSource(),(partner,player) ->
+                partner.portableRelease(player,PortableStorage.Pocket.parse(pocket))));
     }
 
     private static String mention(String text) {

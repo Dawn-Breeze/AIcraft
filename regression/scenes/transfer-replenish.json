@@ -1,0 +1,22 @@
+{
+  "id": "transfer-replenish",
+  "fixture": "saved",
+  "transferTest": true,
+  "start": [4,250,4],
+  "observer": [12,250,8],
+  "platforms": [{"from":[2,249,2],"to":[27,249,10]}],
+  "blocks": [{"pos":[3,250,4],"block":"minecraft:chest"},{"pos":[24,250,4],"block":"minecraft:barrel"}],
+  "inventory": [{"slot":0,"item":"minecraft:cobblestone","count":16}],
+  "steps": [
+    {"id":"stock-source-with-60","op":"setSlot","pos":[3,250,4],"slot":0,"item":"minecraft:cobblestone","count":60},
+    {"id":"start-longer-walking-transfer","op":"transferStart","args":{"from":[3,250,4],"to":[24,250,4],"item":"minecraft:cobblestone","amount":70}},
+    {"id":"pause-after-delivering-available-stock","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":60,"inTransit":0,"writes":2},"lastResult":{"receipt":{"code":"TRANSFER_SOURCE_EMPTY"}}}},
+    {"id":"replenish-exact-balance","op":"setSlot","pos":[3,250,4],"slot":0,"item":"minecraft:cobblestone","count":10},
+    {"id":"resume-for-ten-more","op":"transferResume"},
+    {"id":"finish-only-the-balance","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","progress":{"delivered":70,"inTransit":0,"writes":5}}},
+    {"id":"destination-stack-1","op":"slot","pos":[24,250,4],"slot":0,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"destination-stack-2","op":"slot","pos":[24,250,4],"slot":1,"expect":{"item":"minecraft:cobblestone","count":6}},
+    {"id":"all-cargo-delivered","op":"packSlot","slot":9,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"preexisting-items-untouched","op":"packSlot","slot":0,"expect":{"item":"minecraft:cobblestone","count":16}}
+  ]
+}

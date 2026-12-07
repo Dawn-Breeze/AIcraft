@@ -64,6 +64,7 @@ final class BlockWork implements Work {
         if (hand == null) return Receipt.blocked("ITEM_NOT_HELD", evidence(state));
         var hit = navigate.contact();
         var held = actor.getItemInHand(hand);
+        if (PortableStorage.reserved(held)) return Receipt.blocked("PORTABLE_GEAR_PROTECTED",evidence(state));
         int quantity = held.getCount();
         if (operation == Operation.PLACE) {
             var placement = new BlockPlaceContext(actor, hand, held, hit);
@@ -144,11 +145,11 @@ final class BlockWork implements Work {
     private boolean oriented() { return placedBlock != null || !desired.isEmpty(); }
 
     private InteractionHand heldHand() {
-        if (item == null || item.equals(WorldAccess.item(actor.getMainHandItem()))) return InteractionHand.MAIN_HAND;
-        if (item.equals(WorldAccess.item(actor.getOffhandItem()))) return InteractionHand.OFF_HAND;
+        if (item == null || item.equals(WorldAccess.item(actor.getMainHandItem())) && !PortableStorage.reserved(actor.getMainHandItem())) return InteractionHand.MAIN_HAND;
+        if (item.equals(WorldAccess.item(actor.getOffhandItem())) && !PortableStorage.reserved(actor.getOffhandItem())) return InteractionHand.OFF_HAND;
         var inventory = actor.getInventory();
         for (int slot = 0; slot < 9; slot++) {
-            if (!item.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
+            if (PortableStorage.reserved(inventory.getItem(slot)) || !item.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
             inventory.setSelectedSlot(slot);
             return InteractionHand.MAIN_HAND;
         }

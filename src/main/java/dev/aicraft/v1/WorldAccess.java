@@ -156,6 +156,7 @@ final class WorldAccess {
             if (!stack.isEmpty()) {
                 var entry = ItemFacts.stack(player.level(), stack);
                 entry.put("slot", i);
+                if (PortableStorage.reserved(stack)) entry.put("protectedGear",true);
                 slots.add(entry);
             }
         }
@@ -166,6 +167,8 @@ final class WorldAccess {
             backpack.put(slot.name(), ItemFacts.stack(player.level(), stack));
         }
         summary.put("backpack", Map.of("selected", player.getInventory().getSelectedSlot(), "occupied", slots, "equipment", backpack));
+        var portable = PortableStorage.of(player.getInventory());
+        if (portable != null && portable.configured()) summary.put("portable",portable.status(player,false));
         return summary;
     }
 

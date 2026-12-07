@@ -46,6 +46,7 @@ final class RobotBody implements Baritone.Actuator {
     private final MinecraftServer server;
     private final UUID id;
     private final MemoryConnection wire;
+    private final PortableStorage portableStorage;
     private ServerPlayer player;
     private PortalTransit.Arrival latestPortal;
     private float forward, strafe;
@@ -60,7 +61,7 @@ final class RobotBody implements Baritone.Actuator {
     private long blockBreaks;
     private BlockPos lastBroken;
 
-    static RobotBody spawn(ServerPlayer owner) {
+    static RobotBody spawn(ServerPlayer owner,PortableStorage portableStorage) {
         var server = owner.level().getServer();
         var id = UUID.nameUUIDFromBytes(("aicraft:v1:" + owner.getUUID()).getBytes(StandardCharsets.UTF_8));
         if (server.getPlayerList().getPlayerByName(NAME) != null || server.getPlayerList().getPlayer(id) != null) {
@@ -106,7 +107,7 @@ final class RobotBody implements Baritone.Actuator {
             actor.teleportTo(level, position.x, position.y, position.z, Set.of(), yaw, pitch, true);
             wire.acknowledge(actor);
             actor.setOnGround(WorldAccess.standable(level, actor, actor.blockPosition()));
-            return new RobotBody(server, actor, wire);
+            return new RobotBody(server, actor, wire, portableStorage);
         } catch (RuntimeException error) {
             if (server.getPlayerList().getPlayer(id) == actor) server.getPlayerList().remove(actor);
             wire.close();
@@ -114,11 +115,13 @@ final class RobotBody implements Baritone.Actuator {
         }
     }
 
-    private RobotBody(MinecraftServer server, ServerPlayer player, MemoryConnection wire) {
+    private RobotBody(MinecraftServer server, ServerPlayer player, MemoryConnection wire,PortableStorage portableStorage) {
         this.server = server;
         this.id = player.getUUID();
         this.player = player;
         this.wire = wire;
+        this.portableStorage = portableStorage;
+        ((PortableCarrier)player.getInventory()).aicraft$portableStorage(portableStorage);
         PortalTransit.track(player);
     }
 
@@ -139,7 +142,9 @@ final class RobotBody implements Baritone.Actuator {
         var current = server.getPlayerList().getPlayer(id);
         if (current == null || !wire.isConnected()) return;
         if (current != player) {
+            ((PortableCarrier)player.getInventory()).aicraft$portableStorage(null);
             player = current;
+            ((PortableCarrier)player.getInventory()).aicraft$portableStorage(portableStorage);
             PortalTransit.track(player);
             latestPortal=null;
             generation++;
@@ -201,6 +206,7 @@ final class RobotBody implements Baritone.Actuator {
         try {
             if (current != null) {
                 if (current.containerMenu != current.inventoryMenu) current.closeContainer();
+                ((PortableCarrier)current.getInventory()).aicraft$portableStorage(null);
                 server.getPlayerList().remove(current);
             }
         } finally { wire.close(); }
@@ -215,7 +221,8 @@ final class RobotBody implements Baritone.Actuator {
     }
 
     static InteractionResult use(ServerPlayer player, BlockHitResult hit, InteractionHand hand) {
-        if (!player.level().mayInteract(player, hit.getBlockPos())) return InteractionResult.FAIL;
+        if (PortableStorage.reserved(player.getItemInHand(hand)) || !player.level().mayInteract(player, hit.getBlockPos()))
+            return InteractionResult.FAIL;
         var result = player.gameMode.useItemOn(player, player.level(), player.getItemInHand(hand), hand, hit);
         if (result.consumesAction()) player.swing(hand, SwingAnimation.DEFAULT, true);
         return result;

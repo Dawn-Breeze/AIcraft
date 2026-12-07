@@ -37,7 +37,12 @@ import net.minecraft.world.level.block.state.properties.ChestType;
  */
 final class ContainerWork implements Work {
     /** A transfer request; a null side means "pick that slot automatically". */
-    record Move(boolean fromPack, JsonElement from, boolean toPack, JsonElement to, int amount, String item, JsonObject components) {}
+    record Move(boolean fromPack, JsonElement from, boolean toPack, JsonElement to, int amount, String item,
+                JsonObject components,boolean portable) {
+        Move(boolean fromPack,JsonElement from,boolean toPack,JsonElement to,int amount,String item,JsonObject components) {
+            this(fromPack,from,toPack,to,amount,item,components,false);
+        }
+    }
 
     /** Enable or disable crafter grid slots. */
     record SlotState(int[] slots, boolean disabled) {}
@@ -48,6 +53,17 @@ final class ContainerWork implements Work {
                           CrafterBlockEntity crafter, String error) {
         static Target error(String code) { return new Target(null, null, null, null, false, null, code); }
     }
+
+    record Storage(Container container, List<BoundStorage> parts, Set<BlockPos> blocks, String layout, String error) {
+        List<String> identity(boolean bind) {
+            return parts.stream().map(part -> {
+                var id = bind ? part.aicraft$bindStorage() : part.aicraft$getStorageId();
+                return id == null ? null : layout + "/" + id;
+            }).toList();
+        }
+    }
+
+    record SlotTransfer(ItemStack fromBefore, ItemStack toBefore, ItemStack fromAfter, ItemStack toAfter) {}
 
     private final RobotBody body;
     private final BlockPos position;
@@ -159,12 +175,12 @@ final class ContainerWork implements Work {
 
     static Work take(RobotBody body, BlockPos position, UUID entityId, JsonElement slot, int amount, String item, JsonObject components) {
         return new ContainerWork(body, position, entityId,
-                new Move(false, slot, true, null, amount, item, components), null);
+                new Move(false, slot, true, null, amount, item, components,true), null);
     }
 
     static Work put(RobotBody body, BlockPos position, UUID entityId, JsonElement slot, int amount, String item, JsonObject components) {
         return new ContainerWork(body, position, entityId,
-                new Move(true, null, false, slot, amount, item, components), null);
+                new Move(true, null, false, slot, amount, item, components,true), null);
     }
 
     static Work configure(RobotBody body, BlockPos position, UUID entityId, int[] slots, boolean disabled) {
@@ -197,6 +213,35 @@ final class ContainerWork implements Work {
         if (!target.doubled) return false;
         var other = target.anchor.relative(ChestBlock.getConnectedDirection(world.getBlockState(target.anchor)));
         return world.getBlockEntity(other) instanceof ChestBlockEntity chest && chest.getLootTable()!=null;
+    }
+
+    static Storage storage(ServerPlayer actor, BlockPos pos) {
+        var world = actor.level();
+        var target = resolve(world, actor, pos, null, false);
+        String error = target.error;
+        if (error == null && !Set.of("minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel").contains(target.kind))
+            error = "TRANSFER_STORAGE_UNSUPPORTED";
+        if (error == null && hasUnopenedLoot(world, target)) error = "UNOPENED_LOOT";
+        if (error != null) return new Storage(null, List.of(), Set.of(), null, error);
+        var first = (BoundStorage)world.getBlockEntity(pos);
+        if (!target.doubled) return new Storage(target.container, List.of(first), Set.of(pos), target.kind, null);
+        var state = world.getBlockState(pos);
+        var other = pos.relative(ChestBlock.getConnectedDirection(state));
+        var layout = target.kind + "/" + state.getValue(ChestBlock.FACING) + "/" + state.getValue(ChestBlock.TYPE);
+        return new Storage(target.container, List.of(first, (BoundStorage)world.getBlockEntity(other)), Set.of(pos, other), layout, null);
+    }
+
+    static SlotTransfer prepareTransfer(ItemStack source, ItemStack destination, int amount) {
+        var remaining = source.copyWithCount(source.getCount() - amount);
+        var merged = (destination.isEmpty() ? source : destination).copyWithCount(destination.getCount() + amount);
+        return new SlotTransfer(source.copy(), destination.copy(), remaining, merged);
+    }
+
+    static void applyTransfer(net.minecraft.world.entity.player.Inventory inventory, Container container,
+                              boolean fromPack, int from, boolean toPack, int to, SlotTransfer transfer) {
+        write(inventory, container, fromPack, from, transfer.fromAfter());
+        write(inventory, container, toPack, to, transfer.toAfter());
+        container.setChanged();
     }
 
     private static Target resolve(ServerLevel world, ServerPlayer actor,BlockPos position,UUID entityId,boolean requireReach) {
@@ -322,6 +367,7 @@ final class ContainerWork implements Work {
         Container container = target.container;
         int size = container.getContainerSize();
         var inventory = actor.getInventory();
+        var expansion = move.portable() ? PortableStorage.of(inventory) : null;
         int from;
         try {
             from = move.from() != null ? resolveSlot(move.from(), move.fromPack(), target, "from")
@@ -329,10 +375,17 @@ final class ContainerWork implements Work {
         } catch (IllegalArgumentException bad) {
             return Receipt.blocked("SLOT_INVALID", Map.of("from", bad.getMessage()));
         }
-        if (from < 0) return Receipt.blocked("SOURCE_SLOT_NOT_FOUND", Map.of("side", move.fromPack() ? "backpack" : target.kind));
         if (from >= (move.fromPack() ? BACKPACK_SIZE : size)) return Receipt.blocked("SLOT_INVALID", Map.of("from", from));
-        ItemStack source = read(inventory, container, move.fromPack(), from);
+        var sourceSlot = from < 0 ? null : new PortableStorage.Slot(move.fromPack() ? inventory : container,from,move.fromPack() ? "pack" : "world");
+        if (expansion != null && move.fromPack() && move.from() == null
+                && (sourceSlot == null || sourceSlot.stack().getCount() < move.amount())) {
+            var stored = expansion.source(actor,move.item(),move.components(),move.amount());
+            if (stored != null) sourceSlot = stored;
+        }
+        if (sourceSlot == null) return Receipt.blocked("SOURCE_SLOT_NOT_FOUND", Map.of("side", move.fromPack() ? "backpack" : target.kind));
+        ItemStack source = sourceSlot.stack();
         if (source.isEmpty()) return Receipt.blocked("SOURCE_EMPTY", Map.of("slot", from, "side", move.fromPack() ? "backpack" : target.kind));
+        if (!move.toPack() && PortableStorage.reserved(source)) return Receipt.blocked("PORTABLE_GEAR_PROTECTED");
         if (move.item != null && !move.item.equals(WorldAccess.item(source))) {
             return Receipt.blocked("SOURCE_ITEM_MISMATCH", Map.of("source", ItemFacts.stack(world, source)));
         }
@@ -346,58 +399,53 @@ final class ContainerWork implements Work {
         } catch (IllegalArgumentException bad) {
             return Receipt.blocked("SLOT_INVALID", Map.of("to", bad.getMessage()));
         }
-        if (to < 0) return Receipt.blocked("DESTINATION_SLOT_NOT_FOUND", Map.of("side", move.toPack() ? "backpack" : target.kind));
         if (to >= (move.toPack() ? BACKPACK_SIZE : size)) return Receipt.blocked("SLOT_INVALID", Map.of("to", to));
-        if (move.fromPack() == move.toPack() && from == to) return Receipt.blocked("SLOT_INVALID", Map.of("slot", from));
+        var destinationSlot = to < 0 ? null : new PortableStorage.Slot(move.toPack() ? inventory : container,to,move.toPack() ? "pack" : "world");
+        if (destinationSlot == null && expansion != null && move.toPack() && move.to() == null)
+            destinationSlot = expansion.destination(actor,source,move.amount());
+        if (destinationSlot == null) return Receipt.blocked("DESTINATION_SLOT_NOT_FOUND", Map.of("side", move.toPack() ? "backpack" : target.kind));
+        if (sourceSlot.equals(destinationSlot)) return Receipt.blocked("SLOT_INVALID", Map.of("slot", from));
         if (!move.toPack() && target.crafter != null && target.crafter.isSlotDisabled(to)) {
             return Receipt.blocked("SLOT_DISABLED", Map.of("slot", to, "disabledSlots", disabledSlots(target.crafter)));
         }
-        ItemStack destination = read(inventory, container, move.toPack(), to);
+        ItemStack destination = destinationSlot.stack();
         if (!destination.isEmpty() && !ItemStack.isSameItemSameComponents(destination, source)) {
             return Receipt.blocked("DESTINATION_OCCUPIED_BY_OTHER_ITEM", Map.of("destination", ItemFacts.stack(world, destination)));
         }
-        int limit = Math.min(source.getMaxStackSize(), move.toPack() ? source.getMaxStackSize() : container.getMaxStackSize(source));
-        int capacity = limit - destination.getCount();
+        int capacity = PortableStorage.capacity(destinationSlot.container(),destination,source);
         if (move.amount > source.getCount()) {
             return Receipt.blocked("SOURCE_TOO_SMALL", Map.of("source", ItemFacts.stack(world, source), "amount", move.amount));
         }
         if (move.amount > capacity) {
             return Receipt.blocked("DESTINATION_FULL", Map.of("destination", ItemFacts.stack(world, destination), "capacity", capacity));
         }
-        if (!move.toPack() && !container.canPlaceItem(to, source)) {
+        if (!destinationSlot.container().canPlaceItem(destinationSlot.index(), source)) {
             return Receipt.blocked("DESTINATION_REJECTS_ITEM", Map.of("slot", to, "item", WorldAccess.item(source)));
         }
-        ItemStack sourceBefore = source.copy();
-        ItemStack destinationBefore = destination.copy();
-        int removedRequested = move.amount;
-        ItemStack remaining = sourceBefore.copy();
-        remaining.shrink(removedRequested);
-        write(inventory, container, move.fromPack(), from, remaining.isEmpty() ? ItemStack.EMPTY : remaining);
-        ItemStack merged;
-        if (destinationBefore.isEmpty()) {
-            merged = sourceBefore.copy();
-            merged.setCount(removedRequested);
-        } else {
-            merged = destinationBefore.copy();
-            merged.grow(removedRequested);
-        }
-        write(inventory, container, move.toPack(), to, merged);
-        container.setChanged();
-        int moved = count(read(inventory, container, move.toPack(), to), sourceBefore) - destinationBefore.getCount();
-        int removed = sourceBefore.getCount() - count(read(inventory, container, move.fromPack(), from), sourceBefore);
         var evidence = new LinkedHashMap<String, Object>();
         evidence.put("kind", target.kind);
         evidence.put("dimension", WorldAccess.dimension(world));
         if (target.anchor != null) evidence.put("position", WorldAccess.coords(target.anchor));
         if (target.doubled) evidence.put("doubleChest", true);
-        evidence.put("from", Map.of("backpack", move.fromPack(), "slot", from,
-                "before", ItemFacts.stack(world, sourceBefore), "after", ItemFacts.stack(world, read(inventory, container, move.fromPack(), from))));
-        evidence.put("to", Map.of("backpack", move.toPack(), "slot", to,
-                "before", ItemFacts.stack(world, destinationBefore), "after", ItemFacts.stack(world, read(inventory, container, move.toPack(), to))));
+        return shift(actor,sourceSlot,destinationSlot,move.amount(),evidence);
+    }
+
+    static Receipt shift(ServerPlayer actor,PortableStorage.Slot from,PortableStorage.Slot to,int amount,Map<String,Object> evidence) {
+        var transfer = prepareTransfer(from.stack(),to.stack(),amount);
+        from.write(transfer.fromAfter());
+        to.write(transfer.toAfter());
+        from.container().setChanged();
+        if (from.container()!=to.container()) to.container().setChanged();
+        var sourceBefore = transfer.fromBefore();
+        var destinationBefore = transfer.toBefore();
+        int moved = count(to.stack(),sourceBefore)-destinationBefore.getCount();
+        int removed = sourceBefore.getCount()-count(from.stack(),sourceBefore);
+        evidence.put("from",from.evidence(actor,sourceBefore));
+        evidence.put("to",to.evidence(actor,destinationBefore));
         evidence.put("moved", moved);
         evidence.put("removed", removed);
-        evidence.put("requested", move.amount);
-        return moved == move.amount && removed == move.amount
+        evidence.put("requested", amount);
+        return moved == amount && removed == amount
                 ? Receipt.verified(evidence) : Receipt.blocked("TRANSFER_NOT_VERIFIED", evidence);
     }
 
@@ -456,7 +504,7 @@ final class ContainerWork implements Work {
         int limit = pack ? BACKPACK_SIZE : container.getContainerSize();
         for (int i = 0; i < limit; i++) {
             var stack = read(inventory, container, pack, i);
-            if (stack.isEmpty() || move.item != null && !move.item.equals(WorldAccess.item(stack))) continue;
+            if (stack.isEmpty() || pack && PortableStorage.reserved(stack) || move.item != null && !move.item.equals(WorldAccess.item(stack))) continue;
             if (ItemFacts.matches(world, stack, move.components)) return i;
         }
         return -1;

@@ -98,12 +98,13 @@ public final class CraftWork implements Work {
         CraftWork job=collectors.get(player);
         return job!=null && job.accepting!=entity;
     }
+    public static boolean feedingPickup(Player player) { return collectors.containsKey(player); }
     private void collect() {
         var ingredients=choice.recipe.placementInfo().ingredients();
         // Leave abundant ingredients on the ground so they cannot fill every free backpack slot.
         var available=new HashMap<net.minecraft.world.item.Item,Integer>();
         for (var s:actor.getInventory().getNonEquipmentItems())
-            if (!s.isEmpty()) available.merge(s.getItem(),s.getCount(),Integer::sum);
+            if (!s.isEmpty() && !PortableStorage.reserved(s)) available.merge(s.getItem(),s.getCount(),Integer::sum);
         for (var entity:ground(e -> !e.hasPickUpDelay() && available.getOrDefault(e.getItem().getItem(),0)<ingredients.size()
                 && ingredients.stream().anyMatch(i->i.test(e.getItem())),32)) {
             var stack=entity.getItem().copy();
@@ -133,7 +134,10 @@ public final class CraftWork implements Work {
                 slots.set(i,stack.copyWithCount(s.getCount()+n));
                 left-=n;
             }
-            if (left>0) return false;
+            if (left>0) {
+                var portable=PortableStorage.of(actor.getInventory());
+                if (stack!=outputStack || portable==null || !portable.fits(actor,stack,left)) return false;
+            }
         }
         return true;
     }
@@ -198,6 +202,10 @@ public final class CraftWork implements Work {
             } else {
                 int n=cursor.getCount();
                 actor.getInventory().add(cursor);
+                if (!cursor.isEmpty()) {
+                    var portable=PortableStorage.of(actor.getInventory());
+                    if (portable!=null) portable.storeOverflow(actor,cursor);
+                }
                 kept+=n-cursor.getCount();
                 if (!cursor.isEmpty()) return stop("INVENTORY_FULL");
                 menu.setCarried(ItemStack.EMPTY);
