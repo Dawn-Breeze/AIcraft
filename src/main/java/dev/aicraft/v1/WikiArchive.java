@@ -1,6 +1,8 @@
 package dev.aicraft.v1;
 
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,12 +17,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 import net.fabricmc.loader.api.FabricLoader;
 
 /** Read-only, versioned snapshot. All fetching and HTML processing happens outside the game. */
 final class WikiArchive {
     static final String GAME_VERSION = "26.3";
     static final String FILE_NAME = "aicraft-wiki-26.3.json";
+    private static final String BUNDLED_FILE = "/aicraft/" + FILE_NAME + ".gz";
     private static final long MAX_BYTES = 48L * 1024 * 1024;
     private static final Pattern WORD = Pattern.compile("[\\p{IsHan}]+|[a-z0-9][a-z0-9._-]*");
     private static final Pattern HAN = Pattern.compile("\\p{IsHan}");
@@ -28,7 +32,7 @@ final class WikiArchive {
     private static final Set<String> STOP_WORDS = Set.of("the", "and", "how", "for", "with", "can", "use", "what");
 
     private record Pack(int schema, String gameVersion, String edition, String cutoff, String license,
-                        String licenseUrl, String attribution, List<Page> pages) {}
+                        String licenseUrl, String attribution, String versionNote, List<Page> pages) {}
     private record Page(String id, String title, String language, String source, String revisionUrl, long revision,
                         String timestamp, List<String> aliases, List<Section> sections) {}
     private record Section(String title, String anchor, String text) {}
@@ -53,9 +57,9 @@ final class WikiArchive {
         String problem = null;
         try {
             if (!Files.isRegularFile(path)) {
-                try (var resource = WikiArchive.class.getResourceAsStream("/aicraft/" + FILE_NAME)) {
+                try (var resource = WikiArchive.class.getResourceAsStream(BUNDLED_FILE)) {
                     if (resource == null) problem = "WIKI_PACK_MISSING";
-                    else try (var input = new java.io.InputStreamReader(resource, StandardCharsets.UTF_8)) {
+                    else try (var input = new InputStreamReader(new GZIPInputStream(resource), StandardCharsets.UTF_8)) {
                         loaded = AICraft.JSON.fromJson(input, Pack.class);
                     }
                 }
@@ -196,10 +200,13 @@ final class WikiArchive {
             if (end < sections.size()) out.put("nextOffset", end);
             return out;
         }
+        String requested=sectionId;
+        try { sectionId=URLDecoder.decode(sectionId.replace("+","%2B"),StandardCharsets.UTF_8); }
+        catch (IllegalArgumentException ignored) { /* Try the original section value below. */ }
         for (int i = 0; i < sections.size(); i++) {
             var section = sections.get(i);
             if (!sectionId.equals("s" + i) && !sectionId.equals(section.anchor())
-                    && !sectionId.equalsIgnoreCase(section.title())) continue;
+                    && !requested.equals(section.anchor()) && !sectionId.equalsIgnoreCase(section.title())) continue;
             String text = section.text();
             if (offset > text.length()) return failure("WIKI_OFFSET_OUT_OF_RANGE");
             if (offset > 0 && offset < text.length() && Character.isLowSurrogate(text.charAt(offset))) {
@@ -223,13 +230,16 @@ final class WikiArchive {
         data.put("language", page.language());
         data.put("gameVersion", GAME_VERSION);
         data.put("cutoff", pack.cutoff());
-        data.put("revision", page.revision());
-        data.put("revisionTimestamp", page.timestamp());
-        data.put("revisionUrl", page.revisionUrl());
         data.put("source", page.source());
-        data.put("license", pack.license());
-        data.put("licenseUrl", pack.licenseUrl());
-        data.put("attribution", pack.attribution());
+        if (page.revision()>0) {
+            data.put("revision", page.revision());
+            if (page.timestamp()!=null && !page.timestamp().isBlank()) data.put("revisionTimestamp",page.timestamp());
+            data.put("revisionUrl", page.revisionUrl());
+            data.put("license", pack.license());
+            data.put("licenseUrl", pack.licenseUrl());
+            data.put("attribution", pack.attribution());
+        }
+        if (pack.versionNote()!=null) data.put("versionNote",pack.versionNote());
         return data;
     }
 

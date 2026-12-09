@@ -1,0 +1,24 @@
+{
+  "id":"live-cancel-pending",
+  "liveModelTest":true,
+  "liveExpect":{
+    "cancelled":{"terminal":"goal/cancelled","minRequests":1,"noToolCalls":true},
+    "survivor":{"terminal":"goal/completed","minDecisions":2,"verifiedTools":["inventory.put"]}
+  },
+  "start":[2,0,2],
+  "blocks":[{"pos":[4,0,4],"block":"minecraft:barrel"},{"pos":[6,0,4],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":0,"item":"minecraft:copper_ingot","count":8}],
+  "steps":[
+    {"id":"delegate-action-that-will-be-cancelled","op":"liveActions","actions":[{"type":"queue","label":"cancelled","text":"用 inventory.put 把背包的 5 个铜锭放进主世界 [6,250,6] 木桶第 1 行第 1 列，用实际回执完成。"}]},
+    {"id":"observe-active-http-request-before-any-tool","op":"liveStatus","withinTicks":400,"expect":{"current":"cancelled","modelPending":true,"tool":""}},
+    {"id":"delete-while-awaiting-model-and-delegate-survivor","op":"liveActions","actions":[
+      {"type":"remove","label":"cancelled"},
+      {"type":"queue","label":"survivor","text":"用 inventory.put 把背包的 1 个 minecraft:copper_ingot 放进 [8,250,6] 木桶第 1 行第 1 列，slot 用行列坐标或零基索引 0。用已核验的放物回执完成。"}
+    ],"expect":{"current":"survivor","taskCount":1,"tasks":{"cancelled":{"state":"absent"}}}},
+    {"id":"survivor-completes-with-its-own-result","op":"liveStatus","withinTicks":5000,"expect":{"current":"survivor","currentState":"complete","taskCount":0}},
+    {"id":"allow-time-for-any-late-callback","op":"wait","ticks":160},
+    {"id":"verify-deleted-task-never-wrote","op":"itemCount","pos":[4,0,4],"item":"minecraft:copper_ingot","expect":{"count":0}},
+    {"id":"verify-only-survivors-slot-was-written","op":"slot","pos":[6,0,4],"slot":0,"expect":{"item":"minecraft:copper_ingot","count":1}},
+    {"id":"verify-remaining-pack-total","op":"itemCount","item":"minecraft:copper_ingot","expect":{"count":7}}
+  ]
+}

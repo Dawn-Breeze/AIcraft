@@ -1,0 +1,28 @@
+{
+  "id":"transfer-defense-cancel",
+  "fixture":"saved",
+  "transferTest":true,
+  "start":[35,129,10],
+  "startDimension":"minecraft:the_nether",
+  "observer":[303,129,70],
+  "blocks":[
+    {"pos":[35,128,11],"dimension":"minecraft:the_nether","block":"minecraft:stone"},
+    {"pos":[35,129,11],"dimension":"minecraft:the_nether","block":"minecraft:barrel"},
+    {"pos":[297,128,72],"block":"minecraft:stone"},
+    {"pos":[297,129,72],"block":"minecraft:barrel"}
+  ],
+  "inventory":[{"slot":0,"item":"minecraft:diamond_sword","count":1}],
+  "steps":[
+    {"id":"load-cargo","op":"setSlot","dimension":"minecraft:the_nether","pos":[35,129,11],"slot":0,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-real-transfer","op":"transferStart","args":{"from":[35,129,11],"fromDimension":"minecraft:the_nether","to":[297,129,72],"toDimension":"minecraft:overworld","item":"minecraft:cobblestone","amount":32}},
+    {"id":"observe-cargo-before-portal","op":"transferProgress","withinTicks":200,"expect":{"state":"active","robotDimension":"minecraft:the_nether","progress":{"delivered":0,"inTransit":32,"writes":1}}},
+    {"id":"spawn-zombie-targeting-cargo-carrier","op":"spawnThreat","dimension":"minecraft:the_nether","expect":{"inTransit":32}},
+    {"id":"observe-active-local-defense","op":"transferCombat","withinTicks":50,"expect":{"state":"active","robotDimension":"minecraft:the_nether","defending":true,"progress":{"inTransit":32}}},
+    {"id":"remove-active-transfer-through-player-command","op":"transferCancel","expect":{"state":"cancelled","robotDimension":"minecraft:the_nether","progress":{"delivered":0,"inTransit":32,"writes":1}}},
+    {"id":"allow-enough-time-for-an-unwanted-crossing","op":"wait","ticks":240},
+    {"id":"verify-transfer-still-cancelled","op":"transferProgress","expect":{"state":"cancelled","robotDimension":"minecraft:the_nether","progress":{"delivered":0,"inTransit":32,"writes":1}}},
+    {"id":"verify-source-was-debited-once","op":"itemCount","dimension":"minecraft:the_nether","pos":[35,129,11],"item":"minecraft:cobblestone","expect":{"count":0}},
+    {"id":"verify-no-post-cancel-delivery","op":"itemCount","pos":[297,129,72],"item":"minecraft:cobblestone","expect":{"count":0}},
+    {"id":"verify-in-transit-cargo-stayed-in-backpack","op":"itemCount","item":"minecraft:cobblestone","expect":{"count":32}}
+  ]
+}

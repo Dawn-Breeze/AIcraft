@@ -1,0 +1,13 @@
+{
+  "id":"wiki-bundled",
+  "start":[2,0,2],
+  "blocks":[],
+  "inventory":[],
+  "steps":[
+    {"id":"search-updated-chinese-page","op":"call","tool":"knowledge.search","timeoutTicks":150,"args":{"query":"Tutorial:村民交易所","language":"zh","limit":1},"expect":{"state":"verified","evidence":{"cutoff":"per-page","results":[{"id":"zh-36258","language":"zh"}]}}},
+    {"id":"consult-chinese-brewing","op":"call","tool":"knowledge.consult","timeoutTicks":150,"args":{"query":"药水酿造","language":"zh"},"expect":{"state":"verified","evidence":{"section":{"id":"zh-10284","revision":1537161}}}},
+    {"id":"read-brewing-appendix","op":"call","tool":"knowledge.read","timeoutTicks":150,"args":{"id":"zh-recipes-brewing","section":"效果药水（粗制的药水 + 材料）"},"expect":{"state":"verified","evidence":{"id":"zh-recipes-brewing","heading":"效果药水（粗制的药水 + 材料）","source":"Minecraft Java 26.3 原版配方数据"}}},
+    {"id":"read-wiki-link-section","op":"call","tool":"knowledge.read","timeoutTicks":150,"args":{"id":"zh-8424","section":"%E6%A0%87%E7%AD%BE"},"expect":{"state":"verified","evidence":{"id":"zh-8424","heading":"标签","language":"zh"}}},
+    {"id":"search-retained-english","op":"call","tool":"knowledge.search","timeoutTicks":150,"args":{"query":"Nether portal","language":"en","limit":1},"expect":{"state":"verified","evidence":{"results":[{"title":"Nether Portal","language":"en"}]}}}
+  ]
+}

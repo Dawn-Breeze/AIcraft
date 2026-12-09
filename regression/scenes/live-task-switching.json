@@ -1,0 +1,43 @@
+{
+  "id":"live-task-switching",
+  "liveModelTest":true,
+  "liveExpect":{
+    "main":{"terminal":"goal/completed","minDecisions":2,"requireRevision":1,"verifiedTools":["inventory.put"]},
+    "discard-queued":{"terminal":"goal/cancelled","noRequests":true},
+    "discard-active":{"terminal":"goal/cancelled","minDecisions":1},
+    "priority":{"terminal":"goal/completed","minDecisions":1,"verifiedTools":["inventory.put"]}
+  },
+  "start":[2,0,2],
+  "blocks":[
+    {"pos":[3,0,4],"block":"minecraft:barrel"},{"pos":[8,0,4],"block":"minecraft:barrel"},
+    {"pos":[3,0,7],"block":"minecraft:barrel"},{"pos":[7,0,7],"block":"minecraft:barrel"},
+    {"pos":[9,0,8],"block":"minecraft:barrel"}
+  ],
+  "inventory":[{"slot":0,"item":"minecraft:iron_ingot","count":12}],
+  "steps":[
+    {"id":"delegate-main-waiting-job","op":"liveActions","actions":[{"type":"queue","label":"main","text":"先调用 world.wait_block 在 12000 游戏刻内等待主世界 [8,250,5] 出现金块。信号由玩家放置，请不要自己放。看到金块后用 inventory.put，把背包中的 4 个铁锭放到 [5,250,6] 木桶第 1 行第 1 列，再基于已验证的放物回执完成。放物参数只用 pos、item、amount 和 slot。"}],"expect":{"current":"main","taskCount":1}},
+    {"id":"real-model-dispatches-main-wait","op":"liveStatus","withinTicks":4000,"expect":{"current":"main","tool":"world.wait_block"}},
+    {"id":"queue-two-jobs-remove-one-and-promote-the-other","op":"liveActions","actions":[
+      {"type":"queue","label":"discard-queued","text":"把背包的 2 个铁锭放进主世界 [5,250,9] 木桶第 1 行第 1 列，取得可核验回执后完成。"},
+      {"type":"queue","label":"discard-active","text":"先调用 world.wait_block 在 12000 游戏刻内等待主世界 [8,250,8] 出现钻石块。玩家负责信号，你不要自己放。信号成立后才把背包的 3 个铁锭放入 [9,250,9] 木桶第 1 行第 1 列。"},
+      {"type":"remove","label":"discard-queued"},{"type":"promote","label":"discard-active"}
+    ],"expect":{"current":"discard-active","taskCount":2,"tasks":{"main":{"state":"suspended"},"discard-queued":{"state":"absent"}}}},
+    {"id":"real-model-dispatches-promoted-wait","op":"liveStatus","withinTicks":5500,"expect":{"current":"discard-active","tool":"world.wait_block"}},
+    {"id":"revise-suspended-main-remove-active-and-promote-kept-job","op":"liveActions","actions":[
+      {"type":"queue","label":"priority","text":"用 inventory.put 把背包的 1 个 minecraft:iron_ingot 放到 [11,250,10] 木桶第 1 行第 1 列，slot 用行列坐标或零基索引 0。用已验证的放物回执完成。"},
+      {"type":"reply","label":"main","text":"补充：保留原来的金块信号。信号满足后调用 inventory.put，把 4 个 minecraft:iron_ingot 改放到 [10,250,6] 木桶第 1 行第 1 列。slot 用行列坐标或零基索引 0，位置和数量都已确认。旧箱保持原样。"},
+      {"type":"remove","label":"discard-active"},
+      {"type":"promote","label":"priority"}
+    ],"expect":{"current":"priority","taskCount":2,"tasks":{"main":{"state":"suspended","revision":1},"discard-active":{"state":"absent"}}}},
+    {"id":"released-gate-of-deleted-task","op":"setBlock","pos":[6,0,6],"block":"minecraft:diamond_block"},
+    {"id":"priority-finishes-and-main-resumes","op":"liveStatus","withinTicks":6500,"expect":{"current":"main","currentState":"active","taskCount":1,"tasks":{"main":{"revision":1},"priority":{"state":"absent"}}}},
+    {"id":"verify-priority-deposited","op":"slot","pos":[9,0,8],"slot":0,"expect":{"item":"minecraft:iron_ingot","count":1}},
+    {"id":"release-main-gate","op":"setBlock","pos":[6,0,3],"block":"minecraft:gold_block"},
+    {"id":"wait-for-revised-main-to-finish","op":"liveStatus","withinTicks":4200,"expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"active-deletion-caused-no-write","op":"itemCount","pos":[7,0,7],"item":"minecraft:iron_ingot","expect":{"count":0}},
+    {"id":"queued-deletion-caused-no-write","op":"itemCount","pos":[3,0,7],"item":"minecraft:iron_ingot","expect":{"count":0}},
+    {"id":"old-destination-untouched","op":"itemCount","pos":[3,0,4],"item":"minecraft:iron_ingot","expect":{"count":0}},
+    {"id":"revised-destination-delivered","op":"slot","pos":[8,0,4],"slot":0,"expect":{"item":"minecraft:iron_ingot","count":4}},
+    {"id":"verify-total-iron-remaining","op":"itemCount","item":"minecraft:iron_ingot","expect":{"count":7}}
+  ]
+}

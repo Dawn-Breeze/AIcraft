@@ -515,6 +515,9 @@ final class RouteBook {
     void outletChanged(Edge edge) {
         if(edge.verified()) replace(new Edge(edge.from(),edge.to(),edge.mode(),edge.ticks(),false));
     }
+    void missingNetherPortal(String point) {
+        if (edges.removeIf(edge -> edge.mode().equals("nether") && (edge.from().equals(point) || edge.to().equals(point)))) save();
+    }
     private void replace(Edge edge) {
         edges.removeIf(e->e.from().equals(edge.from()) && e.to().equals(edge.to()) && e.mode().equals(edge.mode()));
         edges.add(edge);
@@ -522,6 +525,12 @@ final class RouteBook {
     }
     private static int walkTicks(BlockPos a,BlockPos b) { return Math.max(1,(int)(Math.sqrt(a.distSqr(b))*5+Math.abs(a.getY()-b.getY())*3)); }
     Plan plan(RobotBody body,Point target,int pearls,Set<Edge> excluded,Point arrived) {
+        return plan(body,target,pearls,excluded,arrived,false);
+    }
+    Plan transferPlan(RobotBody body,Point target,Set<Edge> excluded,Point arrived) {
+        return plan(body,target,0,excluded,arrived,true);
+    }
+    private Plan plan(RobotBody body,Point target,int pearls,Set<Edge> excluded,Point arrived,boolean transfer) {
         var actor=body.player();
         String dim=WorldAccess.dimension(actor.level());
         BlockPos feet=actor.blockPosition();
@@ -566,6 +575,7 @@ final class RouteBook {
             if(v.cost()!=best.get(v.state())) continue;
             if(v.state().node().equals(target.id())) return new Plan(v.path(),v.cost());
             for(var e:outgoing.getOrDefault(v.state().node(),List.of())) {
+                if (transfer && !e.mode().equals("walk") && !e.mode().equals("nether")) continue;
                 if(excluded.stream().anyMatch(x->x.from().equals(e.from())&&x.to().equals(e.to())&&x.mode().equals(e.mode()))) continue;
                 int used=v.state().pearls()+(e.mode().equals("gateway_pearl")?1:0);
                 if(used>pearls) continue;

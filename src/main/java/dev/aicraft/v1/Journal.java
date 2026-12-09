@@ -2,13 +2,21 @@ package dev.aicraft.v1;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -19,6 +27,7 @@ final class Journal {
     private final Path file;
     private final ArrayDeque<JsonObject> history = new ArrayDeque<>();
     private final Map<String, JsonObject> receipts = new LinkedHashMap<>();
+    private final Map<String, Long> receiptOffsets = new HashMap<>();
     private final Map<String, JsonObject> pending = new LinkedHashMap<>();
     private final Map<String, JsonObject> uncertainty = new LinkedHashMap<>();
     private final Map<String, JsonObject> observations = new LinkedHashMap<>();
@@ -31,15 +40,18 @@ final class Journal {
         try {
             Files.createDirectories(folder);
             if (Files.exists(file)) {
-                try (var reader = Files.newBufferedReader(file)) {
-                    for (String line; (line = reader.readLine()) != null;) {
+                try (var reader = new BufferedInputStream(Files.newInputStream(file))) {
+                    var line=new ByteArrayOutputStream();
+                    long offset=0;
+                    while (readLine(reader,line)) {
                         try {
-                            var event = JsonParser.parseString(line).getAsJsonObject();
+                            var event = JsonParser.parseString(line.toString(StandardCharsets.UTF_8)).getAsJsonObject();
                             sequence = Math.max(sequence, event.get("seq").getAsLong());
-                            remember(event);
+                            remember(event,offset);
                         } catch (RuntimeException malformed) {
                             AICraft.LOG.warn("event=journal_unreadable_line path={}", file);
                         }
+                        offset+=line.size()+1L;
                     }
                 }
                 try (var stream = Files.newByteChannel(file)) {
@@ -64,9 +76,11 @@ final class Journal {
         row.addProperty("kind", kind);
         if (task != null) row.addProperty("task", task);
         row.add("data", AICraft.JSON.toJsonTree(data));
-        try {
-            Files.writeString(file, AICraft.JSON.toJson(row) + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            remember(row);
+        try (var stream=FileChannel.open(file,StandardOpenOption.CREATE,StandardOpenOption.WRITE,StandardOpenOption.APPEND)) {
+            long offset=stream.size();
+            var bytes=ByteBuffer.wrap((AICraft.JSON.toJson(row)+"\n").getBytes(StandardCharsets.UTF_8));
+            while (bytes.hasRemaining()) stream.write(bytes);
+            remember(row,offset);
         } catch (IOException error) {
             throw new IllegalStateException("JOURNAL_UNAVAILABLE", error);
         }
@@ -143,7 +157,14 @@ final class Journal {
         return plain.length() <= limit ? plain : plain.substring(0, limit - 1) + "…";
     }
 
-    private void remember(JsonObject row) {
+    private static boolean readLine(InputStream input,ByteArrayOutputStream line) throws IOException {
+        line.reset();
+        int value;
+        while ((value=input.read())!=-1 && value!='\n') line.write(value);
+        return value!=-1 || line.size()>0;
+    }
+
+    private void remember(JsonObject row,long offset) {
         String kind = row.get("kind").getAsString();
         var data = row.getAsJsonObject("data");
         if (kind.equals("task/tracked")) {
@@ -161,6 +182,7 @@ final class Journal {
                     retain(uncertainty, job, row, 32);
                 }
                 retain(receipts, job, row, 512);
+                receiptOffsets.put(job,offset);
                 places.observe(row);
                 recordObservation(row, data);
             }
@@ -182,12 +204,50 @@ final class Journal {
         return bounded(new ArrayList<>(goals.values()), 6, 6000);
     }
 
-    JsonObject receipt(String job) { return receipts.get(job); }
+    JsonObject receipt(String job) {
+        var recent=receipts.get(job);
+        if (recent!=null) return recent;
+        var offset=receiptOffsets.get(job);
+        if (offset==null) return null;
+        try (var stream=FileChannel.open(file,StandardOpenOption.READ);
+             var reader=new BufferedInputStream(Channels.newInputStream(stream.position(offset)))) {
+            var line=new ByteArrayOutputStream();
+            if (!readLine(reader,line)) return null;
+            var row=JsonParser.parseString(line.toString(StandardCharsets.UTF_8)).getAsJsonObject();
+            return row.get("kind").getAsString().equals("tool/result")
+                    && row.getAsJsonObject("data").get("job").getAsString().equals(job) ? row : null;
+        } catch (IOException | RuntimeException error) {
+            throw new IllegalStateException("JOURNAL_RECEIPT_READ_FAILED",error);
+        }
+    }
     long sequence() { return sequence; }
 
     List<JsonObject> taskReceipts(String id) {
         return bounded(receipts.values().stream().filter(entry -> refersTo(entry, id))
                 .map(Journal::receiptSummary).toList(), 12, 12_000);
+    }
+
+    List<JsonObject> completionEvidence(String id) {
+        return new ArrayList<>(receipts.values()).reversed().stream()
+                .filter(row -> Partner.validCompletionReceipt(row,id)).limit(4)
+                .map(row -> {
+                    var data = row.getAsJsonObject("data");
+                    var summary = new JsonObject();
+                    for (String field : List.of("job","tool","intentRevision"))
+                        if (data.has(field)) summary.add(field,data.get(field));
+                    var raw = data.getAsJsonObject("receipt").get("evidence");
+                    var effect = new JsonObject();
+                    if (raw != null && raw.isJsonObject()) {
+                        var evidence = raw.getAsJsonObject();
+                        for (String field : List.of("item","output","position","fromDimension","toDimension","amount",
+                                "delivered","remaining","inTransit","deliveries","crafted","stored","ejected","moved","feet")) {
+                            var value = evidence.get(field);
+                            if (value != null && value.toString().length() <= 500) effect.add(field,value);
+                        }
+                    }
+                    if (!effect.isEmpty()) summary.add("effect",effect);
+                    return summary;
+                }).toList();
     }
 
     List<JsonObject> memory(String dimension) {
@@ -225,7 +285,7 @@ final class Journal {
     static JsonObject compact(JsonObject data) {
         var receipt = data.getAsJsonObject("receipt");
         var summary = new JsonObject();
-        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime")) {
+        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision")) {
             if (data.has(field)) summary.add(field, data.get(field));
         }
         summary.add("state", receipt.get("state"));

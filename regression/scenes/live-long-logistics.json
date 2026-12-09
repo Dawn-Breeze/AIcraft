@@ -1,0 +1,21 @@
+{
+  "id":"live-long-logistics",
+  "liveModelTest":true,
+  "liveExpect":{"main":{"terminal":"goal/completed","minDecisions":3,"minThinkingRequests":1,"maxThinkingRequests":3,"verifyReasoningControl":true,"orderedTools":["inventory.transfer","craft.execute","inventory.put"]}},
+  "start":[2,0,2],
+  "blocks":[{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"},{"pos":[9,0,7],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":0,"item":"minecraft:cobblestone","count":5},{"slot":1,"item":"minecraft:oak_log","count":4}],
+  "steps":[
+    {"id":"first-full-stack","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"second-full-stack","op":"setSlot","pos":[1,0,2],"slot":1,"item":"minecraft:cobblestone","count":64},
+    {"id":"third-full-stack","op":"setSlot","pos":[1,0,2],"slot":2,"item":"minecraft:cobblestone","count":64},
+    {"id":"delegate-three-stage-job","op":"liveActions","actions":[{"type":"queue","label":"main","text":"这是一个多阶段长任务。第一阶段，把主世界木桶 [3,250,4] 里的 192 件圆石全搬到木桶 [12,250,4]，保持背包原有的 5 块圆石完整。用定量搬运执行，第一阶段完成后还要继续后面的工作。第二阶段，把背包里的 4 个橡木原木用随身 2×2 合成 16 个橡木木板，成品进背包。第三阶段，把这 16 个木板放进 [11,250,9] 木桶的第 1 行第 1 列。三阶段都实际完成后才结算整个任务，用已验证的最终入库回执报告完成。所有位置都已给出，可以直接执行。"}],"expect":{"current":"main","taskCount":1}},
+    {"id":"wait-for-model-to-complete-all-stages","op":"liveStatus","withinTicks":8500,"expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"source-empty","op":"itemCount","pos":[1,0,2],"item":"minecraft:cobblestone","expect":{"count":0}},
+    {"id":"destination-has-all-three-batches","op":"itemCount","pos":[10,0,2],"item":"minecraft:cobblestone","expect":{"count":192}},
+    {"id":"original-pack-untouched","op":"packSlot","slot":0,"expect":{"item":"minecraft:cobblestone","count":5}},
+    {"id":"verify-crafted-products-in-exact-slot","op":"slot","pos":[9,0,7],"slot":0,"expect":{"item":"minecraft:oak_planks","count":16}},
+    {"id":"verify-no-logs-left","op":"itemCount","item":"minecraft:oak_log","expect":{"count":0}},
+    {"id":"verify-all-planks-delivered","op":"itemCount","item":"minecraft:oak_planks","expect":{"count":0}}
+  ]
+}

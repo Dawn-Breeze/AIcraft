@@ -1,4 +1,4 @@
-# AICraft 3.4.1（Minecraft Java 26.3）
+# AICraft 3.4.5（Minecraft Java 26.3）
 
 打开聊天后，右上角显示当前任务和待执行队列。按钮通过鼠标使用，聊天框保留键盘焦点。发送的 `@机器人` 消息和 `/aicraft` 命令会在聊天中带「[你]」显示。「+」把输入框切换到补充该任务的命令，「↑」提高优先级，「×」删除任务。删除当前任务后，列表立即移除该任务，空中降落和机器停机分别由本地流程收尾。
 
@@ -36,9 +36,13 @@
 
 ## 定量搬运
 
-直接委托两个已知容器之间的搬运可以使用 `/aicraft do inventory.transfer {"from":[2,74,0],"to":[10,74,0],"item":"minecraft:cobblestone","amount":96}`。命令无需模型，使用机器人当前维度，支持普通箱子（含双箱）、陷阱箱和木桶。也可以用自然语言委托模型绑定位置和物品。搬运每批使用主背包中一个空槽，源箱缺货、目的箱满、在途槽变化或容器被替换会报告当前进度并暂停。
+直接委托两个已知容器之间的搬运可以使用 `/aicraft do inventory.transfer {"from":[2,74,0],"to":[10,74,0],"item":"minecraft:cobblestone","amount":96}`。命令无需模型。来源和目的地可以分别指定 `fromDimension` 与 `toDimension`，省略时沿用机器人当前维度。主世界与下界之间使用已知传送门，主世界长途路线可经下界中转。末地支持同维度搬运。支持普通箱子（含双箱）、陷阱箱和木桶，每批用一个主背包空槽。
+
+例如从主世界搬到下界，使用 `/aicraft do inventory.transfer {"from":[2,74,0],"fromDimension":"minecraft:overworld","to":[10,128,0],"toDimension":"minecraft:the_nether","item":"minecraft:cobblestone","amount":96}`。任务会先确认有已知的出发路线。若到达后发现旧门已不存在，路线执行器会尝试附近的其他已知门。跨进出末地的委托会在取货前拒绝。
 
 `/aicraft tasks` 与 `/aicraft status` 显示已交付、在途和剩余数量。退出后重开用 `/aicraft resume`，修复缺料等阻塞后也用同一入口。`/aicraft transfer amount 80` 修改当前作业的总交付量并继续，在途多出的物品退回来源。删除任务会停止后续移动，已经拿到的物品留在机器人背包。
+
+执行中可以补充「剩下的改送到……」，也可用 `/aicraft transfer to 10 128 0 minecraft:the_nether` 指定新箱。省略最后一个参数时使用发命令的玩家所在维度。原箱已交付的数量会继续计入总量，交付记录按维度和坐标保存。旧箱有待核对的写入时，机器人先核对原箱槽位与背包。两侧状态不一致会暂停，改送请求会留在存档，处理后用 `/aicraft resume` 继续。
 
 发生未结槽位写入时，模组核对两端的完整物品及组件。两端均符合写入前状态才可以重做，均符合写入后状态才补记交付。存档重开时还会复核上次作业触及的槽位。若真值冲突，处理现场后再恢复。
 
@@ -111,7 +115,7 @@
 
 鞘翅按当前位置和速度预测短程轨迹，选择有净空的落点，必要时从实际落点步行接近。飞行中取消会移除原任务并开始独立降落，避免把原任务留在列表中等待重进。
 
-`/aicraft config` 的深度思考按钮可以在「关」「自动」「开」之间切换，每个提供商单独保存。自动档在多阶段或跨维度指令、技能学习、世界动作恢复以及关键执行受阻时请求深度思考。事件日志记录所选挡位和本次请求的判定。OpenCode Go 的实际推理行为取决于所选模型对推理参数的支持。
+`/aicraft config` 的深度思考按钮可以在「关」「自动」「开」之间切换，每个提供商单独保存。自动档在复杂任务的首次规划、玩家修订、恢复未确认动作或遇到新阻塞时请求深度思考。同一任务修订中最多为两个新增的恢复或阻塞场景升档，同一故障的重复请求使用常规档。事件日志记录触发原因、提供商是否返回推理，以及可取得的 Token 用量。
 
 `world.goto` 和 `travel.go` 的 `method:"auto"` 优先走地面。步行中断时，机器人从已搜索的可达站位和目标附近的可落脚点生成换乘候选，每次换乘后再从实际位置寻路。交互箱子、按钮和工作站时可用 `world.goto` 的 `mode:"touch"`。默认珍珠和烟花预算为零，回执仍可显示预检发现的替代位置。允许消耗时可传 `maxPearls` 和 `maxRockets`。
 
@@ -135,7 +139,7 @@
 
 `thinking` 支持 `off`、`auto`、`on`。自动模式在技能学习、错误恢复、有检查点的任务等场合加大推理预算。DeepSeek 继续使用 `DEEPSEEK_API_KEY` 或 `config/aicraft.key`。
 
-OpenCode Go 使用 `{"provider":"opencode-go","model":"kimi-k3","thinking":"off"}` 形式，模型 ID 以账户可用目录为准。密钥来自 `OPENCODE_API_KEY` 或 `config/aicraft-opencode.key`，也可通过游戏内配置入口填入。可用性和推理参数由提供商及模型决定。服务账户未实测。
+OpenCode Go 使用 `{"provider":"opencode-go","model":"deepseek-v4.1-flash","thinking":"auto","jsonMode":true}` 形式。该模型可通过回归套件连接真实 OpenCode Go。密钥来自 `OPENCODE_API_KEY` 或 `config/aicraft-opencode.key`，也可通过游戏内配置入口填入。模型 ID 和推理参数以提供商支持为准。
 
 ```text
 /aicraft do route.mark {"id":"基地门","dimension":"minecraft:overworld","pos":[20,64,31],"entrance":[20,64,30]}
@@ -206,7 +210,7 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 
 ## 3.0.1 玩法 Wiki 与酿造
 
-发布 JAR 内置 374 个中英文 Java 26.3 Wiki 页面，带来源和修订信息。实例中若已有 `config/aicraft-wiki-26.3.json`，加载时优先使用该文件。模型用 `knowledge.search` 搜索玩法，用 `knowledge.read` 读小节，用 `knowledge.recipes` 核对配方与物品组件。知识提示也会考虑当前检查点和玩家补充的目标。
+发布 JAR 内置 1,397 篇精简中文 Wiki、188 篇英文 Wiki 和 3 篇 Java 26.3 配方附录。Wiki 页面保留来源和固定修订，配方与物品组件以 `knowledge.recipes` 为准。模型用 `knowledge.search` 搜索玩法，用 `knowledge.read` 阅读小节和跟随包内链接。实例中若已有 `config/aicraft-wiki-26.3.json`，加载时优先使用该文件。
 
 `inventory.put`、`take`、`move` 支持用 `bottle_0`、`ingredient`、`fuel` 等角色名寻址。每次调用都要传容器坐标 `pos` 或实体 UUID `entity`。新增 `inventory.wait_item`，可按游戏刻等待指定槽内出现目标药水组件。
 
@@ -290,7 +294,7 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 - `inventory.take`、`inventory.put` 自动挑来源槽时同时核对物品 ID 和组件。自动选目标槽时核对完整组件、槽位规则和容量。`world.find`、`world.tally` 也可按组件筛选容器中的物品。
 - Wiki 知识包放在游戏实例的 `config/aicraft-wiki-26.3.json`，更新后重启游戏。内置术语和配方在缺少 Wiki 包时仍可查询。Wiki `knowledge.search` 返回段落入口，`knowledge.read` 返回目录或一个小节，通过 `nextOffset` 分段读取。回执附 Wiki 页、修订号、时间与许可。
 - 内容来自中文和英文 Minecraft Wiki。导入以 2026-09-21 UTC 为切点，位于 Java 26.3 正式版与首个 26.4 快照之间。保留正文、列表和表格，过滤常见导航、历史和独立基岩版章节。历史修订展开的模板可能来自当前站点，引用涉及精确配方时优先核对 26.3 原版数据。
-- 在工作区刷新知识包时安装 Python 的 `lxml`，运行 `python import-wiki.py --output build/libs/aicraft-wiki-26.3.json`。列表在 `wiki-pages-26.3.tsv`，脚本会取对应的中文页面并复用已下载的修订缓存。Wiki 页面包沿用 [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/)，带修改说明及原页出处，独立于模组 JAR。
+- 用工作区已有 Markdown 更新内置包时，运行 `python pack-wiki-markdown.py build/wiki-zh-markdown --base src/main/resources/aicraft/aicraft-wiki-26.3.json.gz --output src/main/resources/aicraft/aicraft-wiki-26.3.json.gz` 后重新构建。Wiki 保留原页修订与修改说明，文本沿用 [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/)。
 
 ### 技能与日志
 

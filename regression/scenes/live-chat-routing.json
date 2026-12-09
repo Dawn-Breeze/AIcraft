@@ -1,0 +1,25 @@
+{
+  "id":"live-chat-routing",
+  "liveModelTest":true,
+  "liveExpect":{
+    "original":{"terminal":"goal/completed","minDecisions":2,"requireRevision":1,"requireChatReply":true,"verifiedTools":["inventory.put"]},
+    "other":{"terminal":"goal/completed","minDecisions":2,"verifiedTools":["inventory.put"]}
+  },
+  "start":[2,0,2],
+  "blocks":[{"pos":[7,0,6],"block":"minecraft:barrel"},{"pos":[9,0,5],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":0,"item":"minecraft:iron_ingot","count":5}],
+  "steps":[
+    {"id":"delegate-job-with-one-missing-coordinate","op":"liveActions","actions":[{"type":"queue","label":"original","text":"帮我用 inventory.put 往指定木桶的第 1 行第 1 列放 2 个背包里的铁锭。现在还没有告诉你目标坐标，请先用 ask 询问木桶坐标并等待我的下一句，收到坐标后才执行。用已核验的放物回执完成。"}],"expect":{"current":"original","taskCount":1}},
+    {"id":"model-asks-where-the-barrel-is","op":"liveStatus","withinTicks":4000,"expect":{"current":"original","currentState":"waiting_input"}},
+    {"id":"queue-other-job-while-original-awaits-input","op":"liveActions","actions":[{"type":"queue","label":"other","text":"先调用 world.wait_block 等主世界 [8,250,4] 出现金块，等候上限 12000 游戏刻。金块由玩家放置，不要自行放。信号成立后用 inventory.put 往 [11,250,7] 木桶第 1 行第 1 列放 1 个背包里的铁锭，再用实际回执完成。"}]},
+    {"id":"other-job-takes-the-body","op":"liveStatus","withinTicks":5000,"expect":{"current":"other","tool":"world.wait_block","taskCount":2,"tasks":{"original":{"state":"waiting_input"}}}},
+    {"id":"send-natural-reply-with-explicit-referent","op":"liveActions","actions":[{"type":"chat","text":"你前面问的那个木桶在主世界 [9,250,8]，那两个铁锭就放它的第一个格子。"}]},
+    {"id":"reply-wakes-original-without-enqueuing-a-third-task","op":"liveStatus","withinTicks":4000,"expect":{"current":"original","taskCount":2,"tasks":{"original":{"revision":1},"other":{"state":"suspended"}}}},
+    {"id":"original-finishes-and-other-resumes-its-wait","op":"liveStatus","withinTicks":6500,"expect":{"current":"other","tool":"world.wait_block","taskCount":1,"tasks":{"original":{"state":"absent"}}}},
+    {"id":"original-coordinate-was-applied","op":"slot","pos":[7,0,6],"slot":0,"expect":{"item":"minecraft:iron_ingot","count":2}},
+    {"id":"release-other-signal","op":"setBlock","pos":[6,0,2],"block":"minecraft:gold_block"},
+    {"id":"other-completes","op":"liveStatus","withinTicks":6500,"expect":{"current":"other","currentState":"complete","taskCount":0}},
+    {"id":"other-destination-only-has-its-own-iron","op":"slot","pos":[9,0,5],"slot":0,"expect":{"item":"minecraft:iron_ingot","count":1}},
+    {"id":"iron-conservation","op":"itemCount","item":"minecraft:iron_ingot","expect":{"count":2}}
+  ]
+}

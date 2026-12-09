@@ -1,0 +1,15 @@
+{
+  "id":"travel-auto-pearl",
+  "fixture":"saved",
+  "start":[5,255,5],
+  "observer":[5,255,9],
+  "platforms":[{"from":[1,254,1],"to":[9,254,11]},{"from":[21,254,1],"to":[32,254,11]}],
+  "blocks":[],
+  "inventory":[{"slot":0,"item":"minecraft:ender_pearl","count":2}],
+  "steps":[
+    {"id":"verify-gap-has-no-ground","op":"block","pos":[15,254,5],"expect":{"block":"minecraft:air"}},
+    {"id":"auto-cross-gap-and-resume-walking","op":"call","tool":"travel.go","args":{"pos":[26,255,5],"method":"auto","maxPearls":1},"timeoutTicks":500,"expect":{"state":"verified","evidence":{"feet":[26,255,5],"transfers":[{"method":"pearl","result":{"state":"verified"}}]}}},
+    {"id":"verify-exact-final-footing","op":"feet","expect":{"feet":[26,255,5],"grounded":true}},
+    {"id":"verify-pearl-budget","op":"itemCount","item":"minecraft:ender_pearl","expect":{"count":1}}
+  ]
+}

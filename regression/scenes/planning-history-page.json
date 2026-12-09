@@ -1,0 +1,13 @@
+{
+  "id":"planning-history-page",
+  "planningTest":true,
+  "start":[2,0,2],
+  "blocks":[],
+  "inventory":[],
+  "steps":[
+    {"id":"create-intent-that-exceeds-inline-budget","op":"planStart","instruction":"核对当前任务的原始补充。","updates":[{"prefix":"第一条原话，包含罗盘 🧭。","length":3900},{"prefix":"第二条原话。","length":3900},{"prefix":"第三条原话。","length":3900},{"prefix":"第四条原话。","length":3900}]},
+    {"id":"request-first-archived-update","op":"planReply","expect":{"intentRevision":4,"updatesFrom":3,"unreadUpdate":true},"reply":{"tool":"task.update","args":{"revision":1}}},
+    {"id":"inspect-original-unicode-and-page-boundary","op":"planReply","pageContains":"第一条原话，包含罗盘 🧭。","expect":{"intentRevision":4,"unreadUpdate":true,"lastResult":{"tool":"task.update","args":{"revision":1},"receipt":{"code":"OK","evidence":{"nextOffset":1200}}}},"reply":{"tool":"task.update","args":{"revision":1,"offset":1200}}},
+    {"id":"retrieve-the-next-page-without-consuming-the-update","op":"planPending","expect":{"intentRevision":4,"unreadUpdate":true,"lastResult":{"tool":"task.update","args":{"revision":1,"offset":1200},"receipt":{"code":"OK","evidence":{"nextOffset":2400}}}}}
+  ]
+}

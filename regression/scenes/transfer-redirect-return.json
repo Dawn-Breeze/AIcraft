@@ -1,0 +1,27 @@
+{
+  "id":"transfer-redirect-return",
+  "transferTest":true,
+  "start":[2,0,2],
+  "blocks":[{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"},{"pos":[2,0,9],"block":"minecraft:barrel"}],
+  "inventory":[],
+  "steps":[
+    {"id":"stock-first-stack","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-stack","op":"setSlot","pos":[1,0,2],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"allow-one-stack-in-original-box","op":"setSlot","pos":[10,0,2],"slot":1,"item":"minecraft:stone","count":64,"through":26},
+    {"id":"allow-one-sixteen-item-batch-in-new-box","op":"setSlot","pos":[2,0,9],"slot":0,"item":"minecraft:cobblestone","count":48},
+    {"id":"fill-other-slots-in-new-box","op":"setSlot","pos":[2,0,9],"slot":1,"item":"minecraft:stone","count":64,"through":26},
+    {"id":"start-transfer-to-original-box","op":"transferStart","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:cobblestone","amount":96}},
+    {"id":"original-box-receives-first-stack","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":64,"inTransit":32},"lastResult":{"receipt":{"code":"TRANSFER_DESTINATION_FULL"}}}},
+    {"id":"redirect-to-new-box","op":"transferTo","pos":[2,0,9]},
+    {"id":"new-box-receives-sixteen-items","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":80,"inTransit":16,"deliveries":[{"position":{"$pos":[10,0,2]},"delivered":64},{"position":{"$pos":[2,0,9]},"delivered":16}]}}},
+    {"id":"free-one-original-slot","op":"setSlot","pos":[10,0,2],"slot":1,"item":"minecraft:air","count":0},
+    {"id":"change-the-recorded-original-slot","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:cobblestone","count":63},
+    {"id":"redirect-back-to-original-box","op":"transferTo","pos":[10,0,2]},
+    {"id":"retained-binding-detects-altered-slot","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":80,"inTransit":16},"lastResult":{"receipt":{"code":"TRANSFER_SAVED_SLOT_CHANGED"}}}},
+    {"id":"no-cargo-written-while-original-snapshot-disagrees","op":"slot","pos":[10,0,2],"slot":1,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"restore-the-recorded-original-stack","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"resume-after-verification","op":"transferResume"},
+    {"id":"previous-destination-delivery-is-accumulated","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","progress":{"delivered":96,"inTransit":0,"writes":5,"revision":3,"deliveries":[{"position":{"$pos":[2,0,9]},"delivered":16},{"position":{"$pos":[10,0,2]},"delivered":80}]}}},
+    {"id":"original-box-contains-final-sixteen-items","op":"slot","pos":[10,0,2],"slot":1,"expect":{"item":"minecraft:cobblestone","count":16}}
+  ]
+}

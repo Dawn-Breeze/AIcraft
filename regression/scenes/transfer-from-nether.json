@@ -1,0 +1,24 @@
+{
+  "id":"transfer-from-nether",
+  "fixture":"saved",
+  "transferTest":true,
+  "start":[35,129,10],
+  "startDimension":"minecraft:the_nether",
+  "observer":[303,129,70],
+  "blocks":[
+    {"pos":[35,128,11],"dimension":"minecraft:the_nether","block":"minecraft:stone"},
+    {"pos":[35,129,11],"dimension":"minecraft:the_nether","block":"minecraft:barrel"},
+    {"pos":[297,128,72],"block":"minecraft:stone"},
+    {"pos":[297,129,72],"block":"minecraft:barrel"}
+  ],
+  "inventory":[],
+  "steps":[
+    {"id":"load-source-in-nether","op":"setSlot","dimension":"minecraft:the_nether","pos":[35,129,11],"slot":2,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-nether-origin-transfer","op":"transferStart","args":{"from":[35,129,11],"fromDimension":"minecraft:the_nether","to":[297,129,72],"toDimension":"minecraft:overworld","item":"minecraft:cobblestone","amount":32}},
+    {"id":"verify-cargo-crossed-to-overworld","op":"transferProgress","withinTicks":1300,"expect":{"state":"active","robotDimension":"minecraft:overworld","progress":{"delivered":0,"inTransit":32,"writes":1}}},
+    {"id":"verify-delivery-record","op":"transferProgress","withinTicks":1700,"expect":{"state":"complete","progress":{"delivered":32,"inTransit":0,"writes":2,"fromDimension":"minecraft:the_nether","deliveries":[{"position":[297,129,72],"dimension":"minecraft:overworld","delivered":32}]}}},
+    {"id":"verify-empty-nether-source","op":"itemCount","dimension":"minecraft:the_nether","pos":[35,129,11],"item":"minecraft:cobblestone","expect":{"count":0}},
+    {"id":"verify-overworld-cargo","op":"itemCount","pos":[297,129,72],"item":"minecraft:cobblestone","expect":{"count":32}},
+    {"id":"verify-empty-pack","op":"itemCount","item":"minecraft:cobblestone","expect":{"count":0}}
+  ]
+}

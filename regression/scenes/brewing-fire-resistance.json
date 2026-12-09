@@ -1,0 +1,25 @@
+{
+  "id":"brewing-fire-resistance",
+  "start":[2,0,2],
+  "blocks":[{"pos":[3,0,2],"block":"minecraft:brewing_stand"},{"pos":[3,0,4],"block":"minecraft:barrel"}],
+  "inventory":[
+    {"slot":0,"item":"minecraft:potion","waterBottle":true,"count":1},
+    {"slot":1,"item":"minecraft:blaze_powder","count":1},
+    {"slot":2,"item":"minecraft:nether_wart","count":1},
+    {"slot":3,"item":"minecraft:magma_cream","count":1}
+  ],
+  "steps":[
+    {"id":"read-brewing-wiki","op":"call","tool":"knowledge.consult","args":{"query":"药水酿造","language":"zh"},"timeoutTicks":30,"expect":{"state":"verified","evidence":{"section":{"id":"zh-10284"}}}},
+    {"id":"fill-bottle-slot","op":"call","tool":"inventory.put","args":{"pos":{"$pos":[3,0,2]},"slot":"bottle_0","item":"minecraft:potion","amount":1},"timeoutTicks":80,"expect":{"state":"verified"}},
+    {"id":"fill-fuel-slot","op":"call","tool":"inventory.put","args":{"pos":{"$pos":[3,0,2]},"slot":"fuel","item":"minecraft:blaze_powder","amount":1},"timeoutTicks":80,"expect":{"state":"verified"}},
+    {"id":"add-nether-wart","op":"call","tool":"inventory.put","args":{"pos":{"$pos":[3,0,2]},"slot":"ingredient","item":"minecraft:nether_wart","amount":1},"timeoutTicks":80,"expect":{"state":"verified"}},
+    {"id":"read-active-brew-and-remaining-fuel","op":"call","tool":"inventory.wait_processing","args":{"pos":{"$pos":[3,0,2]},"field":"remainingBrewTicks","op":"gte","value":1,"timeoutTicks":100},"timeoutTicks":130,"expect":{"state":"verified","evidence":{"field":"remainingBrewTicks","processing":{"remainingFuelUses":19}}}},
+    {"id":"wait-for-awkward-potion","op":"call","tool":"inventory.wait_item","args":{"pos":{"$pos":[3,0,2]},"slot":"bottle_0","item":"minecraft:potion","components":{"potion_contents":{"potion":"minecraft:awkward"}},"timeoutTicks":500,"requireChange":true},"timeoutTicks":540,"expect":{"state":"verified"}},
+    {"id":"add-magma-cream","op":"call","tool":"inventory.put","args":{"pos":{"$pos":[3,0,2]},"slot":"ingredient","item":"minecraft:magma_cream","amount":1},"timeoutTicks":80,"expect":{"state":"verified"}},
+    {"id":"wait-for-fire-resistance","op":"call","tool":"inventory.wait_item","args":{"pos":{"$pos":[3,0,2]},"slot":"bottle_0","item":"minecraft:potion","components":{"potion_contents":{"potion":"minecraft:fire_resistance"}},"timeoutTicks":500,"requireChange":true},"timeoutTicks":540,"expect":{"state":"verified"}},
+    {"id":"take-result-by-role","op":"call","tool":"inventory.take","args":{"pos":{"$pos":[3,0,2]},"slot":"bottle_0","item":"minecraft:potion","components":{"potion_contents":{"potion":"minecraft:fire_resistance"}},"amount":1},"timeoutTicks":80,"expect":{"state":"verified"}},
+    {"id":"deliver-result-to-barrel","op":"call","tool":"inventory.put","args":{"pos":{"$pos":[3,0,4]},"slot":5,"item":"minecraft:potion","amount":1},"timeoutTicks":80,"expect":{"state":"verified"}},
+    {"id":"verify-potion-components-in-actual-barrel-slot","op":"slot","pos":[3,0,4],"slot":5,"expect":{"item":"minecraft:potion","count":1,"components":{"potion_contents":{"potion":"minecraft:fire_resistance"}}}},
+    {"id":"verify-the-other-bottle-slot-remained-empty","op":"slot","pos":[3,0,2],"slot":1,"expect":{"item":"minecraft:air","count":0}}
+  ]
+}

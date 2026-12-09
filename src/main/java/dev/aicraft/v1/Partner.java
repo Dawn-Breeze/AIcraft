@@ -1,6 +1,9 @@
 package dev.aicraft.v1;
 
 import com.google.gson.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
@@ -8,6 +11,7 @@ import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.storage.LevelResource;
 
 /** Single writer for one body. Player messages and completed jobs wake the scheduler at action boundaries. */
@@ -16,6 +20,7 @@ final class Partner {
     static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
         "world.act","world.goto","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
         "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run");
+    private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
     private final MinecraftServer server;
     private final Tools tools = new Tools();
     private final SkillBook skills;
@@ -27,7 +32,8 @@ final class Partner {
     private final RouteBook routes;
     private RobotBody body;
     private UUID owner;
-    private CompletableFuture<String> request;
+    private Model.Planner planner=Model.LIVE_PLANNER;
+    private CompletableFuture<Model.Reply> request;
     private CompletableFuture<TaskMessageRouter.Decision> messageRouting;
     private final ArrayDeque<PlayerMessage> inbox=new ArrayDeque<>();
     private final String messageRoutingSession=UUID.randomUUID().toString();
@@ -200,13 +206,13 @@ final class Partner {
         enqueue(p,text,urgent,false);
     }
     private void enqueue(ServerPlayer p,String text,boolean urgent,boolean learning) {
-        if(text.isBlank() || text.length()>4000 || Model.key().isBlank()) throw new IllegalArgumentException("请检查任务长度和模型密钥。");
+        if(text.isBlank() || text.length()>4000 || !planner.available()) throw new IllegalArgumentException("请检查任务长度和模型密钥。");
         ensure(p);
         enqueueAt(p,text,urgent,learning,messageAnchor(p));
     }
 
     private void enqueueAt(ServerPlayer p,String text,boolean urgent,boolean learning,JsonObject anchor) {
-        if(text.isBlank() || Model.key().isBlank()) throw new IllegalArgumentException("请检查任务内容和模型密钥。");
+        if(text.isBlank() || !planner.available()) throw new IllegalArgumentException("请检查任务内容和模型密钥。");
         defensePaused=false;
         if (ledger.goal==null || ledger.finished() && work==null && defense==null && ledger.tasks().isEmpty()) {
             ledger.begin(text,anchor,p.getUUID().toString(),learning);
@@ -238,12 +244,15 @@ final class Partner {
         if (recheck) text="请根据我现在的位置和最新现场重新检查刚才等待的条件。玩家原话："+text;
         String instruction=ledger.supplement(id,player.getUUID().toString(),text,scene);
         suspendedWaits.remove(id);
-        journal.append("goal/supplemented",id,Map.of("text",text,"scene",scene));
+        journal.append("goal/supplemented",id,Map.of("text",text,"scene",scene,"intentRevision",ledger.revision(id)));
         if (id.equals(ledger.id())) {
             invalidateRequest();
-            if (work instanceof TransferWork) interrupt("TRANSFER_UPDATED");
-            if (work instanceof ObservationWait wait && id.equals(call.get("tracked").getAsString()))
-                settle(Work.Receipt.partial("WAIT_UPDATED",wait.progress()));
+            if (work!=null && id.equals(call.get("tracked").getAsString())) {
+                if (work instanceof TransferWork) interrupt("TRANSFER_UPDATED");
+                else if (work instanceof ObservationWait wait) settle(Work.Receipt.partial("WAIT_UPDATED",wait.progress()));
+                else if (runningTicks==0) settle(Work.Receipt.partial("TASK_REVISED_BEFORE_EXECUTION",Map.of()));
+                else if (!call.get("tool").getAsString().equals("machine.run")) interrupt("TASK_REVISED");
+            }
             if (transfer()!=null && !ledger.goal.has("manualPause")) ledger.state("active");
             errors=0; repeats=0; delay=0; lastAttempt="";
         }
@@ -475,18 +484,44 @@ final class Partner {
     }
 
     void transferAmount(ServerPlayer player,int amount) {
+        reviseTransfer(ownedTransfer(player),amount);
+    }
+
+    void transferDestination(ServerPlayer player,BlockPos destination) {
+        transferDestination(player,destination,player.level());
+    }
+    void transferDestination(ServerPlayer player,BlockPos destination,ServerLevel level) {
+        redirectTransfer(ownedTransfer(player),destination,WorldAccess.dimension(level));
+    }
+
+    private TransferWork.State ownedTransfer(ServerPlayer player) {
         var state=transfer();
-        if (state==null || ledger.finished() || !player.getUUID().toString().equals(ledger.goal.get("owner").getAsString()))
-            throw new IllegalStateException("当前没有可改量的搬运任务。");
-        reviseTransfer(state,amount);
+        if (state==null || ledger.finished() || cancellationPending()
+                || !player.getUUID().toString().equals(ledger.goal.get("owner").getAsString()))
+            throw new IllegalStateException("当前没有可修改的搬运任务。");
+        return state;
     }
 
     private void reviseTransfer(TransferWork.State state,int amount) {
         if (amount<state.delivered) throw new IllegalArgumentException("新总量不能小于已交付的 "+state.delivered+" 件");
         if (state.pending!=null) throw new IllegalArgumentException("请先恢复并核对未结算的槽位，再修改总量。");
-        if (work instanceof TransferWork) interrupt("TRANSFER_AMOUNT_CHANGED");
-        invalidateRequest();
         if (state.amount!=amount) { state.amount=amount; state.revision++; }
+        resumeTransferRevision(state,"TRANSFER_AMOUNT_CHANGED");
+    }
+
+    private void redirectTransfer(TransferWork.State state,BlockPos destination,String dimension) {
+        if (!TransferWork.traversable(state.spec.dimension(),dimension)
+                || !TransferWork.traversable(state.spec.toDimension(),dimension))
+            throw new IllegalArgumentException(TransferWork.pauseMessage("TRANSFER_END_TRANSIT_UNSUPPORTED"));
+        var endpoint=new TransferWork.Endpoint(dimension,destination);
+        checkTransferBounds(endpoint);
+        state.requestDestination(endpoint);
+        resumeTransferRevision(state,"TRANSFER_DESTINATION_REQUESTED");
+    }
+
+    private void resumeTransferRevision(TransferWork.State state,String reason) {
+        if (work instanceof TransferWork) interrupt(reason);
+        invalidateRequest();
         ledger.goal.remove("unreadUpdate");
         ledger.goal.remove("reason");
         ledger.goal.remove("manualPause");
@@ -503,18 +538,37 @@ final class Partner {
     }
 
     private void saveTransfer(TransferWork.State state) {
-        ledger.goal.add("transfer",AICraft.JSON.toJsonTree(state));
+        var previous=ledger.goal.getAsJsonObject("transfer");
+        var current=AICraft.JSON.toJsonTree(state).getAsJsonObject();
+        boolean changedDestination=previous!=null && previous.has("requestedDestination") && state.requestedDestination==null
+                && !AICraft.JSON.fromJson(previous.get("spec"),TransferWork.Spec.class).endpoint(false).equals(state.spec.endpoint(false));
+        ledger.goal.add("transfer",current);
         ledger.save();
+        if (changedDestination) journal.append("transfer/destination_changed",ledger.id(),state.summary());
     }
 
     private TransferWork.Spec validateTransfer(JsonObject args,boolean manual) {
         tools.validateShape(TransferWork.TOOL,args.keySet());
         Tools.integer(args.get("amount"),"amount",1,TransferWork.MAX_AMOUNT);
-        return TransferWork.Spec.read(args,WorldAccess.dimension(body.player().level()),manual);
+        var spec=TransferWork.Spec.read(args,WorldAccess.dimension(body.player().level()),manual);
+        checkTransferBounds(spec.endpoint(true));
+        checkTransferBounds(spec.endpoint(false));
+        return spec;
+    }
+
+    private void checkTransferBounds(TransferWork.Endpoint endpoint) {
+        var level=MachineFiles.level(server,endpoint.dimension());
+        if (level==null || level.isOutsideBuildHeight(endpoint.pos()) || !level.getWorldBorder().isWithinBounds(endpoint.pos()))
+            throw new IllegalArgumentException("搬运坐标超出目标维度范围。");
     }
 
     private static String transferProgress(TransferWork.State state) {
-        return "搬运 · 已交付 "+state.delivered+"/"+state.amount+" · 在途 "+state.inTransit()+" · 剩余 "+(state.amount-state.delivered);
+        String progress="搬运 · 已交付 "+state.delivered+"/"+state.amount+" · 在途 "+state.inTransit()+" · 剩余 "+(state.amount-state.delivered);
+        if (state.requestedDestination!=null) progress+=" · 待改送 "+state.requestedEndpoint().dimension()+" "+state.requestedDestination;
+        var deliveries=state.deliveries();
+        if (deliveries.size()>1) progress+=" · "+String.join("，",deliveries.stream()
+                .map(delivery -> delivery.dimension()+" "+delivery.position()+" 已收 "+delivery.delivered()).toList());
+        return progress;
     }
     JsonObject directReceipt(String job) { return journal.receipt(job); }
     private Work create(String tool,JsonObject args,boolean agent) {
@@ -529,6 +583,13 @@ final class Partner {
             case "recovery.read" -> Work.immediate(()->{
                 if(ledger.goal==null || !ledger.goal.has("recoveryScene")) return Work.Receipt.blocked("NO_RECOVERY");
                 return page(ledger.goal.get("recoveryScene").toString(),args);
+            });
+            case "task.update" -> Work.immediate(()->{
+                if (!agent || ledger.revision()==0) return Work.Receipt.blocked("NO_TASK_UPDATE");
+                int revision=Tools.integer(args.get("revision"),"revision",1,ledger.revision());
+                var row=ledger.goal.getAsJsonArray("updates").get(revision-1).getAsJsonObject().deepCopy();
+                row.addProperty("revision",revision);
+                return page(row.toString(),args);
             });
             case "detail.read","history.receipt" -> Work.immediate(()->{
                 var row=journal.receipt(Tools.string(args,"job",64));
@@ -604,7 +665,9 @@ final class Partner {
     }
     private static Work.Receipt page(String raw,JsonObject args) {
         int offset=args.has("offset")?Tools.integer(args.get("offset"),"offset",0,raw.length()):0;
+        if (offset<raw.length() && Character.isLowSurrogate(raw.charAt(offset))) throw new IllegalArgumentException("PAGE_OFFSET_SPLITS_CHARACTER");
         int end=Math.min(raw.length(),offset+1200);
+        if (end<raw.length() && Character.isLowSurrogate(raw.charAt(end))) end--;
         return Work.Receipt.verified(Map.of("text",raw.substring(offset,end),"nextOffset",end==raw.length()?-1:end));
     }
     private void start(String tool,JsonObject args,boolean agent) {
@@ -628,7 +691,7 @@ final class Partner {
                 saveTransfer(state);
             }
             job=state.job;
-            next=new TransferWork(body,state,transferSession,this::saveTransfer);
+            next=new TransferWork(body,routes,state,transferSession,this::saveTransfer);
         } else next=create(tool,args,agent);
         call=new JsonObject();
         call.addProperty("job",job);
@@ -636,6 +699,7 @@ final class Partner {
         call.addProperty("scope",ObservationReport.scope(tool));
         call.add("args",args.deepCopy());
         call.addProperty("tracked",agent?ledger.id():"");
+        if (agent) call.addProperty("intentRevision",ledger.revision());
         call.addProperty("dimension",WorldAccess.dimension(body.player().level()));
         call.addProperty("body",body.player().getUUID().toString());
         call.addProperty("worldAction",agent && writes && !transferring);
@@ -939,7 +1003,7 @@ final class Partner {
                 last=Journal.compact(call);
             }
             ledger.goal.add("lastResult",last);
-            if (result.state().equals("verified") && !Set.of("catalog.describe", "detail.read", "recovery.read")
+            if (result.state().equals("verified") && !Set.of("catalog.describe", "detail.read", "recovery.read", "task.update")
                     .contains(call.get("tool").getAsString()))
                 ledger.goal.add("verifiedJob",call.get("job"));
             ledger.save();
@@ -979,7 +1043,7 @@ final class Partner {
     }
     private void plan() {
         var scene=Perception.nearby(body.player());
-        if (Model.key().isBlank()) { pause("请设置模型密钥后恢复目标。"); return; }
+        if (!planner.available()) { pause("请设置模型密钥后恢复目标。"); return; }
         if (ledger.goal.has("action")) {
             var interrupted=ledger.goal.getAsJsonObject("action");
             var tool=interrupted.get("tool").getAsString();
@@ -997,18 +1061,36 @@ final class Partner {
         }
         var messages=PlanningContext.build(ledger.goal,scene,tools,skills,journal,machines.summaries("",16));
         var lastError=ledger.goal.getAsJsonObject("lastError");
-        boolean shorterRetry=lastError!=null && lastError.has("message")
-                && lastError.get("message").getAsString().equals("MODEL_INCOMPLETE_length");
-        var invocation=Model.request(messages,ledger.id(),PlanningContext.complexity(ledger.goal,journal),shorterRetry);
+        boolean shorterRetry=lastError!=null && lastError.has("outputTruncated") && lastError.get("outputTruncated").getAsBoolean();
+        String task=ledger.id();
+        int revision=ledger.revision();
+        var budget=PlanningBudget.next(ledger.goal,revision);
+        long requestId=journal.sequence()+1;
+        var invocation=planner.request(messages,task,budget.reason(),shorterRetry);
         var pending=invocation.result();
         var started=System.nanoTime();
-        journal.append("model/request",ledger.id(),invocation.metadata());
+        var metadata=new LinkedHashMap<>(invocation.metadata());
+        metadata.put("requestId",requestId);
+        metadata.put("intentRevision",revision);
+        metadata.put("contextSha256",contextFingerprint(messages));
+        if (Boolean.getBoolean("aicraft.recordPlanning")) metadata.put("messages",messages);
+        journal.append("model/request",task,metadata);
+        if (budget.update()!=null) {
+            ledger.goal.add(PlanningBudget.FIELD,budget.update());
+            ledger.save();
+        }
         request=pending;
-        pending.whenComplete((text,error)->server.execute(()->{
+        pending.whenComplete((response,error)->server.execute(()->{
             if(closed || request!=pending) return;
             request=null;
-            journal.append("model/result",ledger.id(),Map.of("elapsedMs",(System.nanoTime()-started)/1_000_000,
-                    "received",error==null));
+            if (!ledger.state().equals("active") || !task.equals(ledger.id()) || revision!=ledger.revision()) return;
+            var resultMetadata=new LinkedHashMap<String,Object>();
+            resultMetadata.put("requestId",requestId);
+            resultMetadata.put("intentRevision",revision);
+            resultMetadata.put("elapsedMs",(System.nanoTime()-started)/1_000_000);
+            resultMetadata.put("received",error==null);
+            if (response!=null) resultMetadata.putAll(response.usage());
+            journal.append("model/result",task,resultMetadata);
             if (error != null) {
                 var cause = error.getCause() == null ? error : error.getCause();
                 retry("MODEL_REQUEST_FAILED", Map.of("error", cause.getClass().getSimpleName(),
@@ -1017,10 +1099,11 @@ final class Partner {
             }
             JsonObject decision = null;
             try {
-                decision = JsonParser.parseString(text).getAsJsonObject();
+                decision = JsonParser.parseString(response.content()).getAsJsonObject();
+                journal.append("model/decision",task,Map.of("requestId",requestId,"intentRevision",revision,"decision",decision));
                 dispatch(decision);
                 errors = 0;
-                if (ledger.goal.has("lastError")) {
+                if (task.equals(ledger.id()) && revision==ledger.revision() && ledger.goal.has("lastError")) {
                     ledger.goal.remove("lastError");
                     ledger.save();
                 }
@@ -1029,13 +1112,39 @@ final class Partner {
             }
         }));
     }
+    static String contextFingerprint(List<Map<String,String>> messages) {
+        // Fixed field order regardless of the Java Map implementation.
+        var ordered=new JsonArray();
+        for (var message:messages) {
+            var row=new JsonObject();
+            row.addProperty("role",message.get("role"));
+            row.addProperty("content",message.get("content"));
+            ordered.add(row);
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(ordered.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+    }
     private void dispatch(JsonObject reply) {
         var planNote=reply.get("planSummary");
         if(planNote!=null && planNote.isJsonPrimitive() && planNote.getAsJsonPrimitive().isString()) {
             String plan=planNote.getAsString().strip();
             if(!plan.isEmpty() && plan.length()<=120) journal.append("model/plan",ledger.id(),Map.of("text",plan));
         }
-        if (ledger.goal.has("transfer")) {
+        String requestedTool=reply.has("tool") ? Tools.string(reply,"tool",64) : "";
+        boolean readingIntent=Set.of("task.update","detail.read").contains(requestedTool)
+                || ledger.goal.has("transfer") && TRANSFER_LOOKUPS.contains(requestedTool);
+        if (ledger.goal.has("transfer") && !readingIntent) {
+            if (reply.has("transferTo")) {
+                if (!ledger.goal.has("unreadUpdate") || reply.has("transferAmount") || reply.has("resumeTransfer"))
+                    throw new IllegalArgumentException("TRANSFER_DESTINATION_REQUIRES_PLAYER_UPDATE");
+                var state=transfer();
+                redirectTransfer(state,Tools.position(reply,"transferTo"),TransferWork.dimension(reply,"transferToDimension",state.spec.toDimension()));
+                return;
+            }
             if (reply.has("transferAmount")) {
                 reviseTransfer(transfer(),Tools.integer(reply.get("transferAmount"),"transferAmount",1,TransferWork.MAX_AMOUNT));
                 return;
@@ -1060,17 +1169,24 @@ final class Partner {
             tell(question);
             return;
         }
-        if (ledger.goal.has("unreadUpdate")) {
+        if (ledger.goal.has("unreadUpdate") && !readingIntent) {
             ledger.goal.remove("unreadUpdate");
             ledger.save();
         }
         if(reply.has("tool")) {
-            String tool=Tools.string(reply,"tool",64);
-            var args=SkillBook.object(reply,"args");
-            String signature=tool+args.toString();
+            var supplied=SkillBook.object(reply,"args");
+            var args=PlannerArguments.resolve(requestedTool,supplied,ledger.goal,WorldAccess.dimension(body.player().level()));
+            String checkpoint=reply.has("checkpoint") ? Tools.string(reply,"checkpoint",2000) : null;
+            String signature=requestedTool+args.toString();
             int nextRepeats=signature.equals(lastAttempt) ? repeats+1 : 0;
             if(nextRepeats>=4) { pause("同一操作连续重复，请查看最近回执。"); return; }
-            start(tool,args,true);
+            if (!supplied.equals(args)) journal.append("tool/arguments_resolved",ledger.id(),Map.of("tool",requestedTool,"args",args));
+            start(requestedTool,args,true);
+            if (checkpoint!=null && (!ledger.goal.has("checkpoint") || !checkpoint.equals(ledger.goal.get("checkpoint").getAsString()))) {
+                ledger.goal.addProperty("checkpoint",checkpoint);
+                ledger.save();
+                if (planNote==null) journal.append("model/plan",ledger.id(),Map.of("text",checkpoint));
+            }
             repeats=nextRepeats;
             lastAttempt=signature;
             return;
@@ -1091,12 +1207,7 @@ final class Partner {
         if(ledger.goal.has("action")) throw new IllegalArgumentException("RECONCILE_FIRST");
         if(reply.has("evidence") || !reply.has("facts") && !reply.has("unknown") && (ledger.goal.has("verifiedJob") || ledger.goal.has("lastResult"))) {
             var row=journal.receipt(Tools.string(reply,"evidence",64));
-            if(row==null) throw new IllegalArgumentException("EXPECTED_GOAL_EVIDENCE");
-            var data=row.getAsJsonObject("data");
-            if(!ledger.id().equals(data.get("tracked").getAsString()) || !"verified".equals(data.getAsJsonObject("receipt").get("state").getAsString())
-                    || !worldAction(data.get("tool").getAsString()) && !data.get("tool").getAsString().startsWith("skills.")
-                        && !Set.of("machine.teach","route.mark","route.link","route.alias").contains(data.get("tool").getAsString()))
-                throw new IllegalArgumentException("EXPECTED_VERIFIED_GOAL_EVIDENCE");
+            if (!validCompletionReceipt(row,ledger.id())) throw new IllegalArgumentException("EXPECTED_VERIFIED_GOAL_EVIDENCE");
         }
         ledger.state("complete"); journal.append("answer",ledger.id(),Map.of("text",message)); tell(message);
         journal.append("goal/completed",ledger.id(),Map.of("instruction",ledger.instruction(),"text",message));
@@ -1106,6 +1217,15 @@ final class Partner {
             journal.append("goal/resumed",ledger.id(),Map.of("instruction",ledger.instruction()));
         }
     }
+    static boolean validCompletionReceipt(JsonObject row,String task) {
+        if (row == null) return false;
+        var data = row.getAsJsonObject("data");
+        if (data == null || !data.has("tracked") || !task.equals(data.get("tracked").getAsString())) return false;
+        String tool = data.get("tool").getAsString();
+        return data.getAsJsonObject("receipt").get("state").getAsString().equals("verified")
+                && (worldAction(tool) || tool.startsWith("skills.") || Set.of("machine.teach","route.mark","route.link","route.alias").contains(tool));
+    }
+
     private void requireLandmarkCompletion() {
         var intent=LandmarkGoal.from(ledger.instruction());
         if (intent==null) return;
@@ -1147,10 +1267,17 @@ final class Partner {
         journal.append("model/rejected", ledger.id(), rejection);
         var feedback = new JsonObject();
         feedback.addProperty("reason", reason);
+        if ("MODEL_INCOMPLETE_length".equals(details.get("message"))) feedback.addProperty("outputTruncated",true);
         if (details.get("decision") instanceof JsonObject decision && decision.has("tool")) {
             feedback.add("tool", decision.get("tool"));
             if (decision.get("tool").isJsonPrimitive()) feedback.add("signature",AICraft.JSON.toJsonTree(tools.describe(decision.get("tool").getAsString())));
             if (decision.has("args") && decision.get("args").toString().length() <= 1600) feedback.add("args", decision.get("args"));
+            if (decision.get("tool").isJsonPrimitive() && "inventory.move".equals(decision.get("tool").getAsString()))
+                feedback.addProperty("correction", "按物品从背包放入容器用 inventory.put，按物品从容器取入背包用 inventory.take。明确两个槽才用 inventory.move。");
+        }
+        if (reason.contains("EVIDENCE") || reason.contains(" evidence") || reason.endsWith(" done")) {
+            feedback.add("completionEvidence",AICraft.JSON.toJsonTree(journal.completionEvidence(ledger.id())));
+            feedback.addProperty("completionFormat","确认整个任务已完成后，用 JSON 字符串 done 说明结果，复制对应的 job 字符串作 evidence。尚未完成时继续工具调用。");
         }
         if (reason.contains("FACT") && ledger.goal.has("lastResult")) {
             var last = ledger.goal.getAsJsonObject("lastResult");

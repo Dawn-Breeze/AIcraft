@@ -29,7 +29,7 @@ from markdownify import MarkdownConverter
 SITE = "https://zh.minecraft.wiki"
 USER_AGENT = "AICraft-Knowledge/1.2"
 ROOT = Path(__file__).resolve().parent
-DEFAULT_PACK = ROOT / "src/main/resources/aicraft/aicraft-wiki-26.3.json"
+DEFAULT_PACK = ROOT / "src/main/resources/aicraft/aicraft-wiki-26.3.json.gz"
 PRIORITY = ("酿造台", "药水酿造", "药水", "交易", "村民", "锻造", "锻造台", "合成", "工作台", "烧炼", "熔炉")
 RETRY_CODES = {429, 500, 502, 503, 504}
 REQUEST_LOCK = Lock()
@@ -856,8 +856,9 @@ def main():
     if args.title:
         titles = args.title
     else:
-        pack = json.loads(DEFAULT_PACK.read_text(encoding="utf-8"))
-        titles = [*PRIORITY, *(page["title"] for page in pack["pages"] if page["language"] == "zh")]
+        with gzip.open(DEFAULT_PACK, "rt", encoding="utf-8") as source:
+            pack = json.load(source)
+        titles = [*PRIORITY, *(page["title"] for page in pack["pages"] if page["language"] == "zh" and page["revision"])]
     if args.all_main:
         titles = [*titles, *main_titles()]
     titles = list(dict.fromkeys(titles))

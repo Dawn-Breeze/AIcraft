@@ -13,7 +13,7 @@ python .\regression\run.py inspect "$saves\wtest"
 $run = python .\regression\run.py prepare --template "$saves\wtest" --saves $saves
 ~~~
 
-把这次构建的 `aicraft-3.4.1+26.3.jar` 和 `aicraft-regression-3.4.1+26.3.jar` 放入同一测试实例的 `mods`。退出实例后再换包，测试实例里只留这一份 AICraft。测试模组需要同一次构建的 AICraft。
+把这次构建的 `aicraft-3.4.5+26.3.jar` 和 `aicraft-regression-3.4.5+26.3.jar` 放入同一测试实例的 `mods`。退出实例后再换包，测试实例里只留这一份 AICraft。测试模组需要同一次构建的 AICraft。
 
 `prepare` 会输出新副本的路径。单人游戏列表可能有同名世界，以条目中显示的文件夹名 `aicraft-test-smoke-…` 确认打开的是新副本。进入主世界后执行 `/aicraft-regression run`，等待聊天里显示结果。每份副本运行一次，复测时重新执行 `prepare`。
 
@@ -22,6 +22,63 @@ $run = python .\regression\run.py prepare --template "$saves\wtest" --saves $sav
 ~~~powershell
 python .\regression\run.py archive $run --out .\build\regression-results
 ~~~
+
+## 自动测量跨维度搬运
+
+Windows 下可以由脚本自动启动隔离的 Fabric 客户端。关闭基准存档 `wtest` 后，在仓库执行。前三个场景依赖该档的实际地狱门和 `aicraft/routes-v1.json`。
+
+~~~powershell
+.\build.ps1 -Regression
+python .\regression\benchmark.py --repeats 3
+~~~
+
+每轮串行运行，从基准地形重新复制一份世界。四个场景分别验证主世界到下界、同一路线载货重开、主世界经下界中转并绕过失效门、末地本地搬运及拒绝跨末地。可用 `--case nether-direct`、`--case nether-resume`、`--case via-nether` 或 `--case end-local` 选择子集，多次传入可组合。游戏位置或 Java 与默认值不一致时可用 `--minecraft`、`--profile`、`--java` 和 `--template` 指定环境。
+
+每轮核对实物总数、容器写入次数、批次、过门顺序和重开次数。数据包括从派发到完成的累计执行刻、实际秒数、每批取货和交付、实际维度变化，以及客户端从启动到退出的总耗时。重开停顿从执行时间里扣除。报告写到 `build/transfer-benchmarks/`，包括 `summary.md`、`metrics.json` 和实际执行的场景。各轮的原始时间线和日志在 `build/regression-results/`，测试副本和客户端日志留在 `build/test-client-*`。脚本发现有用例失败时返回 1。
+
+## 自动运行加工、红石、机器和运输回归
+
+在仓库根目录构建后，可以一次传入多个场景。客户端逐个启动，每个场景使用新的隔离副本。脚本打印已完成步骤、总游戏刻和客户端耗时。有失败时打印首个失败步骤及原因，并保留无模型的动作日志和现场证据。
+
+~~~powershell
+.\build.ps1 -Regression
+python .\regression\run_client.py .\regression\scenes\brewing-fire-resistance.json .\regression\scenes\redstone-wall-dropper.json .\regression\scenes\craft-ground-eject.json .\regression\scenes\machine-checkpoints.json
+python .\regression\run_client.py --seed-routes .\regression\scenes\transfer-from-nether.json .\regression\scenes\transfer-redirect-across-worlds.json
+python .\regression\run_client.py .\regression\scenes\travel-auto-pearl.json
+~~~
+
+- [抗火酿造](scenes/brewing-fire-resistance.json) 查内置 Wiki，把原料按角色放入酿造台，读燃料和计时，等两轮原版加工，再核对交付桶中的药水组件。
+- [贴壁红石](scenes/redstone-wall-dropper.json) 核对按钮和红石火把的实际方块、朝向及消耗，并记录按一次按钮后投掷器的库存和实际掉落物。
+- [拾料抛出合成](scenes/craft-ground-eject.json) 核对脚边两批原料、背包原有成品和真正抛出的产物数量。
+- [机器检查点](scenes/machine-checkpoints.json) 通过实际机器命令登记流程，核对缺料保护、开机延时、同一实体持续逗留、警报保留和玩家确认停机。
+- [从下界起运](scenes/transfer-from-nether.json) 和 [在途跨维度改送](scenes/transfer-redirect-across-worlds.json) 使用 `wtest` 的真实门网，对照物理槽位和按维度记录的交付回执。
+- [自动珍珠换乘](scenes/travel-auto-pearl.json) 布置断开的两处落台，只给一枚珍珠的使用预算，检查自动选择、落地后的实际脚位和剩余库存。
+
+## 独立运行载货防御回归
+
+在仓库根目录执行 `.\regression\run_transfer_defense.ps1`。已有本次构建时可加 `-SkipBuild`。用例使用 `wtest` 的已知传送门，每个场景单独复制存档，模型请求数为零。
+
+[防御后续送](scenes/transfer-defense-resume.json) 在机器人从下界源桶取出首批货后放入锁定机器人的僵尸。核对防御期间货物和写入次数保持一致、实际击杀后自动续运、最终两批共 96 件入主世界目的箱。[防御中取消](scenes/transfer-defense-cancel.json) 经玩家任务删除命令取消搬运，再等待超过正常过门所需时间，核对 32 件在途货仍在机器人背包且目的箱为空。
+
+## 使用真实 OpenCode Go 规划器
+
+真实模型用例需要单行 OpenCode Go API 密钥。运行器每次启动客户端时读取密钥文件，用子进程环境传入。隔离实例的配置只写提供商、模型、思考档位和 JSON 模式。默认 `deepseek-v4.1-flash`、JSON 模式和自动思考。套件先串行跑三条离线规划回归，再跑真实模型。加 `-LongTaskOnly` 时仅实跑一轮三阶段物流。离线失败时直接停下。
+
+~~~powershell
+.\regression\run_planner_suite.ps1 -KeyFile ..\key.txt
+~~~
+
+[多阶段物流](scenes/live-long-logistics.json) 把 192 件圆石分批搬运，再合成 16 块木板并交付到指定槽，按实际回执核对顺序和实物。[多任务切换](scenes/live-task-switching.json) 在真实模型派发等待后，验证删除排队任务、提升优先级、取消正在执行的等待、补充挂起任务、自动接回及按新目的地交付。这些用例通过真实命令入口驱动单个机器人，等待中的任务可以让出执行权。
+
+[自然聊天归属](scenes/live-chat-routing.json) 让模型主动追问坐标，安排另一项任务占用机器人，再从普通聊天回答原问题。要求答复准确落到原任务，并核对两份货物各自的目的箱。
+
+[取消未回模型请求](scenes/live-cancel-pending.json) 在真实请求发出但尚未派发工具时删除任务，再执行另一项委托。归档检查被删任务没有工具调用，现场检查它的目的箱与背包数量。
+
+[离线槽位规划回归](scenes/planning-slot-address.json) 模拟模型把「第一个格子」填成裸数字 `1`，并先后提交错误维度和冗余当前维度。测试核对发往不同维度的请求未写入、第一格实际写入、第二格仍为空，以及当前任务收到可用于结束的作业回执。
+
+[自动思考离线回归](scenes/planning-auto-budget.json) 检查输出截断后的常规重试、首次复杂规划、连续相同阻塞、修订预算和工具回执投影。三阶段物流另核验实际模型返回了两种推理状态，且深度思考请求在一到三次之间。
+
+用例日志保存在 `build/regression-results/`。`live-model.json` 汇总提供商响应、计划决策、思考档位、任务修订、模型响应时间和取消后是否还有工具调用。`result.json` 保留场景步骤和实际世界证据。真实模型输出有波动，场景未通过时会保留首次失败和模型反馈。
 
 ## 每轮实际做什么
 
@@ -40,6 +97,12 @@ python .\regression\run.py archive $run --out .\build\regression-results
 
 [queue-reply.json](scenes/queue-reply.json) 在无密钥的测试实例里布置一项等待回复的任务和另一项排队任务，然后用真实消息入口发送「现在呢」和「就是刚才那个」，核对补充落到原任务、队列长度不变。
 
+[planning-revision.json](scenes/planning-revision.json) 通过真实规划入口注入固定模型回复。先保存送往旧箱的计划，第四次补充改目标后再交付旧请求的回复，核对旧动作没有被派发、第一条限制仍在上下文。搬运到一半重开同一存档，检查新箱的累计交付和旧箱的实际槽位。用例还验证了近期缓存淘汰后的中文回执可在当前进程和重新载入日志后读取。
+
+[planning-history-page.json](scenes/planning-history-page.json) 用超过内联预算的补充验证 `task.update` 的分页、Unicode 原文和待处理标记。
+
+[wiki-bundled.json](scenes/wiki-bundled.json) 在没有外部 Wiki 覆盖文件的实例里，通过真实知识工具查询 JAR 内的新中文页、英文页和配方附录，并按编码小节跳转。
+
 `"fixture":"saved"` 适用于现成地形。夹具的坐标使用世界绝对坐标，`observer` 指定测试玩家的站位。`setBlock` 可在测试中途布置或移走障碍。读取现场的步骤可用 `withinTicks` 等待预期状态，工具步骤可用 `traceEveryTicks` 记录有限的实际位置和速度样本。
 
 隔离实例启动时可传 JVM 参数 `-Daicraft.regression.autorun=true`。客户端载入带本轮清单的测试副本后会自动运行，报告写完即关闭客户端。
@@ -47,5 +110,9 @@ python .\regression\run.py archive $run --out .\build\regression-results
 [正常直飞](scenes/void-flight.json) 和 [低于落台后的复飞](scenes/void-flight-go-around.json) 使用两块固定石台，需要一份空中航道无遮挡的主世界基准档。第二条用例在进场时把机器人移到落台外侧、低于台面的位置，随后验证实际接地与复飞次数。
 
 [退出续送](scenes/transfer-reopen.json)、[更换同类型容器](scenes/transfer-replaced.json)、[未结写入已完成](scenes/transfer-unsettled-write.json) 和 [两端只保存了一侧](scenes/transfer-split-write.json) 包含 `restart`。手动运行时，脚本会在指定游戏刻暂停任务，随后退出并重开同一测试副本，再执行 `/aicraft-regression run`。自动模式会在匹配到指定状态的同一个游戏刻请求停服并退出客户端，再用同一存档启动即可续跑。重开时保留机器人和槽位，跳过重新布置夹具。[满箱与修改总量](scenes/transfer-revise.json) 和 [补货后续跑](scenes/transfer-replenish.json) 一次运行即可完成。
+
+[在途改送](scenes/transfer-redirect.json) 在原箱已收到 64 件、机器人还携带 32 件时补充目的地。重开后模拟原箱存档与回执不一致，核对新箱保持为空，恢复原箱状态后才送完余量。[待核对时改送](scenes/transfer-redirect-pending.json) 用真实命令改目的地并模拟一侧写入未保存。它会验证核对失败时暂停，待恢复实况后只结算一次旧箱交付，再送剩下的货物。[改回原箱](scenes/transfer-redirect-return.json) 验证重新选中旧箱时继续校验其旧槽位，分箱交付量按箱累计。
+
+[主世界到下界](scenes/transfer-nether.json) 和 [主世界经下界中转](scenes/transfer-via-nether.json) 使用 `wtest` 的两组真实传送门和独立副本中的已知门网。准备好副本后复制模板的 `aicraft/routes-v1.json` 到副本的 `aicraft` 目录再启动。[末地搬运](scenes/transfer-end.json) 在副本配置末地测试场地，验证两个末地箱子的实际交付与跨末地边界拒绝行为。
 
 [随身扩容](scenes/portable-storage.json) 在普通背包全满时验证货源取货和实际掉落物拾取。用两个不同的内库存接收散装物品及装货的潜影盒，测试正常重开、关闭开关、原位读写和拒绝把两件常驻装备存入外部容器。[满背包合成](scenes/portable-crafting.json) 核对合成的成品进入常驻盒以及原料消耗。

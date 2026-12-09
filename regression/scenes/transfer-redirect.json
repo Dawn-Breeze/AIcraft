@@ -1,0 +1,30 @@
+{
+  "id":"transfer-redirect",
+  "transferTest":true,
+  "planningTest":true,
+  "start":[2,0,2],
+  "blocks":[{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"},{"pos":[2,0,9],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":0,"item":"minecraft:cobblestone","count":16}],
+  "steps":[
+    {"id":"stock-first-stack","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-stack","op":"setSlot","pos":[1,0,2],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"accept-original-task","op":"planStart","instruction":"从来源箱向旧箱搬 96 件圆石。","updates":[]},
+    {"id":"start-transfer-to-original-box","op":"planReply","reply":{"tool":"inventory.transfer","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:cobblestone","amount":96,"finishGoal":true}}},
+    {"id":"revise-only-the-remainder-while-in-transit","op":"planUpdate","withinTicks":700,"expect":{"state":"active","progress":{"delivered":64,"inTransit":32,"writes":3}},"update":"已经送到旧箱的保持在那里，剩下的改送新箱。"},
+    {"id":"read-new-box-before-deciding","op":"planReply","expect":{"intentRevision":1,"unreadUpdate":true,"transfer":{"delivered":64,"inTransit":32}},"reply":{"tool":"inventory.inspect","args":{"pos":{"$pos":[2,0,9]}}}},
+    {"id":"dispatch-destination-revision","op":"planReply","expect":{"intentRevision":1,"unreadUpdate":true,"lastResult":{"tool":"inventory.inspect","receipt":{"state":"verified"}}},"reply":{"transferTo":{"$pos":[2,0,9]}}},
+    {"id":"restart-with-new-target-and-carried-load","op":"restart","withinTicks":700,"expect":{"state":"active","progress":{"to":{"$pos":[2,0,9]},"delivered":64,"inTransit":32,"writes":3,"revision":2,"deliveries":[{"position":{"$pos":[10,0,2]},"delivered":64}]}}},
+    {"id":"simulate-old-box-save-behind-the-transfer-ledger","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:cobblestone","count":63},
+    {"id":"resume-revised-task","op":"transferResume"},
+    {"id":"reopen-rechecks-the-archived-box-before-writing","op":"transferProgress","withinTicks":700,"expect":{"state":"paused","progress":{"delivered":64,"inTransit":32,"writes":3},"lastResult":{"receipt":{"code":"TRANSFER_SAVED_SLOT_CHANGED"}}}},
+    {"id":"new-box-remains-empty-while-old-box-disagrees","op":"slot","pos":[2,0,9],"slot":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"restore-the-original-delivery-snapshot","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"resume-after-old-delivery-is-verifiable","op":"transferResume"},
+    {"id":"complete-with-destination-ledger","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","progress":{"delivered":96,"inTransit":0,"writes":4,"deliveries":[{"position":{"$pos":[10,0,2]},"delivered":64},{"position":{"$pos":[2,0,9]},"delivered":32}]}}},
+    {"id":"old-box-keeps-first-delivery","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"old-box-received-no-second-load","op":"slot","pos":[10,0,2],"slot":1,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"new-box-has-exact-remainder","op":"slot","pos":[2,0,9],"slot":0,"expect":{"item":"minecraft:cobblestone","count":32}},
+    {"id":"original-items-untouched","op":"packSlot","slot":0,"expect":{"item":"minecraft:cobblestone","count":16}},
+    {"id":"cargo-slot-cleared","op":"packSlot","slot":9,"expect":{"item":"minecraft:air","count":0}}
+  ]
+}

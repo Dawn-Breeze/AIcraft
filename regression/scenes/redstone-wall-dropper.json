@@ -1,0 +1,18 @@
+{
+  "id":"redstone-wall-dropper",
+  "start":[3,0,5],
+  "blocks":[{"pos":[6,0,5],"block":"minecraft:dropper"},{"pos":[6,1,8],"block":"minecraft:stone"}],
+  "inventory":[{"slot":0,"item":"minecraft:stone_button","count":2},{"slot":1,"item":"minecraft:redstone_torch","count":2}],
+  "steps":[
+    {"id":"stock-dropper","op":"setSlot","pos":[6,0,5],"slot":4,"item":"minecraft:diamond","count":2},
+    {"id":"mount-button-on-dropper-west-face","op":"call","tool":"build.place_on","args":{"support":{"$pos":[6,0,5]},"supportBlock":"minecraft:dropper","face":"west","item":"minecraft:stone_button","facing":"west","properties":{"face":"wall"}},"timeoutTicks":200,"expect":{"state":"verified"}},
+    {"id":"verify-button-block-orientation","op":"block","pos":[5,0,5],"expect":{"block":"minecraft:stone_button","properties":{"face":"wall","facing":"west","powered":"false"}}},
+    {"id":"verify-one-button-consumed","op":"packSlot","slot":0,"expect":{"item":"minecraft:stone_button","count":1}},
+    {"id":"press-button","op":"call","tool":"redstone.press","args":{"pos":{"$pos":[5,0,5]}},"timeoutTicks":120,"expect":{"state":"verified","evidence":{"initial":"false","actual":"true","clicks":1}}},
+    {"id":"verify-dropper-fired-once","op":"slot","pos":[6,0,5],"slot":4,"withinTicks":35,"expect":{"item":"minecraft:diamond","count":1}},
+    {"id":"verify-dispensed-item","op":"groundItems","from":[4,0,2],"to":[8,1,5],"item":"minecraft:diamond","withinTicks":20,"expect":{"count":1}},
+    {"id":"mount-redstone-torch-on-wall","op":"call","tool":"build.place_on","args":{"support":{"$pos":[6,1,8]},"face":"west","item":"minecraft:redstone_torch","facing":"west"},"timeoutTicks":200,"expect":{"state":"verified"}},
+    {"id":"verify-wall-torch-block-orientation","op":"block","pos":[5,1,8],"expect":{"block":"minecraft:redstone_wall_torch","properties":{"facing":"west","lit":"true"}}},
+    {"id":"verify-one-torch-consumed","op":"packSlot","slot":1,"expect":{"item":"minecraft:redstone_torch","count":1}}
+  ]
+}

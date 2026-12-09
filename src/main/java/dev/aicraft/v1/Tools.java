@@ -86,8 +86,8 @@ final class Tools {
                     int amount = integer(args.get("amount"),"amount",1,64);
                     return Work.immediate(() -> PortableStorage.of(body.player().getInventory()).move(body.player(),pocket,direction.equals("store"),packSlot,slot,amount));
                 });
-        register(TransferWork.TOOL, "在机器人当前维度的两个普通箱子、陷阱箱或木桶间定量搬运。from、to 为 [x,y,z]，amount 为总数量（1..100000）。指定 item 或 components。作业自行往返、核对交付，支持暂停和恢复。只有该搬运就是用户委托的全部内容才传 finishGoal=true。",
-                "from to amount", "item components finishGoal", (body,args) -> { throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK"); });
+        register(TransferWork.TOOL, "在普通箱子、陷阱箱或木桶间定量搬运。from、to 为 [x,y,z]，可分别加 fromDimension、toDimension，缺省为机器人当前维度。主世界和下界可用已知门往返，末地支持同维度搬运。amount 为总数量（1..100000）。指定 item 或 components；作业核对交付，支持暂停和恢复。只有该搬运就是完整委托才传 finishGoal=true。",
+                "from to amount", "fromDimension toDimension item components finishGoal", (body,args) -> { throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK"); });
         register("inventory.take", "从容器取物品到背包。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时按 item 和可选 components 自动挑来源槽；也可以是 {row,column}，合成器按 3x3、箱子按 9 列解释。背包自动找同物品且组件相同的可叠加槽，否则第一个可用空槽。amount 1..64，item 指定物品 ID",
                 "amount", "pos entity slot item components", Tools::take);
         register("inventory.put", "把背包物品放进容器。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时自动挑第一个可放位置（跳过合成器禁用槽）；也可以是 {row,column}。来源自动挑匹配 item 和可选 components 的背包槽。放进被禁用的合成器槽会返回 SLOT_DISABLED。amount 1..64，item 建议指定",
@@ -165,11 +165,18 @@ final class Tools {
     Map<String, Object> describe(String id) {
         var tool = builtins.get(id);
         if (tool == null) return null;
-        return Map.of("description", tool.description(), "required", tool.required().stream().sorted().toList(),
-                "optional", tool.optional().stream().sorted().toList(),
-                "targetRule", id.equals(TransferWork.TOOL) ? "Provide from and to block positions in the worker's current dimension." :
-                        id.equals("inventory.inspect") ? "Omit both for own backpack. For a container provide pos or entity." :
-                        id.startsWith("inventory.") ? "Exactly one of pos=[x,y,z] or entity=UUID." : "");
+        String target = id.equals(TransferWork.TOOL) ? "Provide from/to positions and their respective dimensions when specified." :
+                id.equals("inventory.inspect") ? "Omit both for own backpack. For a container provide pos or entity." :
+                id.equals("inventory.wait_processing") ? "Provide the block position in the current dimension." :
+                id.startsWith("inventory.") ? "For a container provide one of pos=[x,y,z] in the current dimension or entity=UUID." : "";
+        var description = new LinkedHashMap<String,Object>();
+        description.put("description",tool.description());
+        description.put("required",tool.required().stream().sorted().toList());
+        description.put("optional",tool.optional().stream().sorted().toList());
+        description.put("targetRule",target);
+        if (tool.required().contains("slot") || tool.optional().contains("slot") || id.equals("inventory.move"))
+            description.put("slotAddressing","Bare index is zero-based. First slot by player order is {\"ordinal\":1}; row and column are one-based.");
+        return description;
     }
 
     boolean has(String id) { return builtins.containsKey(id); }

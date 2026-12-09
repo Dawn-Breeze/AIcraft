@@ -1,0 +1,21 @@
+{
+  "id":"planning-auto-budget",
+  "planningTest":true,
+  "start":[2,0,2],
+  "blocks":[{"pos":[4,0,2],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":0,"item":"minecraft:iron_ingot","count":3}],
+  "steps":[
+    {"id":"start-numbered-multi-stage-task","op":"planStart","instruction":"第一阶段把两个铁锭放进指定桶。第二阶段核对通往下界的路线。","updates":[]},
+    {"id":"allow-expensive-first-plan-only-once","op":"planReply","expectComplexity":"multi_stage_or_cross_dimension","providerError":"MODEL_INCOMPLETE_length"},
+    {"id":"reissue-truncated-request-on-routine-budget","op":"planReply","expectComplexity":"","expectShorterRetry":true,"reply":{"tool":"inventory.put","args":{"pos":{"$pos":[4,0,2]},"slot":0,"item":"minecraft:iron_ingot","amount":2},"checkpoint":"核对本次铁锭入库，再检查下界路线。"}},
+    {"id":"pin-verified-effect-and-remaining-step","op":"planContext","expectComplexity":"","expect":{"goal":{"checkpoint":"核对本次铁锭入库，再检查下界路线。","intentRevision":0},"completionEvidence":[{"tool":"inventory.put","intentRevision":0,"effect":{"moved":2}}]}},
+    {"id":"observe-one-new-route-blocker","op":"planReply","expectComplexity":"","reply":{"tool":"route.plan","args":{"pos":[80,70,8],"dimension":"minecraft:the_nether"}}},
+    {"id":"reason-on-first-time-this-route-is-blocked","op":"planReply","expectComplexity":"blocked_world_operation","expect":{"lastResult":{"receipt":{"code":"NO_KNOWN_CONNECTION"}}},"reply":{"tool":"route.plan","args":{"pos":[80,70,8],"dimension":"minecraft:the_nether","maxPearls":1}}},
+    {"id":"same-blocker-keeps-routine-budget","op":"planReply","expectComplexity":"","reply":{"tool":"route.plan","args":{"pos":[90,70,8],"dimension":"minecraft:the_nether"}}},
+    {"id":"another-destination-gets-a-second-escalation","op":"planReply","expectComplexity":"blocked_world_operation","reply":{"tool":"route.plan","args":{"pos":[100,70,8],"dimension":"minecraft:the_nether"}}},
+    {"id":"cap-escalations-and-revise-while-request-is-pending","op":"planRevise","expectComplexity":"","update":"目的地点改到主世界，先查看当前位置。","reply":{"checkpoint":"旧修订的结果应被忽略。"}},
+    {"id":"new-intent-revision-gets-one-new-first-plan","op":"planReply","expectComplexity":"intent_revised","expect":{"intentRevision":1},"reply":{"checkpoint":"先核对主世界当前位置。"}},
+    {"id":"subsequent-planning-in-revision-uses-routine-budget","op":"planPending","expectComplexity":"","expect":{"intentRevision":1,"checkpoint":"先核对主世界当前位置。"}},
+    {"id":"verify-deposit-was-not-repeated","op":"slot","pos":[4,0,2],"slot":0,"expect":{"item":"minecraft:iron_ingot","count":2}}
+  ]
+}

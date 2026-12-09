@@ -1,0 +1,29 @@
+{
+  "id":"transfer-defense-resume",
+  "fixture":"saved",
+  "transferTest":true,
+  "measureTransfer":true,
+  "start":[35,129,10],
+  "startDimension":"minecraft:the_nether",
+  "observer":[303,129,70],
+  "blocks":[
+    {"pos":[35,128,11],"dimension":"minecraft:the_nether","block":"minecraft:stone"},
+    {"pos":[35,129,11],"dimension":"minecraft:the_nether","block":"minecraft:barrel"},
+    {"pos":[297,128,72],"block":"minecraft:stone"},
+    {"pos":[297,129,72],"block":"minecraft:barrel"}
+  ],
+  "inventory":[{"slot":0,"item":"minecraft:diamond_sword","count":1}],
+  "steps":[
+    {"id":"load-first-stack","op":"setSlot","dimension":"minecraft:the_nether","pos":[35,129,11],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"load-second-stack","op":"setSlot","dimension":"minecraft:the_nether","pos":[35,129,11],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-real-transfer","op":"transferStart","args":{"from":[35,129,11],"fromDimension":"minecraft:the_nether","to":[297,129,72],"toDimension":"minecraft:overworld","item":"minecraft:cobblestone","amount":96}},
+    {"id":"observe-cargo-before-portal","op":"transferProgress","withinTicks":200,"expect":{"state":"active","robotDimension":"minecraft:the_nether","progress":{"delivered":0,"inTransit":64,"writes":1}}},
+    {"id":"spawn-zombie-targeting-cargo-carrier","op":"spawnThreat","dimension":"minecraft:the_nether","expect":{"dimension":"minecraft:the_nether","inTransit":64}},
+    {"id":"local-defense-takes-control-with-cargo","op":"transferCombat","withinTicks":50,"expect":{"state":"active","robotDimension":"minecraft:the_nether","defending":true,"progress":{"delivered":0,"inTransit":64,"writes":1}}},
+    {"id":"local-defense-beats-the-zombie","op":"transferCombat","withinTicks":260,"expect":{"state":"active","defending":false,"lastDefense":{"state":"verified","code":"OK","evidence":{"threat":"minecraft:zombie","defeats":1}},"progress":{"inTransit":64}}},
+    {"id":"confirm-both-batches-delivered-without-resume-command","op":"transferProgress","withinTicks":1700,"expect":{"state":"complete","robotDimension":"minecraft:overworld","progress":{"delivered":96,"inTransit":0,"writes":4,"deliveries":[{"position":[297,129,72],"dimension":"minecraft:overworld","delivered":96}]}}},
+    {"id":"verify-empty-nether-source","op":"itemCount","dimension":"minecraft:the_nether","pos":[35,129,11],"item":"minecraft:cobblestone","expect":{"count":0}},
+    {"id":"verify-overworld-destination","op":"itemCount","pos":[297,129,72],"item":"minecraft:cobblestone","expect":{"count":96}},
+    {"id":"verify-empty-cargo-inventory","op":"itemCount","item":"minecraft:cobblestone","expect":{"count":0}}
+  ]
+}

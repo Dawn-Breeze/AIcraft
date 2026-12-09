@@ -17,6 +17,8 @@ import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.DimensionArgument;
+import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -104,10 +106,19 @@ public final class AICraft implements ModInitializer {
                 .then(Commands.literal("urgent").then(Commands.argument("goal", StringArgumentType.greedyString())
                         .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.enqueue(owner,StringArgumentType.getString(ctx,"goal"),true)))))
                 .then(Commands.literal("stop").executes(ctx -> command(ctx.getSource(), Partner::stop)))
-                .then(Commands.literal("transfer").then(Commands.literal("amount")
-                        .then(Commands.argument("amount", IntegerArgumentType.integer(1,TransferWork.MAX_AMOUNT))
-                            .executes(ctx -> command(ctx.getSource(), (partner,player) ->
-                                partner.transferAmount(player,IntegerArgumentType.getInteger(ctx,"amount")))))))
+                .then(Commands.literal("transfer")
+                        .then(Commands.literal("amount").then(Commands.argument("amount",IntegerArgumentType.integer(1,TransferWork.MAX_AMOUNT))
+                                .executes(ctx -> command(ctx.getSource(),(partner,player) ->
+                                        partner.transferAmount(player,IntegerArgumentType.getInteger(ctx,"amount"))))))
+                        .then(Commands.literal("to").then(Commands.argument("pos",BlockPosArgument.blockPos())
+                                .executes(ctx -> command(ctx.getSource(),(partner,player) ->
+                                        partner.transferDestination(player,BlockPosArgument.getBlockPos(ctx,"pos"))))
+                                .then(Commands.argument("dimension",DimensionArgument.dimension())
+                                        .executes(ctx -> {
+                                            var level=DimensionArgument.getDimension(ctx,"dimension");
+                                            return command(ctx.getSource(),(partner,player) -> partner.transferDestination(player,
+                                                    BlockPosArgument.getBlockPos(ctx,"pos"),level));
+                                        })))))
                 .then(Commands.literal("new").then(Commands.argument("goal", StringArgumentType.greedyString())
                         .executes(ctx -> command(ctx.getSource(), (p, owner) -> p.newGoal(owner, StringArgumentType.getString(ctx,"goal"))))))
                 .then(Commands.literal("resume").executes(ctx -> command(ctx.getSource(), Partner::resume))

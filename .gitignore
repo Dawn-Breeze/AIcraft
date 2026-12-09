@@ -20,6 +20,7 @@ routes-v1.json
 
 # 本地凭据
 *.key
+key.txt
 .env
 .env.*
 !.env.example

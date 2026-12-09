@@ -1,0 +1,28 @@
+{
+  "id":"transfer-redirect-across-worlds",
+  "fixture":"saved",
+  "transferTest":true,
+  "start":[297,129,71],
+  "observer":[303,129,70],
+  "blocks":[
+    {"pos":[297,128,72],"block":"minecraft:stone"},
+    {"pos":[297,129,72],"block":"minecraft:barrel"},
+    {"pos":[298,128,72],"block":"minecraft:stone"},
+    {"pos":[298,129,72],"block":"minecraft:barrel"},
+    {"pos":[35,128,11],"dimension":"minecraft:the_nether","block":"minecraft:stone"},
+    {"pos":[35,129,11],"dimension":"minecraft:the_nether","block":"minecraft:barrel"}
+  ],
+  "inventory":[],
+  "steps":[
+    {"id":"stock-first-batch","op":"setSlot","pos":[297,129,72],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-batch","op":"setSlot","pos":[297,129,72],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-transfer-to-nether","op":"transferStart","args":{"from":[297,129,72],"fromDimension":"minecraft:overworld","to":[35,129,11],"toDimension":"minecraft:the_nether","item":"minecraft:cobblestone","amount":96}},
+    {"id":"wait-for-second-batch-back-in-overworld","op":"transferProgress","withinTicks":1400,"expect":{"state":"active","robotDimension":"minecraft:overworld","progress":{"delivered":64,"inTransit":32,"writes":3}}},
+    {"id":"redirect-in-transit-batch-to-overworld","op":"transferTo","pos":[298,129,72],"dimension":"minecraft:overworld","expect":{"progress":{"requestedDestinationDimension":"minecraft:overworld","revision":2,"delivered":64,"inTransit":32}}},
+    {"id":"verify-two-dimension-delivery-ledger","op":"transferProgress","withinTicks":800,"expect":{"state":"complete","robotDimension":"minecraft:overworld","progress":{"delivered":96,"inTransit":0,"writes":4,"deliveries":[{"position":[35,129,11],"dimension":"minecraft:the_nether","delivered":64},{"position":[298,129,72],"dimension":"minecraft:overworld","delivered":32}]}}},
+    {"id":"verify-source-emptied","op":"itemCount","pos":[297,129,72],"item":"minecraft:cobblestone","expect":{"count":0}},
+    {"id":"verify-original-nether-delivery-remains","op":"itemCount","dimension":"minecraft:the_nether","pos":[35,129,11],"item":"minecraft:cobblestone","expect":{"count":64}},
+    {"id":"verify-new-overworld-delivery","op":"itemCount","pos":[298,129,72],"item":"minecraft:cobblestone","expect":{"count":32}},
+    {"id":"verify-empty-pack","op":"itemCount","item":"minecraft:cobblestone","expect":{"count":0}}
+  ]
+}

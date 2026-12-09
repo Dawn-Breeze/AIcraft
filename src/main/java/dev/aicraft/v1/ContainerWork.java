@@ -216,8 +216,11 @@ final class ContainerWork implements Work {
     }
 
     static Storage storage(ServerPlayer actor, BlockPos pos) {
-        var world = actor.level();
-        var target = resolve(world, actor, pos, null, false);
+        return storage(actor.level(),pos);
+    }
+
+    static Storage storage(ServerLevel world,BlockPos pos) {
+        var target = resolve(world, null, pos, null, false);
         String error = target.error;
         if (error == null && !Set.of("minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel").contains(target.kind))
             error = "TRANSFER_STORAGE_UNSUPPORTED";
@@ -463,6 +466,9 @@ final class ContainerWork implements Work {
         if (value.isJsonNull()) throw new IllegalArgumentException("SLOT_REQUIRED " + name);
         if (value.isJsonObject()) {
             var address = value.getAsJsonObject();
+            if (address.keySet().equals(Set.of("ordinal"))) {
+                return intValue(address.get("ordinal"), name + ".ordinal", 1, pack ? BACKPACK_SIZE : size) - 1;
+            }
             if (!address.keySet().equals(Set.of("row", "column"))) throw new IllegalArgumentException("SLOT_EXPECTED_ROW_COLUMN " + name);
             int total = pack ? 27 : size;
             int width = gridWidth(pack, size);

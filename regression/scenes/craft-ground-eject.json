@@ -1,0 +1,16 @@
+{
+  "id":"craft-ground-eject",
+  "start":[2,0,2],
+  "blocks":[{"pos":[3,0,2],"block":"minecraft:crafting_table"}],
+  "inventory":[{"slot":0,"item":"minecraft:oak_planks","count":3}],
+  "steps":[
+    {"id":"drop-first-feed-stack","op":"drop","pos":[2,0,3],"item":"minecraft:oak_log","count":8,"delay":6},
+    {"id":"drop-second-feed-stack","op":"drop","pos":[1,0,2],"item":"minecraft:oak_log","count":12,"delay":6},
+    {"id":"drop-unrelated-item","op":"drop","pos":[2,0,1],"item":"minecraft:diamond","count":1,"delay":32767},
+    {"id":"craft-and-eject-80-planks","op":"call","tool":"craft.execute","args":{"pos":{"$pos":[3,0,2]},"output":"minecraft:oak_planks","amount":80,"delivery":"drop","pickup":true,"idleTicks":60},"timeoutTicks":180,"expect":{"state":"verified","evidence":{"crafted":80,"ejected":80,"stored":0,"pickedUpIngredients":20}}},
+    {"id":"verify-real-output-entities","op":"groundItems","from":[0,-1,0],"to":[10,2,9],"item":"minecraft:oak_planks","expect":{"count":80}},
+    {"id":"verify-original-planks-stayed-in-pack","op":"itemCount","item":"minecraft:oak_planks","expect":{"count":3}},
+    {"id":"verify-feed-consumed","op":"groundItems","from":[0,-1,0],"to":[10,2,9],"item":"minecraft:oak_log","expect":{"count":0}},
+    {"id":"verify-no-foreign-item-consumed","op":"groundItems","from":[0,-1,0],"to":[10,2,9],"item":"minecraft:diamond","expect":{"count":1}}
+  ]
+}

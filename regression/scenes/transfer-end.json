@@ -1,0 +1,21 @@
+{
+  "id":"transfer-end",
+  "fixture":"saved",
+  "transferTest":true,
+  "start":[258,180,258],
+  "startDimension":"minecraft:the_end",
+  "observer":[303,129,70],
+  "platforms":[{"dimension":"minecraft:the_end","from":[256,179,256],"to":[267,179,267]}],
+  "blocks":[
+    {"pos":[257,180,258],"dimension":"minecraft:the_end","block":"minecraft:barrel"},
+    {"pos":[265,180,258],"dimension":"minecraft:the_end","block":"minecraft:barrel"}
+  ],
+  "inventory":[],
+  "steps":[
+    {"id":"stock-end-source","op":"setSlot","dimension":"minecraft:the_end","pos":[257,180,258],"slot":0,"item":"minecraft:cobblestone","count":12},
+    {"id":"reject-cross-end-before-picking-up-items","op":"transferStart","expectRejection":true,"args":{"from":[257,180,258],"fromDimension":"minecraft:the_end","to":[265,180,258],"toDimension":"minecraft:overworld","item":"minecraft:cobblestone","amount":12},"expect":{"rejected":"末地暂只支持同维度搬运"}},
+    {"id":"start-local-end-transfer","op":"transferStart","args":{"from":[257,180,258],"fromDimension":"minecraft:the_end","to":[265,180,258],"toDimension":"minecraft:the_end","item":"minecraft:cobblestone","amount":12}},
+    {"id":"record-the-end-in-both-endpoints-and-delivery","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","robotDimension":"minecraft:the_end","progress":{"fromDimension":"minecraft:the_end","toDimension":"minecraft:the_end","delivered":12,"deliveries":[{"position":[265,180,258],"dimension":"minecraft:the_end","delivered":12}]}}},
+    {"id":"verify-local-end-delivery","op":"slot","dimension":"minecraft:the_end","pos":[265,180,258],"slot":0,"expect":{"item":"minecraft:cobblestone","count":12}}
+  ]
+}

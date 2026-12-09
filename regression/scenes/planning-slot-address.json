@@ -1,0 +1,17 @@
+{
+  "id":"planning-slot-address",
+  "planningTest":true,
+  "start":[2,0,2],
+  "blocks":[{"pos":[4,0,2],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":0,"item":"minecraft:iron_ingot","count":3}],
+  "steps":[
+    {"id":"start-player-ordinal","op":"planStart","instruction":"这是多阶段任务。第一阶段把 2 个铁锭放到木桶 [6,250,4] 的第一个格子。第二阶段做进一步核对。","updates":[]},
+    {"id":"try-action-in-unexpected-dimension","op":"planReply","expectComplexity":"multi_stage_or_cross_dimension","reply":{"tool":"inventory.put","args":{"pos":{"$pos":[4,0,2]},"amount":2,"item":"minecraft:iron_ingot","dimension":"minecraft:the_nether","slot":1}}},
+    {"id":"verify-wrong-dimension-did-not-write","op":"slot","pos":[4,0,2],"slot":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"retry-with-redundant-current-dimension-and-ordinal-as-index","op":"planReply","expect":{"lastError":{"reason":"LOCAL_TOOL_DIMENSION_MISMATCH minecraft:overworld"}},"reply":{"tool":"inventory.put","args":{"pos":{"$pos":[4,0,2]},"amount":2,"item":"minecraft:iron_ingot","dimension":"minecraft:overworld","slot":1}}},
+    {"id":"offer-eligible-receipt-for-completion","op":"planPending","expectCompletionTool":"inventory.put","expect":{"lastResult":{"tool":"inventory.put","receipt":{"state":"verified","evidence":{"to":{"slot":0}}}}}},
+    {"id":"first-physical-slot-was-written","op":"slot","pos":[4,0,2],"slot":0,"expect":{"item":"minecraft:iron_ingot","count":2}},
+    {"id":"second-physical-slot-remained-empty","op":"slot","pos":[4,0,2],"slot":1,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"preserve-remainder","op":"itemCount","item":"minecraft:iron_ingot","expect":{"count":1}}
+  ]
+}

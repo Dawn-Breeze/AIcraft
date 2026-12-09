@@ -29,6 +29,15 @@ final class RouteTravel implements Work {
     private int pearls, elapsed, attempts;
     private boolean crossing, fired;
     private boolean settled;
+    private boolean containerGoal;
+    private RouteBook.Plan initialPlan;
+
+    static RouteTravel toContainer(RouteBook book,RobotBody body,RouteBook.Point goal,RouteBook.Plan plan) {
+        var route=new RouteTravel(book,body,goal,0);
+        route.containerGoal=true;
+        route.initialPlan=plan;
+        return route;
+    }
 
     RouteTravel(RouteBook book,RobotBody body,RouteBook.Point goal,int pearls) {
         this(book,body,goal,pearls,null);
@@ -49,21 +58,22 @@ final class RouteTravel implements Work {
         if (actor.containerMenu!=actor.inventoryMenu) return failed("MENU_BUSY");
         if (edge==null) {
             if (actor.onGround() && goal.dimension().equals(WorldAccess.dimension(actor.level()))
-                    && actor.blockPosition().equals(walkingGoal(goal)) && PortalCrossing.safe(actor,actor.blockPosition())) {
+                    && reachedDestination(actor) && PortalCrossing.safe(actor,actor.blockPosition())) {
                 book.verifiedLegacyFeet(goal,actor);
                 recordTrip("complete","OK");
                 settled=true;
                 return Receipt.verified(progress());
             }
             if (reached!=null && !matches(reached,8)) reached=null;
-            var plan=book.plan(body,goal,pearls,excluded,reached);
-            if ((plan==null || plan.edges().isEmpty()) && reached!=null) plan=book.plan(body,goal,pearls,excluded,null);
+            var plan=initialPlan==null ? plan(reached) : initialPlan;
+            initialPlan=null;
+            if ((plan==null || plan.edges().isEmpty()) && reached!=null) plan=plan(null);
             if (plan==null || plan.edges().isEmpty() || attempts++>=128) return failed("NO_REACHABLE_ROUTE");
             edge=plan.edges().getFirst();
             legStart=RouteBook.location(actor);
             var end=edge.to().equals(goal.id())?goal:book.point(edge.to());
             if (edge.mode().equals("walk")) {
-                if(!startWalk(walkingGoal(end))) return rejectLeg("NO_LOADED_WALK_PREFIX",Map.of("target",end.feet()));
+                if(!startWalk(end)) return rejectLeg("NO_LOADED_WALK_PREFIX",Map.of("target",end.feet()));
             } else if (edge.mode().equals("nether")) {
                 priorPortal=body.latestPortal();
                 var start=book.point(edge.from());
@@ -101,9 +111,9 @@ final class RouteTravel implements Work {
             if (result==null) return null;
             if (!result.state().equals("verified")) return rejectLeg(result.code(),result.evidence());
             var end=edge.to().equals(goal.id())?goal:book.point(edge.to());
-            if (body.player().blockPosition().equals(walkingGoal(end))) return finishLeg();
+            if (touch(end) ? reachedDestination(body.player()) : body.player().blockPosition().equals(walkingGoal(end))) return finishLeg();
             navigation.cancel();
-            return elapsed<12000 && startWalk(walkingGoal(end)) ? null : rejectLeg("NO_NEXT_WALK_PREFIX",result.evidence());
+            return elapsed<12000 && startWalk(end) ? null : rejectLeg("NO_NEXT_WALK_PREFIX",result.evidence());
         }
         var start=book.point(edge.from());
         if (crossing && (!fromDimension.equals(WorldAccess.dimension(actor.level())) ||
@@ -182,11 +192,20 @@ final class RouteTravel implements Work {
         }
         return end.pos();
     }
-    private boolean startWalk(BlockPos goalPos) {
+    private RouteBook.Plan plan(RouteBook.Point arrived) {
+        return containerGoal ? book.transferPlan(body,goal,excluded,arrived) : book.plan(body,goal,pearls,excluded,arrived);
+    }
+    private boolean touch(RouteBook.Point point) { return containerGoal && point.id().equals(goal.id()); }
+    private boolean reachedDestination(net.minecraft.server.level.ServerPlayer actor) {
+        return containerGoal ? actor.isWithinBlockInteractionRange(goal.pos(),0) : actor.blockPosition().equals(walkingGoal(goal));
+    }
+    private boolean startWalk(RouteBook.Point point) {
+        var goalPos=touch(point) ? point.pos() : walkingGoal(point);
         var actor=body.player();
         var current=actor.blockPosition();
         if(current.distSqr(goalPos)<=224*224) {
-            navigation=new Navigation(body,goalPos,Navigation.Mode.FEET,null).exploreFrontier().traversalOnly();
+            var mode=touch(point) ? Navigation.Mode.TOUCH : Navigation.Mode.FEET;
+            navigation=new Navigation(body,goalPos,mode,null).exploreFrontier().traversalOnly();
             return true;
         }
         var delta=Vec3.atBottomCenterOf(goalPos).subtract(actor.position()).normalize();
@@ -242,6 +261,7 @@ final class RouteTravel implements Work {
         return null;
     }
     private Receipt rejectLeg(String code,Object evidence) {
+        if (edge.mode().equals("nether") && code.equals("PORTAL_BLOCK_CHANGED")) book.missingNetherPortal(edge.from());
         var detail=new LinkedHashMap<String,Object>();
         if (evidence instanceof Map<?,?> map) for (String key : List.of("target","feet","blocker","unloadedChunks","portal","dimension")) {
             if (map.containsKey(key)) detail.put(key,map.get(key));

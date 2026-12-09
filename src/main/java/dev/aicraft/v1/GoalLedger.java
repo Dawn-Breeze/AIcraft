@@ -27,6 +27,8 @@ final class GoalLedger {
         publish();
     }
     String id() { return goal.get("id").getAsString(); }
+    int revision() { return goal.getAsJsonArray("updates").size(); }
+    int revision(String id) { return id.equals(id()) ? revision() : queued(id).getAsJsonArray("updates").size(); }
     String state() { return goal == null ? "idle" : goal.get("state").getAsString(); }
     boolean finished() { return state().equals("complete") || state().equals("cancelled"); }
     boolean queuePaused() { return goal!=null && goal.has("queuePaused"); }
@@ -113,6 +115,14 @@ final class GoalLedger {
         if (task.has("question")) update.add("answerTo", task.remove("question"));
         var updates = task.getAsJsonArray("updates");
         updates.add(update);
+        var checkpoint=task.remove("checkpoint");
+        if (checkpoint!=null) {
+            var previous=new JsonObject();
+            previous.addProperty("revision",updates.size()-1);
+            previous.add("text",checkpoint);
+            task.add("previousCheckpoint",previous);
+        }
+        task.remove("lastError");
         if (task.get("state").getAsString().equals("waiting_input"))
             task.addProperty("state", current ? "active" : task.has("priority") ? "urgent" : "queued");
         task.addProperty("unreadUpdate", true);

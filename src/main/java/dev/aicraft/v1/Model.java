@@ -1,6 +1,8 @@
 package dev.aicraft.v1;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -17,10 +19,11 @@ import net.fabricmc.loader.api.FabricLoader;
 
 final class Model {
     static final String ID = "deepseek-flash";
+    private static final String GO_MODEL = "deepseek-v4.1-flash";
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     record Config(boolean go,String model,String thinking,String effort,boolean jsonMode) {}
     private static Path configFile() { return FabricLoader.getInstance().getConfigDir().resolve("aicraft-model.json"); }
-    private static Config defaults(boolean go) { return new Config(go,go?"kimi-k3":ID,"off","high",!go); }
+    private static Config defaults(boolean go) { return new Config(go,go?GO_MODEL:ID,"off","high",true); }
     private static String provider(boolean go) { return go ? "opencode-go" : "deepseek"; }
     private static com.google.gson.JsonObject settings() throws java.io.IOException {
         Path path=configFile();
@@ -35,13 +38,13 @@ final class Model {
         } catch(java.io.IOException ex) { throw new IllegalStateException("MODEL_CONFIG_UNREADABLE",ex); }
     }
     private static Config readConfig(com.google.gson.JsonObject settings,boolean go) {
-            String model=(go || settings.has("model")) ? Tools.string(settings,"model",128) : ID;
+            String model=settings.has("model") ? Tools.string(settings,"model",128) : go?GO_MODEL:ID;
             if(go && model.startsWith("opencode-go/")) model=model.substring("opencode-go/".length());
             String thinking=settings.has("thinking")?Tools.string(settings,"thinking",8):"off";
             String effort=settings.has("effort")?Tools.string(settings,"effort",8):"high";
             if(!Set.of("off","auto","on").contains(thinking) || !Set.of("low","high","max").contains(effort))
                 throw new IllegalArgumentException("INVALID_MODEL_THINKING_CONFIGURATION");
-            boolean jsonMode=settings.has("jsonMode")?Tools.bool(settings,"jsonMode"):!go;
+            boolean jsonMode=settings.has("jsonMode")?Tools.bool(settings,"jsonMode"):!go || model.equals(GO_MODEL);
             return new Config(go,model,thinking,effort,jsonMode);
     }
     static Config currentConfig() { return config(); }
@@ -107,7 +110,19 @@ final class Model {
         catch (java.io.IOException e) { throw new IllegalStateException("MODEL_KEY_UNREADABLE", e); }
     }
 
-    record Request(CompletableFuture<String> result,Map<String,Object> metadata) {}
+    record Reply(String content,Map<String,Object> usage) {}
+    record Request(CompletableFuture<Reply> result,Map<String,Object> metadata) {}
+    interface Planner {
+        boolean available();
+        Request request(List<Map<String,String>> messages,String task,String complexity,boolean shorterRetry);
+    }
+    static final Planner LIVE_PLANNER=new Planner() {
+        @Override public boolean available() { return !key().isBlank(); }
+        @Override public Request request(List<Map<String,String>> messages,String task,String complexity,boolean shorterRetry) {
+            return Model.request(messages,task,complexity,shorterRetry);
+        }
+    };
+
     static Request request(List<Map<String, String>> messages,String session,String complexity,boolean shorterRetry) {
         var cfg=config();
         boolean deep=cfg.thinking.equals("on") || cfg.thinking.equals("auto") && !complexity.isEmpty() && !shorterRetry;
@@ -116,7 +131,7 @@ final class Model {
     }
 
     static CompletableFuture<String> routeMessage(List<Map<String,String>> messages,String session) {
-        return request(config(),messages,session,"message_routing",false,384,8).result();
+        return request(config(),messages,session,"message_routing",false,384,8).result().thenApply(Reply::content);
     }
 
     private static Request request(Config cfg,List<Map<String,String>> messages,String session,
@@ -129,6 +144,7 @@ final class Model {
         if(cfg.jsonMode) payload.put("response_format",Map.of("type","json_object"));
         if(!cfg.go) payload.put("thinking",Map.of("type",deep?"enabled":"disabled"));
         if(deep) payload.put("reasoning_effort",cfg.effort);
+        else if(cfg.go && cfg.model.equals(GO_MODEL)) payload.put("reasoning_effort","none");
         var builder=HttpRequest.newBuilder(URI.create(cfg.go ?
                     "https://opencode.ai/inference/go/openai/v1/chat/completions":"https://api.deepseek.com/chat/completions"))
                 .timeout(Duration.ofSeconds(timeout)).header("Authorization","Bearer "+key(cfg))
@@ -137,15 +153,35 @@ final class Model {
         var request=builder.POST(HttpRequest.BodyPublishers.ofString(AICraft.JSON.toJson(payload))).build();
         var result=HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
             if (response.statusCode() != 200) throw new IllegalStateException("HTTP_" + response.statusCode());
-            var choice = JsonParser.parseString(response.body()).getAsJsonObject().getAsJsonArray("choices").get(0).getAsJsonObject();
+            var document = JsonParser.parseString(response.body()).getAsJsonObject();
+            var choice = document.getAsJsonArray("choices").get(0).getAsJsonObject();
             if (!"stop".equals(choice.get("finish_reason").getAsString()))
                 throw new IllegalStateException("MODEL_INCOMPLETE_"+choice.get("finish_reason").getAsString());
-            String content=Tools.string(choice.getAsJsonObject("message"), "content", 30_000);
-            if(content.startsWith("```json") && content.endsWith("```")) return content.substring(7,content.length()-3).strip();
-            return content;
+            var message = choice.getAsJsonObject("message");
+            String content=Tools.string(message, "content", 30_000);
+            if(content.startsWith("```json") && content.endsWith("```")) content=content.substring(7,content.length()-3).strip();
+            return new Reply(content,usage(document,message));
         });
         return new Request(result,Map.of("provider",provider(cfg.go),"model",cfg.model,
                 "thinkingMode",cfg.thinking,"thinkingRequested",deep,"effort",deep?cfg.effort:"off",
-                "complexity",complexity));
+                "complexity",complexity,"jsonMode",cfg.jsonMode,"maxTokens",tokens));
+    }
+
+    private static Map<String,Object> usage(JsonObject response,JsonObject message) {
+        var result = new LinkedHashMap<String,Object>();
+        if (response.get("usage") instanceof JsonObject counts) {
+            addTokenCount(result,counts,"prompt_tokens","inputTokens");
+            addTokenCount(result,counts,"completion_tokens","outputTokens");
+            if (counts.get("completion_tokens_details") instanceof JsonObject details)
+                addTokenCount(result,details,"reasoning_tokens","reasoningTokens");
+        }
+        boolean reasoning = message.get("reasoning_content") instanceof JsonPrimitive content
+                && content.isString() && !content.getAsString().isBlank();
+        result.put("reasoningReturned",reasoning || result.get("reasoningTokens") instanceof Number count && count.longValue() > 0);
+        return Map.copyOf(result);
+    }
+
+    private static void addTokenCount(Map<String,Object> usage,JsonObject counts,String source,String output) {
+        if (counts.get(source) instanceof JsonPrimitive count && count.isNumber()) usage.put(output,count.getAsLong());
     }
 }

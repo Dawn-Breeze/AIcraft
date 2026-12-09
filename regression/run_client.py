@@ -1,0 +1,174 @@
+"""Launch an isolated Windows Fabric client against a regression world copy."""
+
+import argparse
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import mkdtemp
+from time import perf_counter
+
+from run import archive, fingerprint, prepare, read_json, write_json
+
+
+REPO = Path(__file__).resolve().parent.parent
+DEFAULT_PROFILE = "26.3-Fabric 0.20.1"
+DEFAULT_JAVA = Path(os.environ.get("APPDATA", ".")) / ".minecraft/runtime/java-runtime-epsilon/bin/java.exe"
+DEFAULT_GO_MODEL = "deepseek-v4.1-flash"
+
+
+@dataclass(frozen=True)
+class OpenCodeGo:
+    key_file: Path
+    model: str
+    thinking: str
+    json_mode: bool
+
+    def credential(self):
+        key = self.key_file.read_text(encoding="utf-8-sig").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{8,512}", key):
+            raise ValueError("密钥文件应只包含一个 OpenCode Go API 密钥。")
+        return key
+
+
+class RegressionClient:
+    def __init__(self, minecraft, profile, java, timeout):
+        self.minecraft = minecraft.resolve()
+        self.profile = profile
+        self.java = java.resolve(strict=True)
+        self.timeout = timeout
+        directory = self.minecraft / "versions" / profile
+        self.version = read_json(directory / f"{profile}.json")
+        self.template = directory / "saves/wtest"
+        api = sorted((directory / "mods").glob("fabric-api-*.jar"))
+        if len(api) != 1:
+            raise ValueError("测试配置的 mods 目录应有一份 Fabric API。")
+        version = read_json(REPO / "src/main/resources/fabric.mod.json")["version"]
+        self.jars = (api[0], REPO / f"build/libs/aicraft-{version}.jar",
+                     REPO / f"build/libs/aicraft-regression-{version}.jar")
+        self.fingerprints = {jar.name: fingerprint(jar) for jar in self.jars}
+        libraries = []
+        for library in self.version["libraries"]:
+            path = library.get("downloads", {}).get("artifact", {}).get("path")
+            if not path:
+                group, name, release, *classifier = library["name"].split(":")
+                stem = f"{group.replace('.', '/')}/{name}/{release}/{name}-{release}"
+                path = stem + ("-" + classifier[0] if classifier else "") + ".jar"
+            resolved = self.minecraft / "libraries" / path
+            if resolved.is_file():
+                libraries.append(str(resolved))
+        libraries.append(str((directory / f"{profile}.jar").resolve(strict=True)))
+        self.classpath = os.pathsep.join(libraries)
+
+    def run(self, template, scene, seed_routes=False, live=None):
+        if (read_json(scene).get("liveModelTest") is True) != (live is not None):
+            raise ValueError("实时模型配置与用例的 liveModelTest 不一致。")
+        instance = Path(mkdtemp(prefix="test-client-", dir=REPO / "build"))
+        for name in ("mods", "saves", "natives"):
+            (instance / name).mkdir()
+        for jar in self.jars:
+            copied = instance / "mods" / jar.name
+            shutil.copy2(jar, copied)
+            if fingerprint(copied) != self.fingerprints[jar.name]:
+                raise RuntimeError(f"测试期间 JAR 已发生变化 · {jar.name}")
+        world = prepare(template, instance / "saves", scene)
+        if seed_routes:
+            (world / "aicraft").mkdir()
+            shutil.copy2(template / "aicraft/routes-v1.json", world / "aicraft/routes-v1.json")
+        (instance / "options.txt").write_text(
+            "pauseOnLostFocus:false\nrenderDistance:5\nsimulationDistance:5\nmaxFps:30\n", encoding="utf-8")
+        if live is not None:
+            (instance / "config").mkdir()
+            write_json(instance / "config/aicraft-model.json", {"provider": "opencode-go", "model": live.model,
+                                                               "thinking": live.thinking, "jsonMode": live.json_mode})
+        natives = instance / "natives"
+        command = [str(self.java), "-Xmx3G", "--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED",
+                   f"-Djava.library.path={natives}", f"-Dorg.lwjgl.system.SharedLibraryExtractPath={natives}",
+                   "-Daicraft.regression.autorun=true", "-Dminecraft.launcher.brand=aicraft-regression",
+                   "-cp", self.classpath, "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                   "--username", "AICraftQA", "--uuid", "c7ef4c36-a219-4cee-b96b-30ef333ccbca", "--accessToken", "0",
+                   "--version", self.profile, "--gameDir", str(instance), "--assetsDir", str(self.minecraft / "assets"),
+                   "--assetIndex", str(self.version["assetIndex"]["id"]), "--clientId", "0", "--xuid", "0",
+                   "--userType", "legacy", "--versionType", "test", "--width", "854", "--height", "480",
+                   "--quickPlaySingleplayer", world.name]
+        control = world / "aicraft-regression"
+        result, restart = control / "result.json", control / "restart.json"
+        redact = set()
+        start = perf_counter()
+        for attempt in range(6):
+            prior_restart = restart.read_bytes() if restart.is_file() else None
+            env = os.environ.copy()
+            for name in ("OPENCODE_API_KEY", "DEEPSEEK_API_KEY"):
+                env.pop(name, None)
+            if live is not None:
+                key = live.credential()
+                env["OPENCODE_API_KEY"] = key
+                redact.add(key.encode("utf-8"))
+            with (instance / f"client-console-{attempt + 1}.log").open("wb") as log:
+                try:
+                    client = subprocess.run(command, cwd=instance, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=self.timeout)
+                except subprocess.TimeoutExpired as error:
+                    raise RuntimeError(f"客户端启动或运行超时 · {instance}") from error
+            if result.is_file():
+                break
+            # An unchanged restart marker or no started marker means the client failed before executing the next step.
+            if not restart.is_file() and (control / "started").is_file():
+                break
+            if restart.is_file() and restart.read_bytes() != prior_restart:
+                print("已保存并重开本轮测试世界", flush=True)
+        if not result.is_file():
+            raise RuntimeError(f"客户端退出码 {client.returncode}，缺少结果 · {instance}")
+        wall_seconds = perf_counter() - start
+        out = REPO / "build/regression-results"
+        archive(world, out, redact)
+        return out / read_json(result)["run"], wall_seconds, instance, attempt + 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenes", nargs="+", type=Path)
+    parser.add_argument("--template", type=Path, help="已退出的基准存档，默认使用 wtest")
+    parser.add_argument("--minecraft", type=Path, default=REPO.parent / ".minecraft")
+    parser.add_argument("--profile", default=DEFAULT_PROFILE)
+    parser.add_argument("--java", type=Path, default=DEFAULT_JAVA)
+    parser.add_argument("--timeout", type=int, help="每次启动的最长秒数，模型用例默认 900，其他默认 150")
+    parser.add_argument("--seed-routes", action="store_true", help="把基准存档的已知路线复制给用例")
+    parser.add_argument("--opencode-key-file", type=Path, help="每次启动从该文件读取单行密钥")
+    parser.add_argument("--model", default=DEFAULT_GO_MODEL)
+    parser.add_argument("--thinking", choices=("off", "auto", "on"), default="auto")
+    parser.add_argument("--json-mode", action=argparse.BooleanOptionalAction,
+                        help="向 OpenCode Go 请求 JSON 响应格式，DeepSeek V4.1 Flash 默认开启")
+    args = parser.parse_args()
+    if args.timeout is not None and args.timeout < 1:
+        parser.error("超时必须为正整数。")
+    json_mode = args.json_mode if args.json_mode is not None else args.model.removeprefix("opencode-go/") == DEFAULT_GO_MODEL
+    live = OpenCodeGo(args.opencode_key_file, args.model, args.thinking, json_mode) if args.opencode_key_file else None
+    client = RegressionClient(args.minecraft, args.profile, args.java, args.timeout or (900 if live else 150))
+    template = (args.template or client.template).resolve(strict=True)
+    failures = 0
+    for scene in args.scenes:
+        print(scene, flush=True)
+        try:
+            out, seconds, _, _ = client.run(template, scene, seed_routes=args.seed_routes, live=live)
+            result = read_json(out / "result.json")
+            audit = read_json(out / "live-model.json") if live else None
+            status = audit["status"] if audit else result["status"]
+            print(f'{result["scene"]} · {status} · {len(result["steps"])} 步 · {result["elapsedTicks"]} 刻'
+                  f' · 客户端 {seconds:.1f} 秒', flush=True)
+            if status != "passed":
+                failures += 1
+                if result["status"] != "passed":
+                    print(f'{result.get("failedStep", "")} · {result.get("reason", "")}', flush=True)
+                for issue in audit["issues"] if audit else ():
+                    print(issue, flush=True)
+        except (OSError, RuntimeError, ValueError) as error:
+            print(error, flush=True)
+            failures += 1
+    return int(failures > 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

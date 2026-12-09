@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from statistics import median
 import struct
 from uuid import uuid4
 
@@ -201,7 +202,74 @@ def prepare(template, saves, scene_file):
     return destination
 
 
-def archive(save, out):
+def live_model_report(scene, result, events):
+    by_task = {}
+    for row in events:
+        by_task.setdefault(row.get("task"), []).append(row)
+    labels = result.get("liveTasks", {})
+    coverage, issues = {}, []
+    for label, check in scene.get("liveExpect", {}).items():
+        task = by_task.get(labels.get(label), []) if label in labels else []
+        requests = [r["data"] for r in task if r["kind"] == "model/request"]
+        replies = [r["data"] for r in task if r["kind"] == "model/result"]
+        decisions = [r["data"] for r in task if r["kind"] == "model/decision"]
+        thinking_requests = sum(r.get("thinkingRequested") is True for r in requests)
+        request_modes = {r["requestId"]: r.get("thinkingRequested") for r in requests}
+        ordinary = [r for r in replies if r["received"] and request_modes.get(r["requestId"]) is False]
+        reasoning_replies = sum(r.get("reasoningReturned") is True for r in replies)
+        calls = [r for r in task if r["kind"] == "tool/call"]
+        tools = [r["data"]["tool"] for r in task if r["kind"] == "tool/result"
+                 and r["data"]["receipt"]["state"] == "verified"]
+        terminal = [r for r in task if r["kind"] in {"goal/completed", "goal/cancelled"}]
+        terminal_kind = terminal[-1]["kind"] if terminal else None
+        if label not in labels or terminal_kind != check.get("terminal"):
+            issues.append(f"{label}: unexpected terminal event {terminal_kind}")
+        if terminal_kind == "goal/cancelled" and any(r["seq"] > terminal[-1]["seq"] for r in calls):
+            issues.append(f"{label}: new tool call after cancellation")
+        if (len(requests) < check.get("minRequests", 0) or len(decisions) < check.get("minDecisions", 0)
+                or set(check.get("verifiedTools", [])) - set(tools)):
+            issues.append(f"{label}: missing decisions or verified tools")
+        if thinking_requests < check.get("minThinkingRequests", 0):
+            issues.append(f"{label}: expected reasoning requests were not made")
+        if "maxThinkingRequests" in check and thinking_requests > check["maxThinkingRequests"]:
+            issues.append(f"{label}: automatic reasoning budget was exceeded")
+        if check.get("verifyReasoningControl") and (not ordinary or not reasoning_replies
+                                                   or any(r.get("reasoningReturned") is not False for r in ordinary)):
+            issues.append(f"{label}: provider did not confirm both reasoning modes")
+        if check.get("noRequests") and (requests or calls):
+            issues.append(f"{label}: a deleted queued task was started")
+        if check.get("noToolCalls") and calls:
+            issues.append(f"{label}: tool call was dispatched during the cancellation test")
+        routed_replies = sum(r["kind"] == "message/routed" and r["data"].get("kind") == "REPLY" for r in task)
+        if check.get("requireChatReply") and not routed_replies:
+            issues.append(f"{label}: chat reply was not routed to the original task")
+        revisions = {r["intentRevision"] for r in requests}
+        revision = check.get("requireRevision")
+        if revision is not None and revision not in revisions:
+            issues.append(f"{label}: model never received the required intent revision")
+        verified_order = iter(tools)
+        if not all(any(observed == required for observed in verified_order) for required in check.get("orderedTools", [])):
+            issues.append(f"{label}: verified tools occurred in the wrong order")
+        times = [r["elapsedMs"] for r in replies if r["received"]]
+        coverage[label] = {"terminal": terminal_kind, "modelRequests": len(requests), "modelDecisions": len(decisions),
+                           "requestsThinkingOn": thinking_requests,
+                           "requestRevisions": sorted(revisions),
+                           "modelErrors": len(replies) - len(times), "ignoredOrPendingRequests": len(requests) - len(replies),
+                           "modelResponseMedianMs": median(times) if times else None, "successfulResponseMs": sum(times),
+                           "reasoningReplies": reasoning_replies,
+                           "ordinaryRepliesWithReasoning": sum(r.get("reasoningReturned") is True for r in ordinary),
+                           "reportedInputTokens": sum(r.get("inputTokens", 0) for r in replies),
+                           "reportedOutputTokens": sum(r.get("outputTokens", 0) for r in replies),
+                           "verifiedTools": tools, "toolCalls": len(calls), "routedChatReplies": routed_replies,
+                           "modelRejects": sum(r["kind"] == "model/rejected" for r in task)}
+    model_ids = sorted({r["data"]["model"] for r in events if r["kind"] == "model/request"})
+    if not model_ids or not any(r["kind"] == "model/result" and r["data"]["received"] for r in events):
+        issues.append("no successful OpenCode Go response")
+    status = "passed" if result["status"] == "passed" and not issues else "failed"
+    return {"status": status, "models": model_ids, "tasks": coverage, "issues": issues}
+
+
+def archive(save, out, redact=()):
     world = world_root(save)
     control = world / "aicraft-regression"
     with closed_world(world):
@@ -213,31 +281,69 @@ def archive(save, out):
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*-\d{8}T\d{6}Z-[0-9a-f]{8}", run):
             raise ValueError("本轮 ID 无效。")
         journal = world / "aicraft" / "events.jsonl"
+        scene = read_json(control / "scene.json")
+        planning = scene.get("planningTest") is True
+        live = scene.get("liveModelTest") is True
+        if planning and live:
+            raise ValueError("同一用例只能选择一种模型模式。")
+        model_requests = {}
+        model_tasks = set()
+        events_for_live_report = []
         receipts = set()
         event_count = 0
         if journal.exists():
             with journal.open(encoding="utf-8") as events:
                 for line in events:
                     row = json.loads(line)
+                    if live:
+                        events_for_live_report.append(row)
                     event_count += 1
-                    if row["kind"].startswith("model/"):
-                        raise ValueError("日志里有模型事件，不能作为纯脚本回归归档。")
+                    kind = row["kind"]
+                    if kind.startswith("model/"):
+                        if not planning and not live:
+                            raise ValueError("无模型用例的日志里有模型事件。")
+                        data = row["data"]
+                        task = row["task"]
+                        if kind == "model/request":
+                            if data.get("provider") != ("opencode-go" if live else "scripted") or data.get("requestId") != row["seq"]:
+                                raise ValueError("规划请求的提供商或请求编号与用例不符。")
+                            model_requests[row["seq"]] = (task, data["intentRevision"])
+                            model_tasks.add(task)
+                        elif kind in ("model/result", "model/decision"):
+                            if model_requests.get(data["requestId"]) != (task, data["intentRevision"]):
+                                raise ValueError("规划结果与原请求不匹配。")
+                        elif kind not in ("model/plan", "model/rejected") or task not in model_tasks:
+                            raise ValueError("规划日志中出现未认领的模型事件。")
                     if row["kind"] == "tool/result":
                         receipts.add(row["data"]["job"])
         if any(step["job"] not in receipts for step in result["steps"] if "job" in step):
             raise ValueError("报告中的作业与日志回执不匹配。")
         result_dir = out / run
         result_dir.mkdir(parents=True, exist_ok=False)
+        def copy_evidence(path):
+            if redact:
+                payload = path.read_bytes()
+                for word in redact:
+                    payload = payload.replace(word, b"[redacted]")
+                (result_dir / path.name).write_bytes(payload)
+            else:
+                shutil.copyfile(path, result_dir / path.name)
         for name in ("run.json", "scene.json", "result.json"):
-            shutil.copyfile(control / name, result_dir / name)
+            copy_evidence(control / name)
         for name in ("events.jsonl", "routes-v1.json"):
             value = world / "aicraft" / name
             if value.is_file():
-                shutil.copyfile(value, result_dir / name)
+                copy_evidence(value)
         write_json(result_dir / "world-after.json", {**inspect_world(world),
-                   "levelSha256": fingerprint(world / "level.dat"), "journalEvents": event_count})
-    print(f"{result['status']} · {result_dir.resolve()}")
-    return 0 if result["status"] == "passed" else 1
+                   "levelSha256": fingerprint(world / "level.dat"), "journalEvents": event_count,
+                   "scriptedPlanningRequests": len(model_requests) if planning else 0,
+                   "livePlanningRequests": len(model_requests) if live else 0})
+        measured = live_model_report(scene, result, events_for_live_report) if live else None
+        if measured is not None:
+            write_json(result_dir / "live-model.json", measured)
+    status = measured["status"] if measured is not None else result["status"]
+    print(f"{status} · {result_dir.resolve()}")
+    return 0 if status == "passed" else 1
 
 
 def main():

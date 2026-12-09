@@ -6,10 +6,12 @@ import com.mojang.serialization.JsonOps;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -23,6 +25,7 @@ import net.minecraft.world.item.ItemStack;
 final class TransferWork implements Work {
     static final String TOOL = "inventory.transfer";
     static final int MAX_AMOUNT = 100_000;
+    private static final Set<String> DIMENSIONS=Set.of("minecraft:overworld","minecraft:the_nether","minecraft:the_end");
     private enum Step { TAKE, PUT, RETURN }
 
     static String pauseMessage(String code) {
@@ -36,7 +39,8 @@ final class TransferWork implements Work {
             case "TRANSFER_CARGO_CHANGED" -> "在途背包槽已变动";
             case "TRANSFER_WRITE_UNCERTAIN" -> "两端槽位与未结算的搬运记录不一致";
             case "TRANSFER_UNREACHABLE" -> "无法走到容器旁";
-            case "TRANSFER_WRONG_DIMENSION" -> "机器人目前不在搬运所在维度";
+            case "TRANSFER_NO_ROUTE" -> "未找到可用路线，请先登记或走通附近的下界门";
+            case "TRANSFER_END_TRANSIT_UNSUPPORTED" -> "末地暂只支持同维度搬运";
             case "TRANSFER_SAME_STORAGE" -> "来源和目的地指向同一个容器";
             case "TRANSFER_STORAGE_UNSUPPORTED", "NOT_A_CONTAINER" -> "所选位置没有可搬运的箱子或木桶";
             case "TARGET_UNLOADED", "DOUBLE_CHEST_INCOMPLETE" -> "容器所在区块尚未完整加载";
@@ -45,12 +49,33 @@ final class TransferWork implements Work {
         };
     }
 
-    record Spec(List<Integer> from, List<Integer> to, String dimension, String item, JsonObject components,
+    record Endpoint(String dimension,BlockPos pos) {
+        List<Integer> coordinates() { return WorldAccess.coords(pos); }
+        RouteBook.Point routeTarget() { return new RouteBook.Point("@destination",dimension,coordinates(),null,""); }
+    }
+
+    static boolean traversable(String from,String to) {
+        return from.equals(to) || (!from.equals("minecraft:the_end") && !to.equals("minecraft:the_end"));
+    }
+
+    static String dimension(JsonObject args,String key,String fallback) {
+        String value=args.has(key) ? Tools.optionalId(args,key) : fallback;
+        if (value==null || !DIMENSIONS.contains(value)) throw new IllegalArgumentException("TRANSFER_UNKNOWN_DIMENSION");
+        return value;
+    }
+
+    record Spec(List<Integer> from, List<Integer> to, String dimension, String toDimension, String item, JsonObject components,
                 boolean finishGoal) {
-        static Spec read(JsonObject args, String dimension, boolean manual) {
+        Spec { if (toDimension==null) toDimension=dimension; }
+
+        static Spec read(JsonObject args, String currentDimension, boolean manual) {
             var from = Tools.position(args, "from");
             var to = Tools.position(args, "to");
-            if (from.equals(to)) throw new IllegalArgumentException("TRANSFER_SAME_STORAGE");
+            var sourceDimension=TransferWork.dimension(args,"fromDimension",currentDimension);
+            var destinationDimension=TransferWork.dimension(args,"toDimension",currentDimension);
+            if (!traversable(currentDimension,sourceDimension) || !traversable(sourceDimension,destinationDimension))
+                throw new IllegalArgumentException(pauseMessage("TRANSFER_END_TRANSIT_UNSUPPORTED"));
+            if (sourceDimension.equals(destinationDimension) && from.equals(to)) throw new IllegalArgumentException("TRANSFER_SAME_STORAGE");
             var item = Tools.optionalId(args, "item");
             if (item != null && (!BuiltInRegistries.ITEM.containsKey(Identifier.parse(item)) || item.equals("minecraft:air")))
                 throw new IllegalArgumentException("TRANSFER_UNKNOWN_ITEM");
@@ -58,13 +83,15 @@ final class TransferWork implements Work {
             if (item == null && (components == null || components.isEmpty()))
                 throw new IllegalArgumentException("TRANSFER_ITEM_OR_COMPONENTS_REQUIRED");
             boolean finishGoal = args.has("finishGoal") && Tools.bool(args, "finishGoal");
-            return new Spec(WorldAccess.coords(from), WorldAccess.coords(to), dimension, item, components, manual || finishGoal);
+            return new Spec(WorldAccess.coords(from),WorldAccess.coords(to),sourceDimension,destinationDimension,item,components,manual || finishGoal);
         }
 
         BlockPos position(boolean source) {
             var coords = source ? from : to;
             return new BlockPos(coords.get(0), coords.get(1), coords.get(2));
         }
+        Endpoint endpoint(boolean source) { return new Endpoint(source ? dimension : toDimension,position(source)); }
+        boolean crossesDimensions() { return !dimension.equals(toDimension); }
     }
 
     private record Image(String item, int count, String fingerprint) {}
@@ -72,6 +99,10 @@ final class TransferWork implements Work {
                           Image storageBefore, Image storageAfter, Image packBefore, Image packAfter) {
         boolean source() { return step != Step.PUT; }
     }
+    private record Destination(List<Integer> position, String dimension, List<String> identity, Map<Integer,Image> slots, int delivered) {
+        Endpoint endpoint(String fallback) { return new Endpoint(dimension==null ? fallback : dimension,blockPosition(position)); }
+    }
+    record Delivery(List<Integer> position,String dimension,int delivered) {}
 
     static final class State {
         Spec spec;
@@ -88,6 +119,12 @@ final class TransferWork implements Work {
         List<String> destinationId;
         final Map<Integer,Image> sourceSlots = new LinkedHashMap<>();
         final Map<Integer,Image> destinationSlots = new LinkedHashMap<>();
+        final List<Destination> previousDestinations = new ArrayList<>();
+        List<Integer> requestedDestination;
+        String requestedDestinationDimension;
+        boolean destinationCheckRequired;
+
+        private State() {} // Keep defaults when loading a transfer saved before destination revisions.
 
         State(Spec spec, int amount, String session, String job) {
             this.spec = spec;
@@ -100,12 +137,63 @@ final class TransferWork implements Work {
         Map<Integer,Image> slots(boolean source) { return source ? sourceSlots : destinationSlots; }
         int inTransit() { return carry == null ? 0 : carry.count(); }
 
+        private int deliveredHere() {
+            return delivered - previousDestinations.stream().mapToInt(Destination::delivered).sum();
+        }
+
+        Endpoint requestedEndpoint() {
+            return requestedDestination==null ? null : new Endpoint(requestedDestinationDimension==null ? spec.dimension() : requestedDestinationDimension,
+                    blockPosition(requestedDestination));
+        }
+
+        void requestDestination(Endpoint destination) {
+            if (destination.equals(spec.endpoint(true))) throw new IllegalArgumentException(pauseMessage("TRANSFER_SAME_STORAGE"));
+            var selected=requestedDestination==null ? spec.endpoint(false) : requestedEndpoint();
+            if (!destination.equals(selected)) revision++;
+            boolean same=destination.equals(spec.endpoint(false));
+            requestedDestination=same ? null : destination.coordinates();
+            requestedDestinationDimension=same ? null : destination.dimension();
+        }
+
+        void acceptDestination(Endpoint endpoint,ContainerWork.Storage target) {
+            requestedDestination=null;
+            requestedDestinationDimension=null;
+            if (spec.toDimension().equals(endpoint.dimension()) && target.blocks().contains(spec.position(false))) return;
+            var coordinates=endpoint.coordinates();
+            var previous=previousDestinations.stream().filter(entry -> {
+                var prior=entry.endpoint(spec.dimension());
+                return prior.dimension().equals(endpoint.dimension()) && target.blocks().contains(prior.pos());
+            }).findFirst().orElse(null);
+            int deliveredHere=deliveredHere();
+            if (previous!=null) previousDestinations.remove(previous);
+            if (destinationId!=null) previousDestinations.add(new Destination(spec.to(),spec.toDimension(),destinationId,
+                    Map.copyOf(destinationSlots),deliveredHere));
+            spec=new Spec(spec.from(),previous==null ? coordinates : previous.position(),
+                    spec.dimension(),endpoint.dimension(),spec.item(),spec.components(),spec.finishGoal());
+            destinationId=previous==null ? null : previous.identity();
+            destinationSlots.clear();
+            if (previous!=null) destinationSlots.putAll(previous.slots());
+            destinationCheckRequired=!destinationSlots.isEmpty();
+        }
+
+        List<Delivery> deliveries() {
+            var deliveries=new ArrayList<Delivery>();
+            for (var destination:previousDestinations) {
+                if (destination.delivered()>0) deliveries.add(new Delivery(destination.position(),destination.endpoint(spec.dimension()).dimension(),destination.delivered()));
+            }
+            int here=deliveredHere();
+            if (here>0) deliveries.add(new Delivery(spec.to(),spec.toDimension(),here));
+            return deliveries;
+        }
+
         Map<String,Object> summary() {
             var data = new LinkedHashMap<String,Object>();
             data.put("job", job);
             data.put("from", spec.from());
             data.put("to", spec.to());
             data.put("dimension", spec.dimension());
+            data.put("fromDimension",spec.dimension());
+            data.put("toDimension",spec.toDimension());
             if (spec.item() != null) data.put("item", spec.item());
             if (spec.components() != null) data.put("components", spec.components());
             data.put("amount", amount);
@@ -114,24 +202,37 @@ final class TransferWork implements Work {
             data.put("remaining", amount - delivered);
             data.put("writes", writes);
             data.put("revision", revision);
+            data.put("deliveries",deliveries());
+            if (requestedDestination!=null) {
+                data.put("requestedDestination",requestedDestination);
+                data.put("requestedDestinationDimension",requestedEndpoint().dimension());
+            }
             if (carry != null) data.put("carrySlot", carrySlot);
-            if (pending != null) data.put("pending", pending.step().name());
+            if (pending != null) {
+                data.put("pending", pending.step().name());
+                data.put("pendingDimension",spec.endpoint(pending.source()).dimension());
+            }
             return data;
         }
     }
 
     private final RobotBody body;
+    private final RouteBook routes;
     private final State state;
     private final String session;
     private final Consumer<State> save;
     private boolean checkedSource;
     private boolean checkedDestination;
     private boolean checkedCargo;
+    private int checkedPreviousDestinations;
     private Navigation navigation;
-    private BlockPos navigationTarget;
+    private RouteTravel route;
+    private Endpoint navigationTarget;
+    private boolean routeCheckedForLoad;
 
-    TransferWork(RobotBody body, State state, String session, Consumer<State> save) {
+    TransferWork(RobotBody body, RouteBook routes, State state, String session, Consumer<State> save) {
         this.body = body;
+        this.routes = routes;
         this.state = state;
         this.session = session;
         this.save = save;
@@ -139,61 +240,159 @@ final class TransferWork implements Work {
 
     @Override public Receipt tick() {
         var actor = body.player();
-        if (!state.spec.dimension().equals(WorldAccess.dimension(actor.level()))) return blocked("TRANSFER_WRONG_DIMENSION");
-        if (!checkedCargo && state.pending == null) {
+        if (state.pending!=null) {
+            boolean source=state.pending.source();
+            if (source ? !checkedSource : !checkedDestination) return checkStorage(actor,source);
+            return recoverIntent(actor);
+        }
+        if (!checkedCargo) {
             var error = cargoError(actor);
             if (error != null) return error;
             checkedCargo = true;
         }
-        if (!checkedSource) return checkStorage(actor, true);
-        if (!checkedDestination) return checkStorage(actor, false);
-        if (state.pending != null) return recoverIntent(actor);
-        if (!session.equals(state.session)) {
+        if (!session.equals(state.session) && checkedPreviousDestinations<state.previousDestinations.size())
+            return checkPreviousDestination(actor);
+        if (state.requestedDestination!=null) return redirect(actor);
+        boolean reopened=!session.equals(state.session);
+        int remaining=state.amount-state.delivered;
+        if (!checkedSource && (!state.spec.crossesDimensions() || state.carry==null || state.inTransit()>remaining
+                || reopened && !state.sourceSlots.isEmpty())) return checkStorage(actor,true);
+        if (!checkedDestination && (state.carry!=null && state.inTransit()<=remaining || reopened && !state.destinationSlots.isEmpty()
+                || !state.spec.crossesDimensions() && atDimension(actor,state.spec.endpoint(false))
+                && actor.level().isLoaded(state.spec.position(false)))) return checkStorage(actor,false);
+        if (reopened) {
             state.session = session;
             save.accept(state);
         }
-        int remaining = state.amount - state.delivered;
         if (remaining == 0 && state.carry == null) return Receipt.verified(progress());
         if (state.carry == null) return take(actor, remaining);
         return put(actor, state.inTransit() > remaining, remaining);
     }
 
+    private Receipt redirect(ServerPlayer actor) {
+        if (state.delivered==state.amount) {
+            state.requestedDestination=null;
+            state.requestedDestinationDimension=null;
+            save.accept(state);
+            return null;
+        }
+        var endpoint=state.requestedEndpoint();
+        if (!canInspect(actor,endpoint)) return approach(actor,endpoint);
+        var pos=endpoint.pos();
+        var target=ContainerWork.storage(actor,pos);
+        if (waitingForChunk(target)) {
+            var result=approach(actor,endpoint);
+            if (result!=null || !actor.isWithinBlockInteractionRange(pos,0)) return result;
+            target=ContainerWork.storage(actor,pos);
+        }
+        if (target.error()!=null) return blocked(target.error(),location(endpoint));
+        if (state.spec.dimension().equals(endpoint.dimension()) && target.blocks().contains(state.spec.position(true)))
+            return blocked("TRANSFER_SAME_STORAGE",location(endpoint));
+        state.acceptDestination(endpoint,target);
+        checkedDestination=false;
+        checkedPreviousDestinations=0;
+        routeCheckedForLoad=false;
+        cancel();
+        save.accept(state);
+        return null;
+    }
+
+    private static BlockPos blockPosition(List<Integer> coords) {
+        return new BlockPos(coords.get(0),coords.get(1),coords.get(2));
+    }
+
+    private static boolean waitingForChunk(ContainerWork.Storage target) {
+        return "TARGET_UNLOADED".equals(target.error()) || "DOUBLE_CHEST_INCOMPLETE".equals(target.error());
+    }
+
     private Receipt checkStorage(ServerPlayer actor, boolean source) {
-        var pos = state.spec.position(source);
-        var target = ContainerWork.storage(actor, pos);
-        if ("TARGET_UNLOADED".equals(target.error()) || "DOUBLE_CHEST_INCOMPLETE".equals(target.error())) {
-            var result = approach(actor, pos);
+        var endpoint=state.spec.endpoint(source);
+        var pos=endpoint.pos();
+        var expected=state.identity(source);
+        var target=inspect(actor,endpoint,expected!=null);
+        if (target==null) return approach(actor,endpoint);
+        if (waitingForChunk(target)) {
+            var result = approach(actor, endpoint);
             if (result != null) return result;
             if (!actor.isWithinBlockInteractionRange(pos, 0)) return null;
             target = ContainerWork.storage(actor, pos);
         }
         var error = storageError(target, source);
         if (error != null) return error;
-        var expected = state.identity(source);
-        if (expected != null && !expected.equals(target.identity(false))) return blocked("TRANSFER_STORAGE_CHANGED", Map.of("position", WorldAccess.coords(pos)));
-        if (!session.equals(state.session)) {
-            for (var entry : state.slots(source).entrySet()) {
-                if (state.pending != null && state.pending.source() == source && state.pending.storageSlot() == entry.getKey()) continue;
-                var found = image(actor, target.container().getItem(entry.getKey()));
-                if (!entry.getValue().equals(found)) return blocked("TRANSFER_SAVED_SLOT_CHANGED",
-                        Map.of("position", WorldAccess.coords(pos), "slot", entry.getKey(), "found", found, "expected", entry.getValue()));
-            }
+        if (expected != null && !expected.equals(target.identity(false))) return blocked("TRANSFER_STORAGE_CHANGED",location(endpoint));
+        if (!session.equals(state.session) || !source && state.destinationCheckRequired) {
+            int pendingSlot=state.pending!=null && state.pending.source()==source ? state.pending.storageSlot() : -1;
+            var mismatch=checkSavedSlots(actor,endpoint,target,state.slots(source),pendingSlot);
+            if (mismatch!=null) return mismatch;
         }
         if (expected == null) {
-            if (target.blocks().contains(state.spec.position(!source))) return blocked("TRANSFER_SAME_STORAGE");
+            if (!state.spec.crossesDimensions() && target.blocks().contains(state.spec.position(!source))) return blocked("TRANSFER_SAME_STORAGE");
             var identity = target.identity(true);
             if (source) state.sourceId = identity;
             else state.destinationId = identity;
             save.accept(state);
         }
         if (source) checkedSource = true;
-        else checkedDestination = true;
+        else {
+            checkedDestination = true;
+            if (state.destinationCheckRequired) {
+                state.destinationCheckRequired=false;
+                save.accept(state);
+            }
+        }
+        return null;
+    }
+
+    private Receipt checkPreviousDestination(ServerPlayer actor) {
+        var previous=state.previousDestinations.get(checkedPreviousDestinations);
+        if (!previous.slots().isEmpty()) {
+            var endpoint=previous.endpoint(state.spec.dimension());
+            var pos=endpoint.pos();
+            var target=inspect(actor,endpoint,true);
+            if (target==null) return approach(actor,endpoint);
+            if (waitingForChunk(target)) {
+                var result=approach(actor,endpoint);
+                if (result!=null || !actor.isWithinBlockInteractionRange(pos,0)) return result;
+                target=ContainerWork.storage(actor,pos);
+            }
+            if (target.error()!=null) {
+                String code="NOT_A_CONTAINER".equals(target.error()) ? "TRANSFER_STORAGE_CHANGED" : target.error();
+                return blocked(code,location(endpoint));
+            }
+            if (!previous.identity().equals(target.identity(false)))
+                return blocked("TRANSFER_STORAGE_CHANGED",location(endpoint));
+            var mismatch=checkSavedSlots(actor,endpoint,target,previous.slots(),-1);
+            if (mismatch!=null) return mismatch;
+        }
+        checkedPreviousDestinations++;
+        return null;
+    }
+
+    private static Map<String,Object> location(Endpoint endpoint) {
+        return Map.of("position",endpoint.coordinates(),"targetDimension",endpoint.dimension());
+    }
+
+    private Receipt checkSavedSlots(ServerPlayer actor,Endpoint endpoint,ContainerWork.Storage target,Map<Integer,Image> saved,int pendingSlot) {
+        for (var entry:saved.entrySet()) {
+            if (entry.getKey()==pendingSlot) continue;
+            var found=image(actor,target.container().getItem(entry.getKey()));
+            if (!entry.getValue().equals(found)) return blocked("TRANSFER_SAVED_SLOT_CHANGED",Map.of("position",endpoint.coordinates(),
+                    "targetDimension",endpoint.dimension(),"slot",entry.getKey(),"found",found,"expected",entry.getValue()));
+        }
         return null;
     }
 
     private Receipt take(ServerPlayer actor, int remaining) {
-        var pos = state.spec.position(true);
-        if (!actor.isWithinBlockInteractionRange(pos, 0)) return approach(actor, pos);
+        var endpoint=state.spec.endpoint(true);
+        var pos=endpoint.pos();
+        if (!canInteract(actor,endpoint)) return approach(actor,endpoint);
+        cancel();
+        if (!routeCheckedForLoad && state.spec.crossesDimensions()) {
+            var destination=state.spec.endpoint(false);
+            if (routes.transferPlan(body,destination.routeTarget(),Set.of(),null)==null)
+                return blocked("TRANSFER_NO_ROUTE",location(destination));
+            routeCheckedForLoad=true;
+        }
         var target = ContainerWork.storage(actor, pos);
         var error = boundStorageError(target, true);
         if (error != null) return error;
@@ -215,8 +414,10 @@ final class TransferWork implements Work {
     }
 
     private Receipt put(ServerPlayer actor, boolean returning, int remaining) {
-        var pos = state.spec.position(returning);
-        if (!actor.isWithinBlockInteractionRange(pos, 0)) return approach(actor, pos);
+        var endpoint=state.spec.endpoint(returning);
+        var pos=endpoint.pos();
+        if (!canInteract(actor,endpoint)) return approach(actor,endpoint);
+        cancel();
         var target = ContainerWork.storage(actor, pos);
         var error = boundStorageError(target, returning);
         if (error != null) return error;
@@ -238,32 +439,62 @@ final class TransferWork implements Work {
         return Math.min(stack.getMaxStackSize(), storage.getMaxStackSize(stack)) - present.getCount();
     }
 
-    private Receipt approach(ServerPlayer actor, BlockPos pos) {
-        if (actor.isWithinBlockInteractionRange(pos, 0)) return null;
-        if (!pos.equals(navigationTarget)) {
+    private static boolean atDimension(ServerPlayer actor,Endpoint endpoint) {
+        return WorldAccess.dimension(actor.level()).equals(endpoint.dimension());
+    }
+
+    private boolean canInspect(ServerPlayer actor,Endpoint endpoint) { return route==null && atDimension(actor,endpoint); }
+
+    private ContainerWork.Storage inspect(ServerPlayer actor,Endpoint endpoint,boolean bound) {
+        if (route!=null) return null;
+        if (atDimension(actor,endpoint)) return ContainerWork.storage(actor,endpoint.pos());
+        if (!bound) return null;
+        // A loaded remote container can confirm a saved image without a round trip.
+        var level=MachineFiles.level(actor.level().getServer(),endpoint.dimension());
+        if (level==null) return null;
+        var target=ContainerWork.storage(level,endpoint.pos());
+        return waitingForChunk(target) ? null : target;
+    }
+
+    private boolean canInteract(ServerPlayer actor,Endpoint endpoint) {
+        return canInspect(actor,endpoint) && actor.isWithinBlockInteractionRange(endpoint.pos(),0);
+    }
+
+    private Receipt approach(ServerPlayer actor, Endpoint endpoint) {
+        var pos=endpoint.pos();
+        boolean local=atDimension(actor,endpoint);
+        if (canInteract(actor,endpoint)) { cancel(); return null; }
+        if (!local && !traversable(WorldAccess.dimension(actor.level()),endpoint.dimension()))
+            return blocked("TRANSFER_END_TRANSIT_UNSUPPORTED",location(endpoint));
+        if (!endpoint.equals(navigationTarget)) {
             cancel();
-            navigation = new Navigation(body, pos, Navigation.Mode.TOUCH, null);
-            navigationTarget = pos;
+            if (!local || actor.blockPosition().distSqr(pos)>48*48) {
+                var goal=endpoint.routeTarget();
+                var plan=routes.transferPlan(body,goal,Set.of(),null);
+                if (plan!=null && !plan.edges().isEmpty()) route=RouteTravel.toContainer(routes,body,goal,plan);
+                else if (!local) return blocked("TRANSFER_NO_ROUTE",location(endpoint));
+            }
+            if (route==null) navigation=new Navigation(body,pos,Navigation.Mode.TOUCH,null);
+            navigationTarget=endpoint;
         }
-        var receipt = navigation.tick();
+        var receipt=route==null ? navigation.tick() : route.tick();
         if (receipt == null) return null;
         cancel();
-        if (receipt.state().equals("verified") && actor.isWithinBlockInteractionRange(pos, 0)) return null;
-        return blocked("TRANSFER_UNREACHABLE", Map.of("position", WorldAccess.coords(pos), "navigation", receipt.code()));
+        if (receipt.state().equals("verified") && canInteract(body.player(),endpoint)) return null;
+        return blocked("TRANSFER_UNREACHABLE",Map.of("position",endpoint.coordinates(),"targetDimension",endpoint.dimension(),"route",receipt.evidence()));
     }
 
     private Receipt storageError(ContainerWork.Storage target, boolean source) {
         if (target.error() == null) return null;
         String code = target.error();
         if (state.identity(source) != null && "NOT_A_CONTAINER".equals(code)) code = "TRANSFER_STORAGE_CHANGED";
-        return blocked(code, Map.of("position", WorldAccess.coords(state.spec.position(source))));
+        return blocked(code,location(state.spec.endpoint(source)));
     }
 
     private Receipt boundStorageError(ContainerWork.Storage target, boolean source) {
         var error = storageError(target, source);
         if (error != null) return error;
-        return state.identity(source).equals(target.identity(false)) ? null : blocked("TRANSFER_STORAGE_CHANGED",
-                Map.of("position", WorldAccess.coords(state.spec.position(source))));
+        return state.identity(source).equals(target.identity(false)) ? null : blocked("TRANSFER_STORAGE_CHANGED",location(state.spec.endpoint(source)));
     }
 
     private Receipt cargoError(ServerPlayer actor) {
@@ -290,8 +521,10 @@ final class TransferWork implements Work {
 
     private Receipt recoverIntent(ServerPlayer actor) {
         var intent = state.pending;
-        var pos = state.spec.position(intent.source());
-        if (!actor.isWithinBlockInteractionRange(pos, 0)) return approach(actor, pos);
+        var endpoint=state.spec.endpoint(intent.source());
+        var pos=endpoint.pos();
+        if (!canInteract(actor,endpoint)) return approach(actor,endpoint);
+        cancel();
         var target = ContainerWork.storage(actor, pos);
         var error = boundStorageError(target, intent.source());
         return error == null ? reconcile(actor, target, intent, true) : error;
@@ -307,8 +540,9 @@ final class TransferWork implements Work {
             if (intent.step() == Step.PUT) state.delivered += intent.amount();
             state.writes++;
         } else if (!recovery || !stored.equals(intent.storageBefore()) || !packed.equals(intent.packBefore())) {
-            return blocked("TRANSFER_WRITE_UNCERTAIN", Map.of("position", WorldAccess.coords(state.spec.position(intent.source())),
-                    "storageSlot", intent.storageSlot(), "packSlot", intent.packSlot(), "storage", stored, "backpack", packed));
+            var endpoint=state.spec.endpoint(intent.source());
+            return blocked("TRANSFER_WRITE_UNCERTAIN",Map.of("position",endpoint.coordinates(),"targetDimension",endpoint.dimension(),
+                    "storageSlot",intent.storageSlot(),"packSlot",intent.packSlot(),"storage",stored,"backpack",packed));
         } else {
             state.slots(intent.source()).put(intent.storageSlot(), stored);
         }
@@ -353,8 +587,11 @@ final class TransferWork implements Work {
     }
 
     @Override public Object progress() { return state.summary(); }
-    @Override public boolean yieldForDefense() { return navigation == null || navigation.yieldForDefense(); }
+    @Override public boolean allowsTransit(String dimension) { return route!=null && route.allowsTransit(dimension); }
+    @Override public boolean yieldForDefense() { return route!=null ? route.yieldForDefense() : navigation==null || navigation.yieldForDefense(); }
     @Override public void cancel() {
+        if (route!=null) route.cancel();
+        route=null;
         if (navigation != null) navigation.cancel();
         navigation = null;
         navigationTarget = null;

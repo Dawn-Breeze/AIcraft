@@ -1,0 +1,28 @@
+{
+  "id":"transfer-via-nether",
+  "fixture":"saved",
+  "transferTest":true,
+  "start":[297,129,71],
+  "observer":[303,129,70],
+  "blocks":[
+    {"pos":[297,128,72],"block":"minecraft:stone"},
+    {"pos":[297,129,72],"block":"minecraft:barrel"},
+    {"pos":[299,128,71],"block":"minecraft:stone"},
+    {"pos":[299,129,71],"block":"minecraft:air"},
+    {"pos":[300,129,71],"block":"minecraft:air"},
+    {"pos":[5,-61,9],"block":"minecraft:stone"},
+    {"pos":[5,-60,9],"block":"minecraft:barrel"}
+  ],
+  "inventory":[],
+  "steps":[
+    {"id":"stock-source","op":"setSlot","pos":[297,129,72],"slot":0,"item":"minecraft:cobblestone","count":16},
+    {"id":"record-a-previously-known-entrance-now-missing","op":"call","tool":"route.mark","args":{"id":"stale_gate_fixture","pos":[299,129,71],"entrance":[300,129,71]},"timeoutTicks":40,"expect":{"state":"verified"}},
+    {"id":"link-the-stale-shortcut","op":"call","tool":"route.link","args":{"from":"stale_gate_fixture","to":"@portal/minecraft:the_nether/37,129,8","mode":"nether","ticks":1},"timeoutTicks":40,"expect":{"state":"verified"}},
+    {"id":"make-the-existing-portal-the-longer-choice","op":"call","tool":"route.link","args":{"from":"@portal/minecraft:overworld/305,129,70","to":"@portal/minecraft:the_nether/37,129,8","mode":"nether","ticks":500},"timeoutTicks":40,"expect":{"state":"verified"}},
+    {"id":"start-overworld-transfer-with-nether-shortcut","op":"transferStart","args":{"from":[297,129,72],"to":[5,-60,9],"item":"minecraft:cobblestone","amount":16}},
+    {"id":"observe-cargo-in-nether","op":"transferProgress","withinTicks":1300,"expect":{"state":"active","robotDimension":"minecraft:the_nether","progress":{"fromDimension":"minecraft:overworld","toDimension":"minecraft:overworld","delivered":0,"inTransit":16}}},
+    {"id":"remove-the-disproved-entrance-from-route-choices","op":"routeEdge","from":"stale_gate_fixture","to":"@portal/minecraft:the_nether/37,129,8","mode":"nether","expect":null},
+    {"id":"deliver-back-in-the-overworld","op":"transferProgress","withinTicks":1600,"expect":{"state":"complete","robotDimension":"minecraft:overworld","progress":{"delivered":16,"writes":2,"deliveries":[{"position":[5,-60,9],"dimension":"minecraft:overworld","delivered":16}]}}},
+    {"id":"verify-physical-delivery","op":"slot","pos":[5,-60,9],"slot":0,"expect":{"item":"minecraft:cobblestone","count":16}}
+  ]
+}

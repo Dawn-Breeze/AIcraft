@@ -1,0 +1,26 @@
+{
+  "id":"transfer-nether",
+  "fixture":"saved",
+  "transferTest":true,
+  "start":[297,129,71],
+  "observer":[303,129,70],
+  "blocks":[
+    {"pos":[297,128,72],"block":"minecraft:stone"},
+    {"pos":[297,129,72],"block":"minecraft:barrel"},
+    {"pos":[35,128,11],"dimension":"minecraft:the_nether","block":"minecraft:stone"},
+    {"pos":[35,129,11],"dimension":"minecraft:the_nether","block":"minecraft:barrel"}
+  ],
+  "inventory":[],
+  "steps":[
+    {"id":"stock-first-batch","op":"setSlot","pos":[297,129,72],"slot":0,"item":"minecraft:cobblestone","count":64},
+    {"id":"stock-second-batch","op":"setSlot","pos":[297,129,72],"slot":1,"item":"minecraft:cobblestone","count":32},
+    {"id":"start-cross-dimension-transfer","op":"transferStart","args":{"from":[297,129,72],"fromDimension":"minecraft:overworld","to":[35,129,11],"toDimension":"minecraft:the_nether","item":"minecraft:cobblestone","amount":96}},
+    {"id":"reopen-while-the-bot-is-carrying-cargo-in-nether","op":"restart","withinTicks":1300,"expect":{"robotDimension":"minecraft:the_nether","progress":{"delivered":0,"inTransit":64,"writes":1}}},
+    {"id":"verify-in-transit-cargo-in-reopened-world","op":"packSlot","slot":9,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"resume-cross-dimension-transfer","op":"transferResume"},
+    {"id":"complete-both-batches-without-duplication","op":"transferProgress","withinTicks":1800,"expect":{"state":"complete","robotDimension":"minecraft:the_nether","progress":{"delivered":96,"inTransit":0,"writes":4,"deliveries":[{"position":[35,129,11],"dimension":"minecraft:the_nether","delivered":96}]}}},
+    {"id":"first-stack-in-nether-box","op":"slot","dimension":"minecraft:the_nether","pos":[35,129,11],"slot":0,"expect":{"item":"minecraft:cobblestone","count":64}},
+    {"id":"second-stack-in-nether-box","op":"slot","dimension":"minecraft:the_nether","pos":[35,129,11],"slot":1,"expect":{"item":"minecraft:cobblestone","count":32}},
+    {"id":"source-in-overworld-empty","op":"slot","pos":[297,129,72],"slot":1,"expect":{"item":"minecraft:air","count":0}}
+  ]
+}
