@@ -1,0 +1,35 @@
+{
+  "id":"vertical-flight-takeoff",
+  "fixture":"saved",
+  "start":[5,255,4],
+  "observer":[3,255,9],
+  "inventory":[
+    {"slot":0,"item":"minecraft:firework_rocket","count":32},
+    {"slot":12,"item":"minecraft:elytra","count":1}
+  ],
+  "platforms":[
+    {"from":[1,254,0],"to":[12,254,11]},
+    {"from":[6,255,0],"to":[6,255,11]},
+    {"from":[6,256,0],"to":[6,256,11]},
+    {"from":[6,257,0],"to":[6,257,11]},
+    {"from":[6,258,0],"to":[6,258,11]},
+    {"from":[6,259,0],"to":[6,259,11]},
+    {"from":[6,260,0],"to":[6,260,11]},
+    {"from":[6,261,0],"to":[6,261,11]},
+    {"from":[6,262,0],"to":[6,262,11]},
+    {"from":[227,245,0],"to":[254,245,14]},
+    {"from":[471,245,0],"to":[504,245,14]}
+  ],
+  "blocks":[],
+  "steps":[
+    {"id":"fly-straight-up-next-to-a-wall","op":"call","tool":"route.go","timeoutTicks":2000,
+      "args":{"pos":[240,246,6],"maxRockets":12},
+      "expect":{"state":"verified","evidence":{"feet":[240,246,6],"flight":{
+        "takeoff":{"from":[5,255,4],"feet":[5,255,4]},"flight":{"flight":{"verticalDeparture":true}}}}}},
+    {"id":"put-a-low-ceiling-over-the-next-start","op":"setBlock","pos":[240,248,6],"block":"minecraft:stone"},
+    {"id":"walk-out-from-under-the-ceiling-and-fly","op":"call","tool":"travel.go","timeoutTicks":2000,
+      "args":{"method":"elytra","pos":[488,246,6],"radius":2,"maxRockets":12},
+      "expect":{"state":"verified","evidence":{"takeoff":{"from":[240,246,6],"feet":[242,246,6]},
+        "legs":[{"result":"OK","flight":{"flight":{"verticalDeparture":true}}}]}}}
+  ]
+}

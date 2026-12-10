@@ -158,6 +158,7 @@ public final class RegressionMod implements ModInitializer {
         JsonArray trace = new JsonArray();
         Work tracedWork;
         boolean flightDisturbed, excavationObstructed;
+        boolean excavationThreatSpawned;
         boolean restarting;
         final Map<String,String> jobs = new HashMap<>();
         final Map<String,ItemEntity> drops = new HashMap<>();
@@ -214,7 +215,7 @@ public final class RegressionMod implements ModInitializer {
         boolean tick() {
             try {
                 if (owner.isRemoved() || owner.level().getServer().isPublished()
-                        || owner.level() != owner.level().getServer().overworld())
+                        || live==null && owner.level()!=owner.level().getServer().overworld())
                     throw new IllegalStateException("OWNER_OR_WORLD_CHANGED");
                 if (!transferFixture && planning==null && live==null && !partner.taskSuggestions(false).isEmpty())
                     throw new IllegalStateException("UNEXPECTED_QUEUED_TASK");
@@ -255,6 +256,7 @@ public final class RegressionMod implements ModInitializer {
                 tracedWork = null;
                 flightDisturbed = false;
                 excavationObstructed = false;
+                excavationThreatSpawned = false;
                 if (op.equals("restart")) {
                     if (index >= steps.size()) throw new IllegalStateException("RESTART_REQUIRES_FOLLOWUP");
                     if (!unattended) partner.stop(owner);
@@ -273,7 +275,7 @@ public final class RegressionMod implements ModInitializer {
             }
         }
 
-        private long time() { return owner.level().getGameTime(); }
+        private long time() { return owner.level().getServer().overworld().getGameTime(); }
 
         private void setup() {
             var world = owner.level();
@@ -300,6 +302,9 @@ public final class RegressionMod implements ModInitializer {
                 if (actor.gameMode() != GameType.SURVIVAL || !actor.getInventory().isEmpty() || !owner.getInventory().isEmpty())
                     throw new IllegalStateException("EMPTY_SURVIVAL_INVENTORY_REQUIRED");
                 owner.setGameMode(GameType.SPECTATOR);
+                if (scene.has("observerNightVision") && scene.get("observerNightVision").getAsBoolean())
+                    owner.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                            net.minecraft.world.effect.MobEffects.NIGHT_VISION,-1,0,false,false,false));
                 if (scene.has("starterKit")) applyStarterKit(scene.getAsJsonObject("starterKit"));
                 if (scene.has("naturalDelivery")) deliveryChest=placeDeliveryChest();
                 survivalProbe = new SurvivalProbe(actor);
@@ -497,7 +502,8 @@ public final class RegressionMod implements ModInitializer {
                 String tool = Tools.string(step, "tool", 50);
                 if (!CALLS.contains(tool)) throw new IllegalArgumentException("TOOL_NOT_ENABLED_IN_REGRESSION " + tool);
                 job = partner.direct(owner, tool, absolute(step.getAsJsonObject("args")).getAsJsonObject());
-                if (step.has("traceEveryTicks") || step.has("disturbFlight") || step.has("obstructExcavation"))
+                if (step.has("traceEveryTicks") || step.has("disturbFlight") || step.has("obstructExcavation")
+                        || step.has("excavationThreat"))
                     tracedWork = currentWork();
                 stepStarted = time();
                 return false;
@@ -509,6 +515,8 @@ public final class RegressionMod implements ModInitializer {
                 if (step.has("disturbFlight") && !flightDisturbed) disturbFlight(step.getAsJsonObject("disturbFlight"));
                 if (step.has("obstructExcavation") && !excavationObstructed)
                     obstructExcavation(step.getAsJsonObject("obstructExcavation"));
+                if (step.has("excavationThreat") && !excavationThreatSpawned)
+                    spawnExcavationThreat(step.getAsJsonObject("excavationThreat"));
                 if (step.has("traceEveryTicks")
                         && elapsed % Tools.integer(step.get("traceEveryTicks"), "traceEveryTicks", 1, 2400) == 0
                         && trace.size() < 128) {
@@ -528,6 +536,8 @@ public final class RegressionMod implements ModInitializer {
                 throw new IllegalStateException("FLIGHT_DISTURBANCE_DID_NOT_RUN");
             if (step.has("obstructExcavation") && !excavationObstructed)
                 throw new IllegalStateException("EXCAVATION_OBSTRUCTION_DID_NOT_RUN");
+            if (step.has("excavationThreat") && !excavationThreatSpawned)
+                throw new IllegalStateException("EXCAVATION_THREAT_DID_NOT_SPAWN");
             compare(absolute(step.get("expect")), actual, "receipt");
             return true;
         }
@@ -547,11 +557,15 @@ public final class RegressionMod implements ModInitializer {
             flightDisturbed = true;
         }
 
-        private void obstructExcavation(JsonObject fault) {
-            if (!(tracedWork instanceof Prospecting)) return;
+        private boolean excavationAtCheckpoint(JsonObject fault) {
+            if (!(tracedWork instanceof Prospecting)) return false;
             var progress = AICraft.JSON.toJsonTree(tracedWork.progress()).getAsJsonObject();
             var excavation = progress.getAsJsonObject("excavationProgress");
-            if (excavation == null || !absolute(fault.get("checkpoint")).equals(excavation.get("checkpoint"))) return;
+            return excavation!=null && absolute(fault.get("checkpoint")).equals(excavation.get("checkpoint"));
+        }
+
+        private void obstructExcavation(JsonObject fault) {
+            if (!excavationAtCheckpoint(fault)) return;
             setBlock(fault);
             if (fault.has("health")) {
                 actor.setHealth(fault.get("health").getAsFloat());
@@ -559,6 +573,23 @@ public final class RegressionMod implements ModInitializer {
                 actor.getFoodData().setSaturation(0);
             }
             excavationObstructed = true;
+        }
+
+        private void spawnExcavationThreat(JsonObject fault) {
+            if (!excavationAtCheckpoint(fault)) return;
+            var feet=position(fault,"pos");
+            var world=actor.level();
+            var zombie=EntityTypes.ZOMBIE.create(world,EntitySpawnReason.COMMAND);
+            if (zombie==null || !PortalCrossing.safe(actor,feet) || actor.blockPosition().distSqr(feet)>16)
+                throw new IllegalStateException("NO_SAFE_EXCAVATION_THREAT_SPAWN");
+            var point=Vec3.atBottomCenterOf(feet);
+            zombie.snapTo(point.x,point.y,point.z,0,0);
+            if (actor.hasLineOfSight(zombie)) throw new IllegalStateException("EXCAVATION_THREAT_NOT_SHELTERED");
+            zombie.setNoAi(true);
+            zombie.setPersistenceRequired();
+            if (!world.addFreshEntity(zombie)) throw new IllegalStateException("THREAT_SPAWN_FAILED");
+            zombie.setTarget(actor);
+            excavationThreatSpawned=true;
         }
 
         private Work currentWork() {
@@ -592,6 +623,20 @@ public final class RegressionMod implements ModInitializer {
                             "segmented",passage.get("segments").getAsInt()>1,
                             "reused",passage.get("reused").getAsInt()>0,
                             "rerouted",passage.get("reroutes").getAsInt()>0,"passage",passage));
+                }
+                case "defenseAudit" -> {
+                    var file=directory.resolveSibling("aicraft").resolve("events.jsonl");
+                    int starts=0, interruptions=0;
+                    var results=new JsonArray();
+                    for (var line : Files.readAllLines(file)) {
+                        var event=JsonParser.parseString(line).getAsJsonObject();
+                        switch (event.get("kind").getAsString()) {
+                            case "defense/start" -> starts++;
+                            case "defense/result" -> results.add(event.get("data"));
+                            case "job/interrupted" -> interruptions++;
+                        }
+                    }
+                    yield AICraft.JSON.toJsonTree(Map.of("starts",starts,"results",results,"interruptions",interruptions));
                 }
                 case "block" -> {
                     var state = fixtureLevel(step,"dimension").getBlockState(position(step,"pos"));

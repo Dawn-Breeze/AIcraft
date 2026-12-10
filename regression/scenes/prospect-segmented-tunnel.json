@@ -43,7 +43,11 @@
     {"from":[0,230,0],"to":[15,230,15]},
     {"from":[0,231,0],"to":[15,231,15]},
     {"from":[0,232,0],"to":[15,232,15]},
-    {"from":[0,233,0],"to":[15,233,15]}
+    {"from":[0,233,0],"to":[15,233,15]},
+    {"from":[1223,232,-22],"to":[1288,232,5]},
+    {"from":[1223,232,6],"to":[1288,232,34]},
+    {"from":[2468,230,-22],"to":[2535,230,5]},
+    {"from":[2468,230,6],"to":[2535,230,34]}
   ],
   "blocks":[
     {"pos":[8,223,5],"block":"minecraft:bedrock"},
@@ -92,7 +96,9 @@
   "inventory":[
     {"slot":0,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:fortune":3}},
     {"slot":1,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:silk_touch":1}},
-    {"slot":12,"item":"minecraft:golden_carrot","count":4}
+    {"slot":12,"item":"minecraft:golden_carrot","count":4},
+    {"slot":15,"item":"minecraft:elytra","count":1},
+    {"slot":8,"item":"minecraft:firework_rocket","count":64}
   ],
   "steps":[
     {"id":"first-descent-spends-only-the-authorized-block-budget","op":"call","tool":"mine.prospect","timeoutTicks":900,
@@ -116,6 +122,12 @@
     {"id":"recovered-with-real-food-use","op":"recoveryVitals","foodSlot":12,"initialCarrots":4,
       "expect":{"recovered":true,"foodAccountedFor":true}},
     {"id":"actual-silk-touch-blocks-in-pack","op":"call","tool":"pack.count","timeoutTicks":100,
-      "args":{"item":"minecraft:deepslate_emerald_ore"},"expect":{"state":"verified","evidence":{"count":2}}}
+      "args":{"item":"minecraft:deepslate_emerald_ore"},"expect":{"state":"verified","evidence":{"count":2}}},
+    {"id":"relay-starts-unloaded","op":"chunk","pos":[1255,233,6],"withinTicks":360,"expect":{"loaded":false}},
+    {"id":"destination-starts-unloaded","op":"chunk","pos":[2505,231,6],"withinTicks":360,"expect":{"loaded":false}},
+    {"id":"retreat-via-mine-and-fly-in-segments","op":"call","tool":"route.go","timeoutTicks":12000,"traceEveryTicks":80,
+      "args":{"pos":[2505,231,6],"maxRockets":64},
+      "expect":{"state":"verified","evidence":{"feet":[2505,231,6],"passageExit":{"code":"OK"},"flight":{"mode":"segmented"}}}},
+    {"id":"arrives-on-foot-after-segmented-flight","op":"feet","expect":{"feet":[2505,231,6],"grounded":true}}
   ]
 }

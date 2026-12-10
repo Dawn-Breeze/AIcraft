@@ -49,6 +49,8 @@ final class Partner {
     private RouteBook.Location motionStart;
     private final List<List<Integer>> motionVia=new ArrayList<>();
     private LocalDefense defense;
+    private Prospecting screenedExcavation;
+    private final Set<UUID> screenedExcavationThreats=new HashSet<>();
     private String defenseGoal;
     private boolean defensePaused;
     private long nextDefense;
@@ -931,12 +933,17 @@ final class Partner {
         if(defense==null) {
             if(cancellationPending() || defensePaused || server.getTickCount()<nextDefense) return false;
             if(body==null || !body.online() || !body.player().isAlive()) return false;
-            var threats=LocalDefense.threats(body);
+            if (work!=screenedExcavation) {
+                screenedExcavationThreats.clear();
+                screenedExcavation=work instanceof Prospecting excavation ? excavation : null;
+            }
+            var screened=screenedExcavation==null?null:screenedExcavationThreats;
+            var threats=LocalDefense.threats(body,screened);
             if(threats.isEmpty()) return false;
             if(work!=null && (body.generation()!=generation || !work.yieldForDefense())) return false;
             invalidateRequest();
             survival.yieldToDefense();
-            defense=new LocalDefense(body);
+            defense=new LocalDefense(body,screened);
             defenseGoal=ledger.state().equals("active") ? ledger.id() : null;
             journal.append("defense/start",defenseGoal,Map.of("idle",defenseGoal==null,
                     "dimension",WorldAccess.dimension(body.player().level()),"threats",threats.size()));
@@ -946,7 +953,7 @@ final class Partner {
         defense.cancel();
         defense=null;
         journal.append("defense/result",defenseGoal,result);
-        nextDefense=server.getTickCount()+20L;
+        nextDefense=server.getTickCount()+(result.code().equals(LocalDefense.THREAT_OBSTRUCTED)?0L:20L);
         if (defenseGoal==null || ledger.goal==null || !defenseGoal.equals(ledger.id())) return true;
         ledger.goal.add("lastDefense",AICraft.JSON.toJsonTree(result));
         ledger.save();

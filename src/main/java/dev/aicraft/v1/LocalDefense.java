@@ -8,64 +8,92 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.item.Items;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /** Tick-local combat for nearby threats and explicitly selected hostile mobs. */
 final class LocalDefense implements Work {
+    static final String THREAT_OBSTRUCTED="THREAT_OBSTRUCTED";
+    private static final int COVER_CONFIRM_TICKS=20;
     private final RobotBody body;
     private final int generation, selected;
     private final float health;
     private final BlockPos origin;
     private final UUID requested;
+    private final Set<UUID> screened;
     private final Set<BlockPos> rejected=new HashSet<>();
-    private int ticks, quiet, strikes, hits, defeats, guardTicks, nextMove;
+    private int ticks, quiet, strikes, hits, defeats, guardTicks, nextMove, coverTicks;
     private boolean shielding, retreat, everRetreated;
-    private float damage;
+    private float damage, observedHealth;
     private String threat="";
     private String phase="guard";
     private UUID target;
     private BlockPos targetPosition, moveTo;
     private Navigation movement;
 
-    LocalDefense(RobotBody body) {
-        this(body,null);
+    LocalDefense(RobotBody body,Set<UUID> screened) {
+        this(body,null,screened);
     }
 
-    private LocalDefense(RobotBody body,UUID requested) {
+    private LocalDefense(RobotBody body,UUID requested,Set<UUID> screened) {
         this.body=body;
         this.requested=requested;
+        this.screened=screened;
         generation=body.generation();
         selected=body.player().getInventory().getSelectedSlot();
-        health=body.player().getHealth();
+        health=observedHealth=body.player().getHealth();
         origin=body.player().blockPosition();
     }
 
     static void register(Tools tools) {
         tools.register("combat.engage","执行玩家明确要求的近战。entity 是 world.entities 返回的敌对生物 UUID；先到附近 12 格内，再调用。","entity","",
-                (body,args)->new LocalDefense(body,UUID.fromString(Tools.string(args,"entity",36))));
+                (body,args)->new LocalDefense(body,UUID.fromString(Tools.string(args,"entity",36)),null));
     }
 
-    static List<Mob> threats(RobotBody body) {
+    static List<Mob> threats(RobotBody body,Set<UUID> screened) {
         var actor=body.player();
         if(actor.isFallFlying() || actor.containerMenu!=actor.inventoryMenu || actor.isUsingItem() && !actor.getUseItem().is(Items.SHIELD))
             return List.of();
-        return actor.level().getEntitiesOfClass(Mob.class,actor.getBoundingBox().inflate(12),mob->
+        var threats=actor.level().getEntitiesOfClass(Mob.class,actor.getBoundingBox().inflate(12),mob->
                 mob instanceof Enemy && mob.isAlive() && (mob.getTarget()==actor
                         && (actor.hasLineOfSight(mob) || actor.distanceToSqr(mob)<=16)
-                        || actor.getLastHurtByMob()==mob && actor.tickCount-actor.getLastHurtByMobTimestamp()<=80
-                        && actor.distanceToSqr(mob)<=100));
+                        || recentlyAttackedBy(actor,mob) && actor.distanceToSqr(mob)<=100));
+        if (screened==null || screened.isEmpty()) return threats;
+        screened.removeIf(id -> !(actor.level().getEntity(id) instanceof Mob mob) || !mob.isAlive()
+                || actor.distanceToSqr(mob)>144 || !behindCover(actor,mob));
+        return threats.stream().filter(mob -> !screened.contains(mob.getUUID())).toList();
+    }
+
+    private static boolean recentlyAttackedBy(ServerPlayer actor,Mob mob) {
+        return actor.getLastHurtByMob()==mob && actor.tickCount-actor.getLastHurtByMobTimestamp()<=80;
+    }
+
+    private static boolean behindCover(ServerPlayer actor,Mob mob) {
+        if (recentlyAttackedBy(actor,mob) || actor.hasLineOfSight(mob)
+                || mob instanceof Creeper creeper && (creeper.isIgnited() || creeper.getSwellDir()>0)) return false;
+        return blockedRay(actor,actor.getEyePosition(),mob.getEyePosition())
+                && blockedRay(actor,actor.getBoundingBox().getCenter(),mob.getBoundingBox().getCenter());
+    }
+
+    private static boolean blockedRay(ServerPlayer actor,Vec3 from,Vec3 to) {
+        var level=actor.level();
+        return WorldAccess.loadedRay(level,from,to)
+                && level.clip(new ClipContext(from,to,ClipContext.Block.COLLIDER,ClipContext.Fluid.NONE,actor))
+                        .getType()==HitResult.Type.BLOCK;
     }
     @Override public Receipt tick() {
         var actor=body.player();
         if (!body.online() || !actor.isAlive() || body.generation()!=generation) return Receipt.partial("BODY_CHANGED",progress());
         if (requested!=null && defeats>0) return Receipt.verified(progress());
-        var threats=new java.util.ArrayList<>(threats(body));
+        var threats=new java.util.ArrayList<>(threats(body,screened));
         Mob order=null;
         if (requested!=null) {
             var entity=actor.level().getEntity(requested);
@@ -77,15 +105,30 @@ final class LocalDefense implements Work {
                 return Receipt.blocked("COMBAT_BODY_BUSY",progress());
         }
         ticks++;
+        float currentHealth=actor.getHealth();
+        boolean unharmed=currentHealth>=observedHealth;
+        observedHealth=currentHealth;
         if (threats.isEmpty()) {
+            coverTicks=0;
             cancelMove();
             releaseShield();
             if (++quiet<12) return null;
             phase="disengaged";
             return Receipt.verified(progress());
         }
-        if (ticks>=200) return Receipt.partial("THREAT_PERSISTS",progress());
         quiet=0;
+        if (screened!=null && unharmed && actor.onGround() && threats.stream().allMatch(mob -> behindCover(actor,mob))) {
+            cancelMove();
+            releaseShield();
+            body.stop();
+            phase="sheltered";
+            threat=BuiltInRegistries.ENTITY_TYPE.getKey(threats.getFirst().getType()).toString();
+            if (++coverTicks<COVER_CONFIRM_TICKS) return null;
+            for (var mob : threats) screened.add(mob.getUUID());
+            return new Receipt("verified",THREAT_OBSTRUCTED,progress());
+        }
+        coverTicks=0;
+        if (ticks>=200) return Receipt.partial("THREAT_PERSISTS",progress());
         Mob closest=threats.stream().min(Comparator.comparingDouble(actor::distanceToSqr)).orElseThrow();
         Mob explosive=threats.stream().filter(mob -> mob instanceof Creeper && actor.distanceToSqr(mob)<64)
                 .min(Comparator.comparingDouble(actor::distanceToSqr)).orElse(null);
@@ -278,8 +321,10 @@ final class LocalDefense implements Work {
         if(body.generation()==generation) body.player().getInventory().setSelectedSlot(selected);
     }
     @Override public Object progress() {
-        return Map.of("threat",threat,"phase",phase,"strikes",strikes,"hits",hits,"damage",damage,"defeats",defeats,
-                "guardTicks",guardTicks,"retreated",everRetreated,"healthLost",Math.max(0,health-body.player().getHealth()),
-                "feet",WorldAccess.coords(body.player().blockPosition()));
+        return Map.ofEntries(Map.entry("threat",threat),Map.entry("phase",phase),Map.entry("strikes",strikes),
+                Map.entry("hits",hits),Map.entry("damage",damage),Map.entry("defeats",defeats),
+                Map.entry("guardTicks",guardTicks),Map.entry("coverTicks",coverTicks),Map.entry("retreated",everRetreated),
+                Map.entry("healthLost",Math.max(0,health-body.player().getHealth())),
+                Map.entry("feet",WorldAccess.coords(body.player().blockPosition())));
     }
 }

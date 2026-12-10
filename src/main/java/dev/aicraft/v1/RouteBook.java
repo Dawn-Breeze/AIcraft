@@ -107,7 +107,7 @@ final class RouteBook {
                         return plan==null ? Work.Receipt.blocked("NO_KNOWN_CONNECTION") : Work.Receipt.verified(plan);
                     });
                 });
-        tools.register("route.go","执行长途或跨维度路线，地标名传 to，坐标传 pos。自动发现下界门，按实际出口续走。pos 可附 dimension，maxPearls 默认0；maxRockets（0..64）授权使用烟花并允许长途鞘翅接驳。","","to pos dimension maxPearls maxRockets",
+        tools.register("route.go","执行长途或跨维度路线，地标名传 to，坐标传 pos。可沿已挖矿道撤出地表，自动发现下界门并按实际出口续走，长途鞘翅自动选择落地接驳点。pos 可附 dimension，maxPearls 默认0；maxRockets（0..64）限制整趟行程的烟花消耗。","","to pos dimension maxPearls maxRockets",
                 (body,args)->new RouteTravel(this,body,destination(body,args),budget(body,args))
                         .withRockets(args.has("maxRockets")?Tools.integer(args.get("maxRockets"),"maxRockets",0,64):0));
         tools.register("route.cross","穿过当前维度的下界门。pos 省略则在当前脚位周围自动找最近的已加载门；传 pos 时可给 dimension 验证入口维度。记录实测方向。","","pos dimension",
@@ -615,7 +615,7 @@ final class RouteBook {
     }
     private static void addFlight(List<Edge> choices,String from,BlockPos feet,Point target,int rockets) {
         double distance=Math.sqrt(feet.distSqr(target.pos()));
-        if (distance>=96 && distance<=TravelWork.MAX_ROLLING_FLIGHT && rockets>=TravelWork.rocketReserve(distance,target.pos().getY()-feet.getY()))
+        if (distance>=96 && rockets>=SegmentedElytra.reserve(distance,target.pos().getY()-feet.getY()))
             choices.add(new Edge(from,target.id(),"elytra",120+(int)(distance/1.25),false));
     }
     private void save() {

@@ -52,7 +52,7 @@ final class SafeExcavation implements Work {
     private final Map<BlockPos,Integer> costs=new HashMap<>();
     private final Set<BlockPos> visited=new HashSet<>(), rejectedStances=new HashSet<>();
     private final Set<Turn> rejectedTurns=new HashSet<>();
-    private BlockPos origin;
+    private BlockPos origin, caveFoot;
     private BlockPos checkpoint, segmentOrigin;
     private Node frontier, detour;
     private Blocker blocker;
@@ -101,6 +101,7 @@ final class SafeExcavation implements Work {
             else if (caveStance.equals(origin)) path=List.of();
             else {
                 caveApproach=true;
+                caveFoot=origin;
                 walking=new Navigation(body,caveStance,Navigation.Mode.FEET,null).traversalOnly();
             }
             return null;
@@ -177,6 +178,13 @@ final class SafeExcavation implements Work {
 
     private Receipt walkTick() {
         var result=walking.tick();
+        if (caveApproach && actor.onGround()) {
+            var feet=actor.blockPosition().immutable();
+            if (!feet.equals(caveFoot) && safeStanding(world,actor,feet)) {
+                passages.confirm(world,caveFoot,feet);
+                caveFoot=feet;
+            }
+        }
         if (result==null && ++phaseTicks<=(caveApproach?220:100)) return null;
         walking.cancel();
         walking=null;

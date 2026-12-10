@@ -28,6 +28,7 @@ final class ElytraJourney implements Work {
     private int movedBeforeFlight;
     private String directStatus="";
     private RollingElytra rolling;
+    private ElytraTakeoff takeoff;
 
     ElytraJourney(RobotBody body,BlockPos goal,int radius,int rockets) {
         this.body=body;
@@ -44,8 +45,11 @@ final class ElytraJourney implements Work {
 
     @Override public Receipt tick() {
         var actor=body.player();
-        if (rolling==null && steps==0 && actor.position().distanceTo(Vec3.atBottomCenterOf(goal))>TravelWork.MAX_DIRECT_FLIGHT)
-            continuous();
+        if (rolling==null && steps==0 && active==null) {
+            double distance=actor.position().distanceTo(Vec3.atBottomCenterOf(goal));
+            if (distance<12 && takeoff==null) return finish("OUTSIDE_OPEN_FLIGHT_RANGE");
+            if (distance>TravelWork.MAX_DIRECT_FLIGHT && takeoff==null) continuous();
+        }
         if (rolling!=null) return rolling.tick();
         if (active!=null) {
             var result=active.tick();
@@ -54,24 +58,33 @@ final class ElytraJourney implements Work {
             legs.add(Map.of("target",WorldAccess.coords(intended),"result",result.code(),
                     "feet",WorldAccess.coords(actor.blockPosition()),"rockets",active.rocketsUsed(),
                     "flight",result.evidence()));
+            boolean retry=takeoff!=null && active.takeoffFailed(result.code());
             active.cancel();
             active=null;
             if (finalLeg && result.state().equals("verified")) return Receipt.verified(progress());
             if (result.code().equals("EFFECT_UNCONFIRMED") || !actor.onGround())
                 return Receipt.partial(result.code(),progress());
+            if (retry) {
+                takeoff.reject(result.code());
+                resetCorridor();
+                return null;
+            }
             if (finalLeg) return Receipt.partial(result.code(),progress());
-            candidates=List.of();
-            candidateIndex=0;
-            directStatus="";
+            takeoff=null;
+            resetCorridor();
             return null;
+        }
+        if (actor.onGround() && body.flightGear().available(body,4)
+                && FlightRockets.shortfall(FlightRockets.stock(actor),rockets,1)==null) {
+            if (takeoff==null) takeoff=new ElytraTakeoff(body,goal);
+            String departureStatus=takeoff.tick();
+            if (departureStatus==null) return null;
+            if (!departureStatus.equals("OK")) return finish(departureStatus);
         }
         if (corridor!=null && !corridorReady) {
             if (!actor.onGround()) return finish("FLIGHT_START_CHANGED_WHILE_LOADING");
             if (!corridor.startsNear(actor.position())) {
-                corridor.release();
-                corridor=null;
-                loadingTicks=0;
-                directStatus="";
+                resetCorridor();
                 if (++movedBeforeFlight>2) return finish("FLIGHT_START_CHANGED_WHILE_LOADING");
                 return null;
             }
@@ -81,7 +94,7 @@ final class ElytraJourney implements Work {
         }
         if (steps>=4) return finish("FLIGHT_RELAY_LIMIT");
         if (directStatus.isEmpty()) {
-            var direct=new TravelWork(body,goal,"elytra",radius,rockets).finishOnFoot();
+            var direct=flight(goal,radius);
             directStatus=direct.previewFlight();
             double distance=actor.position().distanceTo(Vec3.atBottomCenterOf(goal));
             boolean unknown=Set.of("FLIGHT_TARGET_UNLOADED","FLIGHT_LANDING_UNLOADED","FLIGHT_CORRIDOR_UNLOADED").contains(directStatus);
@@ -95,6 +108,11 @@ final class ElytraJourney implements Work {
                 start(direct,goal,true);
                 return null;
             }
+            if (takeoff!=null && Set.of("TAKEOFF_OVERHEAD_BLOCKED","NO_SAFE_TAKEOFF_SITE").contains(directStatus)) {
+                takeoff.reject(directStatus);
+                resetCorridor();
+                return null;
+            }
             if (corridorReady) return finish(directStatus);
             if (!Set.of("FLIGHT_TARGET_UNLOADED","FLIGHT_LANDING_UNLOADED","FLIGHT_CORRIDOR_UNLOADED",
                     "FLIGHT_CORRIDOR_BLOCKED","OUTSIDE_OPEN_FLIGHT_RANGE").contains(directStatus)) return finish(directStatus);
@@ -103,9 +121,23 @@ final class ElytraJourney implements Work {
         }
         if (candidateIndex>=candidates.size()) return finish("FLIGHT_NO_SAFE_RELAY");
         var waypoint=candidates.get(candidateIndex++);
-        var relay=new TravelWork(body,waypoint,"elytra",2,rockets).finishOnFoot();
+        var relay=flight(waypoint,2);
         if (relay.previewFlight().equals("OPEN_CORRIDOR_AVAILABLE")) start(relay,waypoint,false);
         return null;
+    }
+
+    private TravelWork flight(BlockPos target,int radius) {
+        return new TravelWork(body,target,"elytra",radius,rockets).finishOnFoot();
+    }
+
+    private void resetCorridor() {
+        if (corridor!=null) corridor.release();
+        corridor=null;
+        corridorReady=false;
+        loadingTicks=0;
+        candidates=List.of();
+        candidateIndex=0;
+        directStatus="";
     }
 
     private void start(TravelWork flight,BlockPos target,boolean end) {
@@ -147,6 +179,7 @@ final class ElytraJourney implements Work {
         result.put("rocketsRemaining",rocketsRemaining());
         FlightRockets.report(result,actor,rocketBudget,rocketsRemaining());
         result.put("legs",List.copyOf(legs));
+        if (takeoff!=null) result.put("takeoff",takeoff.progress());
         if (corridor!=null) {
             result.put("preparation",corridorReady?"ready":"loading");
             result.put("corridor",corridor.progress());
@@ -154,10 +187,15 @@ final class ElytraJourney implements Work {
         if (active!=null) result.put("flight",active.progress());
         return result;
     }
-    @Override public boolean yieldForDefense() { return rolling!=null?rolling.yieldForDefense():active==null || active.yieldForDefense(); }
+    @Override public boolean yieldForDefense() {
+        if (rolling!=null) return rolling.yieldForDefense();
+        if (active!=null) return active.yieldForDefense();
+        return takeoff==null || takeoff.yieldForDefense();
+    }
     @Override public void cancel() {
         if (active!=null) active.cancel();
         if (corridor!=null) corridor.release();
         if (rolling!=null) rolling.cancel();
+        if (takeoff!=null) takeoff.cancel();
     }
 }

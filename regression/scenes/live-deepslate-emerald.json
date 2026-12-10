@@ -2,6 +2,7 @@
   "id":"live-deepslate-emerald",
   "fixture":"natural",
   "naturalDelivery":true,
+  "observerNightVision":true,
   "liveModelTest":true,
   "liveExpect":{"main":{"terminal":"goal/completed","minRequests":1,"minDecisions":1,
     "verifiedTools":["world.locate_biome","inventory.put"]}},

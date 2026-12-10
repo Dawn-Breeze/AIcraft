@@ -17,14 +17,14 @@ final class RollingElytra implements Work {
     private final ServerLevel world;
     private final BlockPos goal;
     private final int rockets;
-    private final Vec3 origin;
+    private final ElytraTakeoff takeoff;
     private final RouteChunkWindow window;
     private TravelWork active;
     private Navigation walking;
     private BlockPos runway, touchdown;
-    private Vec3 aim;
+    private Vec3 aim, departure;
     private Object flightResult;
-    private int waited, holdTicks, glideStarts, glidingTicks;
+    private int waited, holdTicks, glideStarts, glidingTicks, spent;
     private boolean holding, wasGliding, walked;
 
     RollingElytra(RobotBody body, BlockPos goal, int rockets) {
@@ -33,7 +33,7 @@ final class RollingElytra implements Work {
         world=actor.level();
         this.goal=goal;
         this.rockets=rockets;
-        origin=actor.position();
+        takeoff=new ElytraTakeoff(body,goal);
         window=new RouteChunkWindow(world);
     }
 
@@ -61,9 +61,17 @@ final class RollingElytra implements Work {
         boolean ready=window.update(requested,8);
         if (active==null) {
             if (!ready) return ++waited>=200 ? stop("FLIGHT_WINDOW_LOAD_TIMEOUT") : null;
-            runway=chooseRunway(heading);
+            if (runway==null) runway=runway(actor,goal,heading);
             if (runway==null) return stop("NO_SAFE_LANDING_WITH_GROUND_APPROACH");
-            active=new TravelWork(body,runway,"elytra",2,rockets).rolling(this).finishOnFoot();
+            if (!body.flightGear().available(body,8)) return stop("NEED_USABLE_ELYTRA_EQUIPPED");
+            String fuel=FlightRockets.shortfall(FlightRockets.stock(actor),rockets-spent,1);
+            if (fuel!=null) return stop(fuel);
+            String departureStatus=takeoff.tick();
+            if (departureStatus==null) return null;
+            if (!departureStatus.equals("OK")) return stop(departureStatus);
+            departure=actor.position();
+            waited=0;
+            active=new TravelWork(body,runway,"elytra",2,rockets-spent).rolling(this).finishOnFoot();
         }
         boolean gliding=actor.isFallFlying();
         if (gliding && !wasGliding) glideStarts++;
@@ -73,14 +81,23 @@ final class RollingElytra implements Work {
         var result=active.tick();
         if (result==null) return null;
         flightResult=result.evidence();
-        if (!result.state().equals("verified")) return stop(result.code());
+        if (!result.state().equals("verified")) {
+            if (!active.takeoffFailed(result.code())) return stop(result.code());
+            spent+=active.rocketsUsed();
+            active.cancel();
+            active=null;
+            runway=null;
+            wasGliding=false;
+            takeoff.reject(result.code());
+            return null;
+        }
         touchdown=active.touchdown();
         if (goal.equals(actor.blockPosition()) && actor.onGround()) return Receipt.verified(progress());
         walking=new Navigation(body,goal,Navigation.Mode.FEET,null).traversalOnly();
         return null;
     }
 
-    private BlockPos chooseRunway(Vec3 heading) {
+    static BlockPos runway(ServerPlayer actor,BlockPos goal,Vec3 heading) {
         if (!PortalCrossing.safe(actor,goal)) return null;
         var center=Vec3.atBottomCenterOf(goal);
         for (int ahead : new int[]{16,12,8,4,0}) {
@@ -102,10 +119,10 @@ final class RollingElytra implements Work {
         if (!actor.onGround() || !PortalCrossing.safe(actor,actor.blockPosition())) return "FLIGHT_START_NOT_STANDABLE";
         if (!body.flightGear().available(body,8))
             return "NEED_USABLE_ELYTRA_EQUIPPED";
-        double distance=origin.distanceTo(Vec3.atBottomCenterOf(runway));
+        double distance=departure.distanceTo(Vec3.atBottomCenterOf(runway));
         if (distance<12 || distance>TravelWork.MAX_ROLLING_FLIGHT) return "OUTSIDE_OPEN_FLIGHT_RANGE";
-        String fuel=FlightRockets.shortfall(FlightRockets.stock(actor),rockets,
-                Math.max(1,TravelWork.rocketReserve(distance,runway.getY()-origin.y)));
+        String fuel=FlightRockets.shortfall(FlightRockets.stock(actor),rockets-spent,
+                Math.max(1,TravelWork.rocketReserve(distance,runway.getY()-departure.y)));
         if (fuel!=null) return fuel;
         if (!world.noCollision(actor,actor.getBoundingBox().move(0,1,0))) return "TAKEOFF_OVERHEAD_BLOCKED";
         return "OPEN_CORRIDOR_AVAILABLE";
@@ -132,7 +149,7 @@ final class RollingElytra implements Work {
     Vec3 cruiseAim() { return aim; }
     boolean holding() { return holding; }
     int holdTicks() { return holdTicks; }
-    int rocketsRemaining() { return rockets-(active==null?0:active.rocketsUsed()); }
+    int rocketsRemaining() { return rockets-spent-(active==null?0:active.rocketsUsed()); }
 
     private Receipt stop(String code) { return glideStarts==0 ? Receipt.blocked(code,progress()) : Receipt.partial(code,progress()); }
 
@@ -143,21 +160,23 @@ final class RollingElytra implements Work {
         result.put("glideStarts",glideStarts);
         result.put("glidingTicks",glidingTicks);
         result.put("groundApproach",walked);
+        result.put("takeoff",takeoff.progress());
         FlightRockets.report(result,actor,rockets,rocketsRemaining());
         if (runway!=null) result.put("runway",WorldAccess.coords(runway));
         if (touchdown!=null) {
             result.put("touchdown",WorldAccess.coords(touchdown));
-            result.put("airDistance",(int)origin.subtract(Vec3.atBottomCenterOf(touchdown)).horizontalDistance());
+            result.put("airDistance",(int)departure.subtract(Vec3.atBottomCenterOf(touchdown)).horizontalDistance());
         }
         if (flightResult!=null) result.put("flight",flightResult);
         else if (active!=null) result.put("flight",active.progress());
         return result;
     }
 
-    @Override public boolean yieldForDefense() { return active==null || walking!=null && walking.yieldForDefense(); }
+    @Override public boolean yieldForDefense() { return active==null?takeoff.yieldForDefense():walking!=null && walking.yieldForDefense(); }
     @Override public void cancel() {
         if (active!=null) active.cancel();
         if (walking!=null) walking.cancel();
+        takeoff.cancel();
         window.close();
     }
 }

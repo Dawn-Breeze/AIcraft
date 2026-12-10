@@ -36,7 +36,8 @@ final class ElytraPilot {
     private double climbHeight;
     private Vec3 reentry;
     private int goArounds, goAroundStarted;
-    private Vec3 cruiseAim;
+    private Vec3 cruiseAim, departureAim;
+    private double takeoffRise, takeoffDrift;
     private boolean holding;
 
     ElytraPilot(RobotBody body, BlockPos goal) {
@@ -64,11 +65,15 @@ final class ElytraPilot {
     }
 
     boolean recovering() { return !recovery.isEmpty(); }
+    String recoveryReason() { return recovery; }
+    void climbFrom(Vec3 start) { departureAim=start.add(0,ElytraTakeoff.CLIMB_HEIGHT,0); }
     void cruiseToward(Vec3 aim,boolean waiting) { cruiseAim=aim; holding=waiting; }
 
     Map<String, Object> progress() {
         return Map.of("phase", phase, "recovery", recovery, "landing", landing == null ? java.util.List.of() : WorldAccess.coords(landing),
                 "waypoint",waypoint,"waypoints",course.size(),"goArounds",goArounds,
+                "takeoffRise",takeoffRise,"takeoffDrift",takeoffDrift,
+                "verticalDeparture",takeoffRise>=ElytraTakeoff.CLIMB_HEIGHT && takeoffDrift<=1,
                 "velocity", java.util.List.of(actor.getDeltaMovement().x, actor.getDeltaMovement().y, actor.getDeltaMovement().z));
     }
 
@@ -78,6 +83,14 @@ final class ElytraPilot {
         Vec3 target = Vec3.atBottomCenterOf(goal);
         double speed = actor.getDeltaMovement().horizontalDistance();
         double distance = target.subtract(position).horizontalDistance();
+        if (!recovering() && departureAim!=null) {
+            takeoffRise=position.y-departureAim.y+ElytraTakeoff.CLIMB_HEIGHT;
+            takeoffDrift=position.subtract(departureAim).horizontalDistance();
+            if (ticks<=24 && position.y<departureAim.y)
+                return steerDeparture(rocketTicks,boostAvailable);
+            if (position.y<departureAim.y) recover("TAKEOFF_CLIMB_STALLED");
+            departureAim=null;
+        }
         if (climbDirection != null && position.y >= climbHeight - 2 && rocketTicks == 0) {
             climbDirection = null;
             searchAt = 0;
@@ -91,12 +104,15 @@ final class ElytraPilot {
             return steerGoAround(rocketTicks,boostAvailable);
         }
         if (reentry != null) {
-            if (position.subtract(reentry).horizontalDistance() > 7 || position.y > reentry.y + 4) {
+            double toEntry=position.subtract(reentry).horizontalDistance();
+            if (toEntry > 7 || position.y > reentry.y + 4) {
                 phase = "reentry";
-                chooseControl(reentry,null,rocketTicks);
+                boolean boost=boostAvailable && rocketTicks==0 && toEntry>24
+                        && (speed<.5 || position.y<reentry.y-3) && position.y<reentry.y+4;
+                boolean clear=chooseControl(reentry,null,boost?18:rocketTicks);
                 body.look(yaw,pitch);
                 if (missingCourse >= 8 || ticks-goAroundStarted >= 170) recover("NO_SAFE_REENTRY");
-                return false;
+                return boost && clear && !recovering();
             }
             reentry = null;
         }
@@ -144,6 +160,22 @@ final class ElytraPilot {
         body.look(yaw, pitch);
         if (missingCourse >= 8 && !recovering()) recover("NO_SAFE_FLIGHT_COURSE");
         return requestBoost && boostCourse && !recovering();
+    }
+
+    private boolean steerDeparture(int rocketTicks, boolean boostAvailable) {
+        phase="takeoff";
+        pitch=-90;
+        var position=actor.position();
+        var velocity=actor.getDeltaMovement();
+        double gravity=actor.getAttributeValue(Attributes.GRAVITY);
+        boolean ignite=boostAvailable && rocketTicks==0;
+        boolean powered=ignite && Double.isFinite(trajectory(position,velocity,departureAim,null,yaw,pitch,gravity,18));
+        if (powered || Double.isFinite(trajectory(position,velocity,departureAim,null,yaw,pitch,gravity,rocketTicks)))
+            missingCourse=0;
+        else missingCourse+=2;
+        body.look(yaw,pitch);
+        if (missingCourse>=8) recover("NO_SAFE_TAKEOFF_COURSE");
+        return powered && !recovering();
     }
 
     private boolean missedLanding(Vec3 position) {

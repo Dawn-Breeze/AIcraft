@@ -86,7 +86,7 @@ final class PlanningContext {
         data.add("nearbyHistoricalPlaces",AICraft.JSON.toJsonTree(journal.places.recall(
                 scene.get("dimension").getAsString(),Tools.position(scene,"feet"),null,"block",3)));
         data.addProperty("rocketUseAuthorized",PlannerArguments.automaticRocketsAllowed(pinned));
-        data.addProperty("movement","近距离用 world.goto {pos,mode}，需要贴近交互用 near 或 touch。长途或跨维度用 route.go，地标名传 to，坐标传 pos，可附 dimension。明确指定交通方式用 travel.go，起飞时自动装备可用鞘翅，落地恢复胸甲。rocketBudgetRemaining 是本段预算，实际库存看 rocketInventory。rocketUseAuthorized=true 时可省略 maxRockets，由运行时自动分配并按需从常驻潜影盒补充。maxRockets=0 表示禁用烟花。到达以实际脚位为准。");
+        data.addProperty("movement","近距离用 world.goto {pos,mode}，需要贴近交互用 near 或 touch。矿道撤离、长途和跨维度用 route.go，地标名传 to，脚位传 pos，可附 dimension。已挖通道和长途鞘翅落地接驳点由 route.go 选择。明确指定交通方式用 travel.go，起飞时自动装备可用鞘翅，落地恢复胸甲。rocketBudgetRemaining 是本次调用剩余预算，实际库存看 rocketInventory。rocketUseAuthorized=true 时可省略 maxRockets，由运行时自动分配并按需从常驻潜影盒补充。maxRockets=0 表示禁用烟花。到达以实际脚位为准。");
         data.addProperty("localSurvival","运行时可自主吃自用背包的金胡萝卜，并在安全站位低血量恢复后继续当前任务。进食和换回已有防具无需询问权限，也无需反复查询身体和背包来等待回血。");
         if (landmark!=null)
             data.addProperty("landmarkUsage","通过技能目录查地标登记工具。玩家说这里可用说话人位置；要求亲自到达时先到达现场，用实际到达回执登记。");

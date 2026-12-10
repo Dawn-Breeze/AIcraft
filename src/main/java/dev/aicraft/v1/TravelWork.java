@@ -29,7 +29,7 @@ final class TravelWork implements Work {
     private Shot shot;
     private ThrownEnderpearl pearl;
     private int ticks, rockets, lastBoost=-60, shulkerRestocked;
-    private boolean launched, airborne, finishOnFoot, flightGearHeld;
+    private boolean launched, airborne, finishOnFoot, flightGearHeld, groundDeparture;
     private BlockPos touchdown;
     private int landingSettleTicks;
     private ElytraPilot pilot;
@@ -116,6 +116,7 @@ final class TravelWork implements Work {
         if (!WorldAccess.standable(world,actor,target)) return "TARGET_NOT_STANDABLE";
         var cruise=destination.add(0,Math.max(5, Math.min(14,ascent+8)),0);
         if (grounded && !clear(eye,eye.add(0,1.5,0))) return "TAKEOFF_OVERHEAD_BLOCKED";
+        if (grounded && !ElytraTakeoff.clearColumn(actor,start)) return "NO_SAFE_TAKEOFF_SITE";
         if (!FlightChunkLease.loadedLine(world,cruise,destination.add(0,1,0))) return "FLIGHT_LANDING_UNLOADED";
         if (!clear(cruise,destination.add(0,1,0))) return "LANDING_APPROACH_OBSTRUCTED";
         var lower=start.add(0,.35,0);
@@ -131,6 +132,11 @@ final class TravelWork implements Work {
         }
         if (clear(eye,cruise) && clear(lower,cruise.add(0,-.6,0))) {
             if (distance>160 || ascent>18) flightCourse=List.of(cruise);
+            return "OPEN_CORRIDOR_AVAILABLE";
+        }
+        var departure=start.add(0,ElytraTakeoff.CLIMB_HEIGHT,0);
+        if (grounded && boost && clear(departure.add(0,.5,0),cruise) && clear(departure,cruise.add(0,-.6,0))) {
+            flightCourse=List.of(cruise);
             return "OPEN_CORRIDOR_AVAILABLE";
         }
         boolean directLoaded=FlightChunkLease.loadedLine(world,eye,cruise)
@@ -229,10 +235,18 @@ final class TravelWork implements Work {
         if (ticks==1) {
             String ready=rolling==null ? flightStatus() : rolling.launchStatus();
             if (!ready.equals("OPEN_CORRIDOR_AVAILABLE")) return failure(ready);
+            groundDeparture=actor.onGround();
+            if (groundDeparture && rolling!=null && !ElytraTakeoff.clearColumn(actor,actor.position()))
+                return failure("NO_SAFE_TAKEOFF_SITE");
             if (actor.onGround() && !supplyRockets()) return failure("FLIGHT_ROCKET_HOTBAR_UNAVAILABLE");
             if (!body.flightGear().prepare(body,rolling==null?4:8)) return failure("NEED_USABLE_ELYTRA_EQUIPPED");
             flightGearHeld=true;
-            if (actor.onGround()) body.input(0,0,false,false,true,false,false);
+            if (actor.onGround()) {
+                var heading=destination.subtract(actor.position());
+                float yaw=(float)(Math.toDegrees(Math.atan2(heading.z,heading.x))-90);
+                body.look(yaw,-90);
+                body.input(0,0,false,false,true,false,false);
+            }
         }
         if (actor.onGround() && airborne) {
             if (touchdown == null) touchdown = actor.blockPosition();
@@ -261,6 +275,7 @@ final class TravelWork implements Work {
         if (!airborne) {
             body.stop();
             pilot=new ElytraPilot(body,target,flightCourse);
+            if (groundDeparture) pilot.climbFrom(origin);
         }
         if (rolling!=null) pilot.cruiseToward(rolling.cruiseAim(),rolling.holding());
         airborne=true;
@@ -336,6 +351,12 @@ final class TravelWork implements Work {
         return approach.yieldForDefense();
     }
     boolean launched() { return launched; }
+    boolean takeoffFailed(String code) {
+        if (!actor.onGround() || actor.position().distanceToSqr(origin)>24*24) return false;
+        if (Set.of("FLIGHT_START_NOT_STANDABLE","TAKEOFF_OVERHEAD_BLOCKED","NO_SAFE_TAKEOFF_SITE","GLIDE_NOT_ACTIVE").contains(code))
+            return true;
+        return pilot!=null && Set.of("NO_SAFE_TAKEOFF_COURSE","TAKEOFF_CLIMB_STALLED","NO_SAFE_FLIGHT_COURSE").contains(pilot.recoveryReason());
+    }
     int rocketsUsed() { return rockets; }
     BlockPos touchdown() { return touchdown; }
 }
