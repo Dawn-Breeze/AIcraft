@@ -215,7 +215,8 @@ def prepare_fresh(saves, scene, seed, no_monsters=False):
     control.mkdir()
     write_json(control / "scene.json", scene)
     write_json(control / "run.json", {"schema": 1, "run": run, "baseline": {},
-                                      "world": {"gameVersion": "26.3", "fresh": True, "seed": seed, "noMonsters": no_monsters},
+                                      "world": {"gameVersion": "26.3", "fresh": True, "seed": seed,
+                                                "noMonsters": no_monsters, "keepInventory": "starterKit" in scene},
                                       "sceneSha256": fingerprint(control / "scene.json")})
     return world
 
@@ -355,12 +356,17 @@ def archive(save, out, redact=()):
         saved_metadata = inspect_world(world)
         if manifest["world"].get("fresh") and saved_metadata["seed"] != manifest["world"]["seed"]:
             raise ValueError("新世界存档的种子与用例清单不一致。")
+        selected = {}
         if manifest["world"].get("noMonsters"):
+            selected.update({f"minecraft:{rule}": False for rule in (
+                "spawn_monsters", "spawn_patrols", "spawn_phantoms", "spawn_wardens", "spawner_blocks_work", "raids")})
+        if manifest["world"].get("keepInventory"):
+            selected["minecraft:keep_inventory"] = True
+        if selected:
             rules = read_nbt(world / "data/minecraft/game_rules.dat")["data"]
-            selected = {f"minecraft:{rule}": False for rule in (
-                "spawn_monsters", "spawn_patrols", "spawn_phantoms", "spawn_wardens", "spawner_blocks_work", "raids")}
-            if any(rules.get(rule) != value for rule, value in selected.items()):
-                raise ValueError("新世界存档仍有怪物生成规则处于开启状态。")
+            mismatches = [rule for rule, value in selected.items() if rules.get(rule) != value]
+            if mismatches:
+                raise ValueError(f"新世界存档的游戏规则未按场景写入 · {', '.join(mismatches)}")
             saved_metadata["gameRules"] = {rule: bool(rules[rule]) for rule in selected}
         write_json(result_dir / "world-after.json", {**saved_metadata,
                    "levelSha256": fingerprint(world / "level.dat"), "journalEvents": event_count,

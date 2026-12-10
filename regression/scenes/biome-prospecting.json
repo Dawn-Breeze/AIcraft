@@ -1,0 +1,326 @@
+{
+  "id": "biome-prospecting",
+  "fixture": "saved",
+  "start": [
+    3,
+    251,
+    8
+  ],
+  "observer": [
+    4,
+    254,
+    4
+  ],
+  "platforms": [
+    {"from":[1,246,3],"to":[14,246,13]},
+    {"from":[1,247,3],"to":[14,247,13]},
+    {"from":[1,248,3],"to":[14,248,13]},
+    {"from":[1,249,3],"to":[14,249,13]},
+    {"from":[1,250,3],"to":[14,250,13]},
+    {"from":[1,251,3],"to":[14,251,13]},
+    {"from":[1,252,3],"to":[14,252,13]},
+    {"from":[1,253,3],"to":[14,253,13]}
+  ],
+  "blocks": [
+    {"pos":[2,251,7],"block":"minecraft:air"},
+    {"pos":[2,252,7],"block":"minecraft:air"},
+    {"pos":[2,251,8],"block":"minecraft:air"},
+    {"pos":[2,252,8],"block":"minecraft:air"},
+    {"pos":[2,251,9],"block":"minecraft:air"},
+    {"pos":[2,252,9],"block":"minecraft:air"},
+    {"pos":[3,251,7],"block":"minecraft:air"},
+    {"pos":[3,252,7],"block":"minecraft:air"},
+    {"pos":[3,251,8],"block":"minecraft:air"},
+    {"pos":[3,252,8],"block":"minecraft:air"},
+    {"pos":[3,251,9],"block":"minecraft:air"},
+    {"pos":[3,252,9],"block":"minecraft:air"},
+    {"pos":[4,251,7],"block":"minecraft:air"},
+    {"pos":[4,252,7],"block":"minecraft:air"},
+    {"pos":[4,251,8],"block":"minecraft:air"},
+    {"pos":[4,252,8],"block":"minecraft:air"},
+    {"pos":[4,251,9],"block":"minecraft:air"},
+    {"pos":[4,252,9],"block":"minecraft:air"},
+    {"pos":[3,248,8],"block":"minecraft:deepslate_emerald_ore"},
+    {"pos":[8,248,8],"block":"minecraft:deepslate_emerald_ore"},
+    {"pos":[9,248,8],"block":"minecraft:deepslate_emerald_ore"},
+    {"pos":[10,248,8],"block":"minecraft:deepslate_emerald_ore"},
+    {"pos":[3,247,8],"block":"minecraft:lava"}
+  ],
+  "inventory": [
+    {"slot":0,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:fortune":3}},
+    {"slot":1,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:silk_touch":1}}
+  ],
+  "steps": [
+    {
+      "id": "biome-column-is-unloaded",
+      "op": "chunk",
+      "pos": [
+        1200,
+        0,
+        1200
+      ],
+      "expect": {
+        "loaded": false
+      }
+    },
+    {
+      "id": "locate-biome-without-generating-terrain",
+      "op": "call",
+      "tool": "world.locate_biome",
+      "timeoutTicks": 140,
+      "args": {
+        "center": [
+          1200,
+          0,
+          1200
+        ],
+        "radius": 32,
+        "step": 16,
+        "minY": 0,
+        "maxY": 48,
+        "limit": 1,
+        "biomes": [
+          "minecraft:the_void"
+        ]
+      },
+      "expect": {
+        "state": "verified",
+        "evidence": {
+          "candidates": [
+            {
+              "source": "generator_sample",
+              "biome": "minecraft:the_void"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "locate-job-left-terrain-unloaded",
+      "op": "chunk",
+      "pos": [
+        1200,
+        0,
+        1200
+      ],
+      "expect": {
+        "loaded": false
+      }
+    },
+    {
+      "id": "do-not-promise-a-surface-in-the-void",
+      "op": "call",
+      "tool": "mine.prospect",
+      "timeoutTicks": 360,
+      "args": {
+        "center": [
+          1200,
+          0,
+          1200
+        ],
+        "block": "minecraft:deepslate_emerald_ore",
+        "minY": -16,
+        "maxY": 8,
+        "amount": 3
+      },
+      "expect": {
+        "state": "blocked",
+        "code": "PROSPECT_NO_SAFE_SURFACE",
+        "evidence": {
+          "scannedChunks": 0,
+          "tickets": {
+            "peak": 9,
+            "active": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "resume-after-excavation-budget",
+      "op": "call",
+      "tool": "mine.prospect",
+      "timeoutTicks": 280,
+      "args": {
+        "center": [
+          8,
+          250,
+          8
+        ],
+        "block": "minecraft:deepslate_emerald_ore",
+        "minY": 248,
+        "maxY": 248,
+        "amount": 3,
+        "chunkRadius": 0,
+        "maxChunks": 1,
+        "maxDig": 0
+      },
+      "expect": {
+        "state": "partial",
+        "code": "EXCAVATION_BLOCK_BUDGET",
+        "evidence": {
+          "found": 4,
+          "scannedChunks": 1,
+          "collected": 0,
+          "nextCursor": 0,
+          "excavated": 0,
+          "tickets": {
+            "active": 0
+          },
+          "failures": [
+            {
+              "pos": [
+                3,
+                248,
+                8
+              ],
+              "code": "UNSAFE_MINERAL_FACE"
+            },
+            {
+              "code": "EXCAVATION_BLOCK_BUDGET"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "supported-stairs-and-silk-touch-collect-three",
+      "op": "call",
+      "tool": "mine.prospect",
+      "timeoutTicks": 1100,
+      "traceEveryTicks": 20,
+      "args": {
+        "center": [
+          8,
+          250,
+          8
+        ],
+        "block": "minecraft:deepslate_emerald_ore",
+        "minY": 248,
+        "maxY": 248,
+        "amount": 3,
+        "chunkRadius": 0,
+        "cursor": 0,
+        "maxChunks": 1,
+        "maxDig": 40
+      },
+      "expect": {
+        "state": "verified",
+        "evidence": {
+          "found": 4,
+          "scannedChunks": 1,
+          "collected": 3,
+          "tickets": {
+            "active": 0
+          },
+          "failures": [
+            {
+              "pos": [
+                3,
+                248,
+                8
+              ],
+              "code": "UNSAFE_MINERAL_FACE"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lava-adjacent-ore-left-in-place",
+      "op": "block",
+      "pos": [
+        3,
+        248,
+        8
+      ],
+      "expect": {
+        "block": "minecraft:deepslate_emerald_ore"
+      }
+    },
+    {
+      "id": "collected-exact-ore-blocks",
+      "op": "call",
+      "tool": "pack.count",
+      "args": {
+        "item": "minecraft:deepslate_emerald_ore"
+      },
+      "expect": {
+        "state": "verified",
+        "evidence": {
+          "count": 3
+        }
+      }
+    },
+    {
+      "id": "no-emerald-gem-from-fortune",
+      "op": "call",
+      "tool": "pack.count",
+      "args": {
+        "item": "minecraft:emerald"
+      },
+      "expect": {
+        "state": "verified",
+        "evidence": {
+          "count": 0
+        }
+      }
+    },
+    {
+      "id": "known-but-unsafe-ore-is-distinct-from-an-empty-region",
+      "op": "call",
+      "tool": "mine.prospect",
+      "timeoutTicks": 200,
+      "args": {"center":[8,250,8],"block":"minecraft:deepslate_emerald_ore","minY":248,"maxY":248,"amount":1,"chunkRadius":0},
+      "expect": {"state":"partial","code":"PROSPECT_TARGETS_PENDING","evidence":{"found":1,"collected":0,
+        "pendingTargets":[{"pos":[3,248,8],"cursor":0,"code":"UNSAFE_MINERAL_FACE",
+          "observedBlocker":{"pos":[3,247,8],"reason":"FLUID_OR_HAZARD","block":"minecraft:lava"}}]}}
+    },
+    {
+      "id": "batch-coverage-can-start-unloaded",
+      "op": "chunk",
+      "pos": [
+        128,
+        250,
+        64
+      ],
+      "expect": {
+        "loaded": false
+      }
+    },
+    {
+      "id": "load-and-scan-just-the-last-chunk",
+      "op": "call",
+      "tool": "mine.prospect",
+      "timeoutTicks": 360,
+      "args": {
+        "center": [
+          67,
+          250,
+          8
+        ],
+        "block": "minecraft:deepslate_emerald_ore",
+        "minY": 250,
+        "maxY": 250,
+        "amount": 1,
+        "chunkRadius": 4,
+        "cursor": 80,
+        "maxChunks": 1
+      },
+      "expect": {
+        "state": "partial",
+        "code": "PROSPECT_REGION_EXHAUSTED",
+        "evidence": {
+          "regionChunks": 81,
+          "nextCursor": 81,
+          "scannedChunks": 1,
+          "requestedLoads": 1,
+          "found": 0,
+          "tickets": {
+            "active": 0,
+            "peak": 1
+          }
+        }
+      }
+    }
+  ]
+}

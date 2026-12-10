@@ -34,6 +34,8 @@ final class GroundCollection implements Work {
     private Navigation navigation;
     private int elapsed, contactTicks;
     private String lastFailure;
+    private boolean traversalOnly;
+    private Set<UUID> allowedDrops;
 
     GroundCollection(RobotBody body, JsonObject args) {
         this.body = body;
@@ -50,6 +52,16 @@ final class GroundCollection implements Work {
         before = actor.getStats().getValue(statistic);
     }
 
+    GroundCollection traversalOnly() {
+        traversalOnly=true;
+        return this;
+    }
+
+    GroundCollection onlyDrops(Set<UUID> drops) {
+        allowedDrops=Set.copyOf(drops);
+        return this;
+    }
+
     @Override public Receipt tick() {
         if (actor != body.player() || actor.level() != world) return finish("BODY_CHANGED");
         if (collected() >= count) return Receipt.verified(progress());
@@ -60,6 +72,7 @@ final class GroundCollection implements Work {
             var candidates = new ArrayList<ItemEntity>();
             world.getEntities(EntityTypeTest.forClass(ItemEntity.class), new net.minecraft.world.phys.AABB(origin, origin).inflate(radius),
                     entity -> entity.getItem().is(item) && !tried.contains(entity.getUUID())
+                            && (allowedDrops==null || allowedDrops.contains(entity.getUUID()))
                             && WorldAccess.state(world, entity.blockPosition()) != null && entity.distanceToSqr(origin) <= radius * radius,
                     candidates, 128);
             target = candidates.stream().min(Comparator.comparingDouble(actor::distanceToSqr)).orElse(null);
@@ -81,6 +94,7 @@ final class GroundCollection implements Work {
             approach = position.immutable();
             var mode = WorldAccess.standable(world, actor, approach) ? Navigation.Mode.FEET : Navigation.Mode.NEAR;
             navigation = new Navigation(body, approach, mode, null);
+            if (traversalOnly) navigation.traversalOnly();
         }
         var arrival = navigation.tick();
         if (arrival != null && !arrival.state().equals("verified")) skip(arrival.code());

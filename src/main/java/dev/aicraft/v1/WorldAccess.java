@@ -446,5 +446,9 @@ final class WorldAccess {
             var match=results.stream().min(MATCH_ORDER).orElse(null);
             return match==null?null:match.pos();
         }
+
+        List<BlockPos> positions() {
+            return results.stream().sorted(MATCH_ORDER).map(Match::pos).toList();
+        }
     }
 }

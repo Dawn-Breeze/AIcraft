@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_PROFILE = "26.3-Fabric 0.20.1"
 DEFAULT_JAVA = Path(os.environ.get("APPDATA", ".")) / ".minecraft/runtime/java-runtime-epsilon/bin/java.exe"
 DEFAULT_GO_MODEL = "deepseek-v4.1-flash"
+MAX_CLIENT_ATTEMPTS = 6
 
 
 @dataclass(frozen=True)
@@ -63,13 +64,21 @@ class RegressionClient:
         libraries.append(str((directory / f"{profile}.jar").resolve(strict=True)))
         self.classpath = os.pathsep.join(libraries)
 
-    def run(self, template, scene, seed_routes=False, live=None, seed=None, no_monsters=False):
+    def run(self, template, scene, seed_routes=False, live=None, seed=None, no_monsters=False, kit=None, natural_observer=None):
         scenario = read_json(scene)
         fresh = scenario.get("fixture") == "natural"
         if (scenario.get("liveModelTest") is True) != (live is not None):
             raise ValueError("实时模型配置与用例的 liveModelTest 不一致。")
         if fresh and (template is not None or seed_routes) or not fresh and (seed is not None or no_monsters):
             raise ValueError("新世界不能使用基准存档或路线。指定种子或关闭怪物生成只适用于新世界用例。")
+        if kit is not None:
+            if not fresh:
+                raise ValueError("开局 Kit 只适用于新世界用例。")
+            scenario["starterKit"] = read_json(kit)
+        if natural_observer is not None:
+            if not fresh:
+                raise ValueError("复现出生脚位需要自然生成世界。")
+            scenario["naturalObserver"] = natural_observer
         if fresh and seed is None:
             seed = randbits(64) - (1 << 63)
         instance = Path(mkdtemp(prefix="test-client-", dir=REPO / "build"))
@@ -101,11 +110,11 @@ class RegressionClient:
                    "--version", self.profile, "--gameDir", str(instance), "--assetsDir", str(self.minecraft / "assets"),
                    "--assetIndex", str(self.version["assetIndex"]["id"]), "--clientId", "0", "--xuid", "0",
                    "--userType", "legacy", "--versionType", "test", "--width", "854", "--height", "480"]
-        control = world / "aicraft-regression"
-        result, restart = control / "result.json", control / "restart.json"
         redact = set()
         start = perf_counter()
-        for attempt in range(6):
+        for attempt in range(MAX_CLIENT_ATTEMPTS):
+            control = world / "aicraft-regression"
+            result, restart = control / "result.json", control / "restart.json"
             prior_restart = restart.read_bytes() if restart.is_file() else None
             launch = ([command[0], f"-Daicraft.regression.createWorld={world.name}", *command[1:]]
                       if fresh and not (world / "level.dat").is_file()
@@ -125,11 +134,19 @@ class RegressionClient:
                     raise RuntimeError(f"客户端启动或运行超时 · {instance}") from error
             if result.is_file():
                 break
-            # An unchanged restart marker or no started marker means the client failed before executing the next step.
-            if not restart.is_file() and (control / "started").is_file():
+            started = (control / "started").is_file()
+            restart_requested = restart.is_file()
+            if started and not restart_requested:
                 break
-            if restart.is_file() and restart.read_bytes() != prior_restart:
+            if attempt + 1 == MAX_CLIENT_ATTEMPTS:
+                break
+            if restart_requested and restart.read_bytes() != prior_restart:
                 print("已保存并重开本轮测试世界", flush=True)
+            elif fresh and not started and not restart_requested:
+                # Minecraft can write level.dat before the dimension settings are saved.
+                # Keep the interrupted world for diagnosis and retry generation with the original seed.
+                print(f"测试尚未开始，客户端退出码 {client.returncode} · 保留 {world.name}，按同一种子重新生成", flush=True)
+                world = prepare_fresh(instance / "saves", scenario, seed, no_monsters)
         if not result.is_file():
             raise RuntimeError(f"客户端退出码 {client.returncode}，缺少结果 · {instance}")
         wall_seconds = perf_counter() - start
@@ -144,6 +161,9 @@ def main():
     parser.add_argument("--template", type=Path, help="已退出的基准存档，默认使用 wtest")
     parser.add_argument("--seed", type=int, help="新世界种子，省略时每个用例独立随机生成")
     parser.add_argument("--no-monsters", action="store_true", help="创建新世界时通过原版规则关闭怪物生成")
+    parser.add_argument("--kit", type=Path, help="新世界的初始背包与随身库存配置，开启死亡保留物品")
+    parser.add_argument("--natural-observer", nargs=3, type=int, metavar=("X","Y","Z"),
+                        help="新世界召唤机器人前复现测试玩家的出生脚位")
     parser.add_argument("--minecraft", type=Path, default=REPO.parent / ".minecraft")
     parser.add_argument("--profile", default=DEFAULT_PROFILE)
     parser.add_argument("--java", type=Path, default=DEFAULT_JAVA)
@@ -170,7 +190,7 @@ def main():
         try:
             template = args.template if fresh else (args.template or client.template).resolve(strict=True)
             out, seconds, _, _ = client.run(template, scene, seed_routes=args.seed_routes, live=live, seed=args.seed,
-                                              no_monsters=args.no_monsters)
+                                              no_monsters=args.no_monsters, kit=args.kit, natural_observer=args.natural_observer)
             result = read_json(out / "result.json")
             audit = read_json(out / "live-model.json") if live else None
             status = audit["status"] if audit else result["status"]

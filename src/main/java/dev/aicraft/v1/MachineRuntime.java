@@ -66,15 +66,16 @@ final class MachineRuntime {
         tools.register("machine.list", "查当前存档机器 ID、名称、位置、运行状态和待处理故障。可按名称或 ID 搜索。", "", "query",
                 (robot, args) -> Work.immediate(() -> Work.Receipt.verified(Map.of("machines",
                         summaries(args.has("query") ? Tools.string(args, "query", 80) : "", 24)))));
-        tools.register("machine.status", "读取一台机器的运行阶段、检查点状态、最近证据和待处理故障。", "id", "",
+        tools.register("machine.status", "读取一台机器的运行阶段、检查点状态、最近证据和待处理故障。observed_running 表示检查点观测到手动运行，verified 表示正常检查已通过。故障等待玩家明确关闭、忽略或移交。供应区或收集区 none 表示明确没有，unspecified 表示未登记。", "id", "",
                 (robot, args) -> Work.immediate(() -> Work.Receipt.verified(status(require(Tools.string(args, "id", 48))))));
         tools.register("machine.stock", "按机器 ID 或中文名盘点补充和收集区域，分别统计散装、盒装和满盒。", "id", "",
                 (robot,args) -> Work.immediate(() -> Work.Receipt.verified(stock(require(Tools.string(args,"id",80))))));
         tools.register("machine.ask","在机器教学中询问一个缺失的可选区域，field 取 supplies 或 products，允许玩家回答无。",
                 "id field","",(robot,args) -> Work.immediate(() -> Work.Receipt.blocked("REQUIRES_PLAYER_TEACHING")));
-        tools.register("machine.run", "按已登记机器的本地流程启动或停机。operation 取 start 或 stop。", "id operation", "",
+        tools.register("machine.run", "按已登记机器的本地流程启动或停机。operation 取 start 或 stop，已配置的消耗品开机前会核验，假人命令按记录执行。", "id operation", "",
                 (robot, args) -> Work.immediate(() -> Work.Receipt.blocked("USE_MACHINE_RUN_AS_GOAL_TOOL")));
-        tools.register("machine.teach", "按 ID 和中文名登记或补全机器。锚点可选；资料不足时返回缺项。",
+        tools.register("machine.teach", "按 ID 和中文名登记或补全机器。教学时先查已有登记，锚点可选，资料不足时返回缺项。on/off 为字符串步骤数组，支持 wait <刻数>、lever on|off x y z、button x y z、command /player …，假人指令逐条复制原文。"
+                +"仅提交已确认字段。supplies/products 可用 {min:[x1,y1,z1],max:[x2,y2,z2],dimension?,items:[{item,form?,min?}]}，form 取 loose、boxed、full_box；补充区须指定消耗品，min 默认1。玩家明确回答无时传 null。检查点可选。",
                 "", "id name pos dimension on off supplies products completeAutomation",
                 (robot, args) -> Work.immediate(() -> Work.Receipt.blocked("REQUIRES_PLAYER_TEACHING")));
     }

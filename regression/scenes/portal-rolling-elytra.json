@@ -1,0 +1,36 @@
+{
+  "id": "portal-rolling-elytra",
+  "fixture": "saved",
+  "start": [3196,255,3204],
+  "observer": [3195,255,3201],
+  "wearElytra": true,
+  "platforms": [
+    {"from":[3188,254,3192],"to":[3211,254,3211]},
+    {"from":[396,128,398],"to":[655,128,404],"dimension":"minecraft:the_nether"},
+    {"from":[5190,254,3192],"to":[5210,254,3209]},
+    {"from":[6164,245,3187],"to":[6210,245,3213]}
+  ],
+  "portals": [
+    {"pos":[3200,255,3200]},
+    {"pos":[400,129,400],"dimension":"minecraft:the_nether"},
+    {"pos":[650,129,400],"dimension":"minecraft:the_nether"},
+    {"pos":[5200,255,3200]}
+  ],
+  "blocks": [],
+  "inventory": [{"slot":0,"item":"minecraft:firework_rocket","count":48}],
+  "steps": [
+    {"id":"empty-route-memory","op":"routesEmpty","expect":{"empty":true}},
+    {"id":"local-entry-is-an-active-portal","op":"block","pos":[3200,255,3200],"expect":{"block":"minecraft:nether_portal"}},
+    {"id":"initial-overworld-exit-unloaded","op":"chunk","pos":[5200,255,3200],"withinTicks":360,"expect":{"loaded":false}},
+    {"id":"initial-destination-unloaded","op":"chunk","pos":[6200,246,3200],"withinTicks":360,"expect":{"loaded":false}},
+    {"id":"initial-corridor-unloaded","op":"chunk","pos":[5664,255,3200],"expect":{"loaded":false}},
+    {"id":"navigate-through-unregistered-portals-and-fly","op":"call","tool":"route.go",
+     "args":{"pos":[6200,246,3200],"dimension":"minecraft:overworld","maxRockets":48},
+     "timeoutTicks":9500,"traceEveryTicks":24,
+     "expect":{"state":"verified","evidence":{"dimension":"minecraft:overworld","feet":[6200,246,3200],
+       "flight":{"mode":"rolling","glideStarts":1,"groundApproach":true}}}},
+    {"id":"verify-two-real-crossings-and-rolling-window","op":"routeFlightAudit","step":"navigate-through-unregistered-portals-and-fly",
+     "minimumAirDistance":930,"expect":{"netherLegs":2,"distanceMet":true,"windowMoved":true,"boundedWindow":true}},
+    {"id":"verify-exact-grounded-destination","op":"feet","expect":{"feet":[6200,246,3200],"grounded":true,"dimension":"minecraft:overworld"}}
+  ]
+}

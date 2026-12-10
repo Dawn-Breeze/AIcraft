@@ -1,0 +1,16 @@
+{
+  "id":"biome-natural-survey",
+  "fixture":"natural",
+  "steps":[
+    {"id":"locate-mountain-biome-at-ore-depth","op":"call","tool":"world.locate_biome","timeoutTicks":2200,
+      "args":{"center":[1600,0,1600],"radius":4096,"step":32,"minY":-16,"maxY":8,"limit":1,
+        "biomes":["minecraft:windswept_hills","minecraft:windswept_forest","minecraft:windswept_gravelly_hills",
+          "minecraft:meadow","minecraft:cherry_grove","minecraft:grove","minecraft:snowy_slopes",
+          "minecraft:jagged_peaks","minecraft:frozen_peaks","minecraft:stony_peaks"]},
+      "expect":{"state":"verified","evidence":{"candidates":[{"source":"generator_sample"}]}}},
+    {"id":"preview-a-real-surface-approach","op":"call","tool":"mine.prospect","timeoutTicks":560,
+      "args":{"center":{"$evidence":{"step":"locate-mountain-biome-at-ore-depth","field":"candidates/0/pos"}},
+        "block":"minecraft:deepslate_emerald_ore","minY":-16,"maxY":8,"amount":3},
+      "expect":{"state":"partial","code":"PROSPECT_APPROACH_REQUIRED","evidence":{"scannedChunks":0,"tickets":{"peak":9,"active":0}}}}
+  ]
+}

@@ -36,7 +36,7 @@ final class Perception {
         var scene = new JsonObject();
         scene.add("body", AICraft.JSON.toJsonTree(WorldAccess.body(actor)));
         var portable = PortableStorage.of(actor.getInventory());
-        if (portable != null && portable.configured() && Set.of("inventory.take","inventory.put","pack.portable_move","craft.execute")
+        if (portable != null && portable.configured() && Set.of("inventory.take","inventory.put","pack.portable_move","craft.execute","mine.prospect")
                 .contains(action.get("tool").getAsString()))
             scene.add("portable",AICraft.JSON.toJsonTree(portable.status(actor,true)));
         boolean covered = action.get("dimension").getAsString().equals(WorldAccess.dimension(actor.level()));
@@ -48,6 +48,14 @@ final class Perception {
                 var observed = AICraft.JSON.toJsonTree(WorldAccess.block(actor.level(), Tools.position(args,"pos"))).getAsJsonObject();
                 observations.add(observed);
                 covered &= observed.get("loaded").getAsBoolean();
+            }
+            if ("mine.prospect".equals(action.get("tool").getAsString()) && action.has("progress")) {
+                var progress=action.get("progress");
+                if (progress.isJsonObject() && progress.getAsJsonObject().has("target")) {
+                    var args=new JsonObject();
+                    args.add("pos",progress.getAsJsonObject().get("target"));
+                    observations.add(AICraft.JSON.toJsonTree(WorldAccess.block(actor.level(),Tools.position(args,"pos"))));
+                }
             }
             if (action.has("entities")) for (var id : action.getAsJsonArray("entities")) {
                 var entity = actor.level().getEntityInAnyDimension(UUID.fromString(id.getAsString()));

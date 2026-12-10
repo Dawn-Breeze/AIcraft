@@ -2,6 +2,14 @@
 
 本仓库是 AICraft 独立版（`aicraft`）的源码仓库。Minecraft Java 26.3 + Fabric Loader 0.20.1 + Fabric API 0.167.0，机器人本身是模组自管的原版 `ServerPlayer`，可由模型规划，也可在关闭模型后继续执行已接受的服务端作业。
 
+## 3.4.6 群系定位与分段勘探
+
+- 新增 `world.locate_biome`：在当前维度按距离抽样群系，未加载区域用原版生成器预测。`biomes` 为 1..16 个 ID，`center`、`radius`、`step`、`minY`/`maxY`、`limit`、`spacing`、`exclude` 控制采样；回执 `source=generator_sample` 表示生成预测，`source=loaded_chunk` 表示已加载区块读取，样点只用于选区。
+- 新增 `mine.prospect`：以群系样点为 `center`，按方块 ID 和高度范围分批搜索实际区块并精准采集。远处先返回已核验的地表脚位 `approach`，可用 `route.go` 到达后继续。可从已验证落脚点分段开挖楼梯和横巷，掘进时检查流体、落沙和支撑，受阻在本地改线并复用本次上线确认过的通道。单次最多推进 1000 步，默认最多挖开 3000 个通道方块；`pendingTargets` 保留已发现未采到的矿点，`nextCursor` 续扫，`unavailableCursors` 可重试。矿石按实际入包数量计数。
+- `route.go` 可从附近发现已点亮的下界门，临时加载可能的远端出口，并在实际穿门后按实测落点续走；授权 `maxRockets` 后可比较步行、下界中转和末段鞘翅飞行。长飞预加载目的地并随飞行滚动加载区块，落地后步行到目标。
+- 规划上下文按工具摘要生成（`PlanningCatalog`），每条工具给出用途和固定必填参数，低频技能用 `catalog.search`/`catalog.describe` 查找；新增鞘翅与烟花管理（`FlightGear`、`FlightRockets`）、下界门发现（`PortalDiscovery`）和滚动飞行（`RollingElytra`）。
+- 回归新增下界合金生存 Kit、陌生门接长途鞘翅、群系定位与精准采集、分段掘进、真实模型深层绿宝石交付等用例；`build.ps1` 的源码包纳入 `kits` 与新脚本。
+
 ## 3.4.5 跨维度搬运
 
 - 搬运来源、目的、改送目标和交付账目保存各自的维度与坐标。旧存档中的单一维度沿用到两端。

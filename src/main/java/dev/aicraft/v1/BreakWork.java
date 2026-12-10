@@ -1,12 +1,14 @@
 package dev.aicraft.v1;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -49,6 +51,8 @@ final class BreakWork implements Work {
     private ItemStack heldBefore;
     private int miningTicks;
     private float progress;
+    private Predicate<BlockPos> guard;
+    private final Map<UUID,String> guardedDrops=new HashMap<>();
 
     BreakWork(RobotBody body, List<BlockPos> targets, String tool, String expected, HandInventory.Mining miningMode) {
         this.body = body;
@@ -56,6 +60,11 @@ final class BreakWork implements Work {
         this.tool = tool;
         this.expected = expected;
         this.miningMode = miningMode;
+    }
+
+    BreakWork stationaryWithGuard(Predicate<BlockPos> guard) {
+        this.guard=guard;
+        return this;
     }
 
     @Override public Receipt tick() {
@@ -68,6 +77,7 @@ final class BreakWork implements Work {
             var now = WorldAccess.state(world, target);
             if (now == null) { fail(actor, "TARGET_UNLOADED", null); continue; }
             if (now != before) { fail(actor, "TARGET_CHANGED", Map.of("now", now.toString())); continue; }
+            if (guard!=null && !guard.test(target)) { fail(actor, "UNSAFE_EXCAVATION", null); continue; }
             if (navigate != null) {
                 var arrived = navigate.tick();
                 if (arrived == null) return null;
@@ -87,6 +97,18 @@ final class BreakWork implements Work {
                 }
             }
             if (contact == null) { fail(actor, "CONTACT_LOST", null); continue; }
+            if (guard!=null) {
+                contact=WorldAccess.contact(actor,actor.getEyePosition(),target);
+                if (contact==null || !actor.onGround() || !WorldAccess.standable(world,actor,actor.blockPosition())) {
+                    fail(actor,"UNSAFE_OR_LOST_MINING_STANCE",null);
+                    continue;
+                }
+                if (!ItemStack.isSameItemSameComponents(heldBefore,actor.getMainHandItem())) {
+                    var failure=prepareTool(actor,world);
+                    if (failure!=null) { fail(actor,failure,null); continue; }
+                    progress=0;
+                }
+            }
             body.lookAt(contact.getLocation());
             if (!actor.isWithinBlockInteractionRange(target, 1.0)) { fail(actor, "OUT_OF_REACH", null); continue; }
             float step = before.getDestroyProgress(actor, world, target);
@@ -122,7 +144,15 @@ final class BreakWork implements Work {
         if (!world.mayInteract(actor, target)) { fail(actor, "ACTION_DENIED", null); return false; }
         before = state;
         dropsBefore = itemIds(world, target);
-        navigate = new Navigation(body, target, Navigation.Mode.TOUCH, null);
+        if (guard!=null) {
+            if (!guard.test(target)) { fail(actor,"UNSAFE_EXCAVATION",null); return false; }
+            contact=WorldAccess.contact(actor,actor.getEyePosition(),target);
+            if (contact==null) { fail(actor,"CONTACT_LOST",null); return false; }
+            var failure=prepareTool(actor,world);
+            if (failure!=null) { fail(actor,failure,null); return false; }
+        } else {
+            navigate = new Navigation(body, target, Navigation.Mode.TOUCH, null);
+        }
         return true;
     }
 
@@ -191,17 +221,25 @@ final class BreakWork implements Work {
         return ids;
     }
 
-    private static List<Map<String, Object>> newDrops(ServerLevel world, BlockPos pos, Set<UUID> known) {
+    private List<Map<String, Object>> newDrops(ServerLevel world, BlockPos pos, Set<UUID> known) {
         var drops = new ArrayList<Map<String, Object>>();
         for (var item : world.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(DROP_RADIUS))) {
             if (known != null && known.contains(item.getUUID())) continue;
             var record = new LinkedHashMap<String, Object>();
-            record.put("item", WorldAccess.item(item.getItem()));
+            String id=WorldAccess.item(item.getItem());
+            record.put("item", id);
             record.put("count", item.getItem().getCount());
             record.put("position", WorldAccess.coords(item.blockPosition()));
+            if (guard!=null) guardedDrops.put(item.getUUID(),id);
             drops.add(record);
         }
         return drops;
+    }
+
+    Set<UUID> matchingDrops(String item) {
+        var matches=new HashSet<UUID>();
+        guardedDrops.forEach((id, kind) -> { if (kind.equals(item)) matches.add(id); });
+        return matches;
     }
 
     private Receipt result(ServerPlayer actor) {

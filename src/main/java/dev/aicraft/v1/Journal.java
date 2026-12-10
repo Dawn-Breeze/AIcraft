@@ -298,7 +298,9 @@ final class Journal {
                     "processing","gameTime","throughGameTime","matched","observedCells","scanComplete","unknownInventories",
                     "truncated","slotCount","emptySlots","itemTotalsScope","moved","count","item","totals",
                     "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",
-                    "unloadedChunks","lastPathIssue","groundResult","rejectedLegs")) {
+                    "unloadedChunks","lastPathIssue","groundResult","rejectedLegs","candidates","approach",
+                    "nextCursor","scannedChunks","unavailableCursors","truncatedCursors","found","collected","requested","excavated",
+                    "passage","pendingTargets")) {
                 if (source.has(key) && source.get(key).toString().length()<700) e.add(key,source.get(key));
             }
             if (source.has("detail") && source.get("detail").isJsonObject()) {

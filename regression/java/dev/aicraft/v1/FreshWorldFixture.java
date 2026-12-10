@@ -32,9 +32,15 @@ final class FreshWorldFixture {
         return world.has("noMonsters") && world.get("noMonsters").getAsBoolean();
     }
 
+    private static boolean keepInventory(JsonObject world) {
+        return world.has("keepInventory") && world.get("keepInventory").getAsBoolean();
+    }
+
     static void verifyRules(JsonObject world, MinecraftServer server) {
         if (monstersDisabled(world) && MONSTER_RULES.stream().anyMatch(server.getGlobalGameRules()::get))
             throw new IllegalStateException("MONSTER_SPAWN_RULES_STILL_ENABLED");
+        if (keepInventory(world) && !server.getGlobalGameRules().get(GameRules.KEEP_INVENTORY))
+            throw new IllegalStateException("KEEP_INVENTORY_NOT_ENABLED");
     }
 
     static BlockPos nearbySurface(ServerPlayer observer) {
@@ -64,10 +70,12 @@ final class FreshWorldFixture {
             if (!Files.isRegularFile(path)) return;
             try {
                 var world = JsonParser.parseString(Files.readString(path)).getAsJsonObject().getAsJsonObject("world");
-                if (world.has("fresh") && world.get("fresh").getAsBoolean() && monstersDisabled(world)) {
+                if (!world.has("fresh") || !world.get("fresh").getAsBoolean()) return;
+                if (monstersDisabled(world)) {
                     for (var rule : MONSTER_RULES) server.getGameRules().set(rule, false, null);
                     AICraft.LOG.info("event=regression_monster_spawning_disabled");
                 }
+                if (keepInventory(world)) server.getGameRules().set(GameRules.KEEP_INVENTORY, true, null);
             } catch (IOException error) {
                 throw new IllegalStateException("FRESH_WORLD_MANIFEST_READ_FAILED", error);
             }

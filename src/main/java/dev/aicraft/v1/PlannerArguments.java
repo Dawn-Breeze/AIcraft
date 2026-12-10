@@ -13,6 +13,17 @@ final class PlannerArguments {
     private static final Pattern STORAGE = Pattern.compile("木桶|箱子|箱|容器|潜影盒");
     private static final Pattern STORE = Pattern.compile("放|存入|存到|装入|装进");
     private static final Pattern AMBIGUOUS = Pattern.compile("不要|禁止|不许|别放|勿|不放|或者|任意|[0-9一二三四五六七八九十]\\s*[到至]\\s*第");
+    private static final String ROCKET = "(?:烟花|火箭|fireworks?|rockets?)";
+    private static final Pattern FLIGHT_DENIED = Pattern.compile("(?iu)(?:只(?:能|准|允许)?步行|仅步行|walk only|"
+            +"(?:不要|禁止|不许|不准|不得|不能|勿|别)(?:再|随意)?(?:使用|消耗|拿出|取出|动用|用|飞)"
+            +"[^。！？；;\\n]{0,20}(?:"+ROCKET+"|鞘翅|elytra)|不用\\s*(?:"+ROCKET+"|鞘翅)|no (?:fireworks?|rockets?|elytra))");
+    private static final Pattern ROCKET_LIMIT = Pattern.compile("(?iu)(?:(?:最多|上限|至多|只用|只准用|up to|at most)"
+            +"[^。！？；;\\n]{0,24}"+ROCKET+"|"+ROCKET+"[^。！？；;\\n]{0,12}(?:上限|最多|预算)[^。！？；;\\n]{0,6}[0-9一二三四五六七八九十])");
+    private static final Pattern FLIGHT_GRANTED = Pattern.compile("(?iu)(?:(?:(?:允许|可以|准许|授权|同意)(?:你|机器人)?\\s*(?:自行|按需|自由)?"
+            +"(?:使用|消耗|用|取用|补充|分配)|(?:按需|随意|自行)(?:使用|用|取用|补充)|may use|feel free to use|allowed to use)"
+            +"[^。！？；;\\n]{0,48}"+ROCKET+"|"+ROCKET+"\\s*(?:随便用|按需用|可以用|准许使用|are allowed))");
+    private static final Pattern ROCKET_QUESTION = Pattern.compile("(?iu)"+ROCKET);
+    private static final Pattern APPROVAL_QUESTION = Pattern.compile("(?iu)是否|能否|可否|可以|允许|授权|许可|要不要|同意|may i|permission|allowed");
 
     private PlannerArguments() {}
 
@@ -63,6 +74,50 @@ final class PlannerArguments {
             args.add(slotField,address);
         }
         return args;
+    }
+
+    static boolean automaticRocketsAllowed(JsonObject goal) {
+        boolean allowed=applyRocketPermission(false,goal.get("instruction").getAsString());
+        for (var update : goal.getAsJsonArray("updates"))
+            allowed=applyRocketPermission(allowed,update.getAsJsonObject().get("text").getAsString());
+        return allowed;
+    }
+
+    private static boolean applyRocketPermission(boolean previous,String text) {
+        if (FLIGHT_DENIED.matcher(text).find() || ROCKET_LIMIT.matcher(text).find()) return false;
+        return previous || FLIGHT_GRANTED.matcher(text).find();
+    }
+
+    static boolean redundantRocketQuestion(JsonObject goal,String question) {
+        return automaticRocketsAllowed(goal) && ROCKET_QUESTION.matcher(question).find()
+                && APPROVAL_QUESTION.matcher(question).find();
+    }
+
+    static void applyFlightBudget(String tool,JsonObject args,JsonObject goal,RobotBody body,RouteBook routes) {
+        if (args.has("maxRockets") || args.has("allowElytra") && !Tools.bool(args,"allowElytra")
+                || !automaticRocketsAllowed(goal)) return;
+        var actor=body.player();
+        int cap=16;
+        net.minecraft.core.BlockPos target;
+        switch (tool) {
+            case "route.go" -> {
+                cap=64;
+                target=routes.destination(body,args).pos();
+            }
+            case "travel.go" -> {
+                String method=Tools.string(args,"method",12);
+                if (!Set.of("auto","elytra").contains(method)) return;
+                if (method.equals("elytra")) cap=64;
+                target=Tools.position(args,"pos");
+            }
+            case "world.goto" -> {
+                if (!"feet".equals(Tools.string(args,"mode",12))) return;
+                target=Tools.position(args,"pos");
+            }
+            case "travel.assess" -> target=Tools.position(args,"pos");
+            default -> { return; }
+        }
+        args.addProperty("maxRockets",FlightRockets.automaticBudget(actor,target,cap));
     }
 
     private static boolean isFlag(JsonObject args, String field, boolean expected) {

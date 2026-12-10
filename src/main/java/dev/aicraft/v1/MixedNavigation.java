@@ -12,7 +12,7 @@ final class MixedNavigation implements Work {
     private final BlockPos target, origin;
     private final Navigation.Mode mode;
     private final String expected;
-    private final int radius, vertical;
+    private final int radius, vertical, rocketBudget;
     private final boolean allowElytra;
     private final Set<Crossing> tried=new HashSet<>();
     private final Queue<Crossing> candidates=new ArrayDeque<>();
@@ -44,6 +44,7 @@ final class MixedNavigation implements Work {
         this.vertical=vertical;
         this.pearls=pearls;
         this.rockets=rockets;
+        rocketBudget=rockets;
         this.allowElytra=allowElytra;
         origin=body.player().blockPosition();
         preferFlight=allowElytra && rockets>0 && mode==Navigation.Mode.FEET && origin.distSqr(target)>=56*56;
@@ -162,10 +163,12 @@ final class MixedNavigation implements Work {
     }
     private Map<String,Object> report(Object detail) {
         var actor=body.player();
-        return Map.of("target",WorldAccess.coords(target),"feet",WorldAccess.coords(actor.blockPosition()),
+        var result=new LinkedHashMap<String,Object>(Map.of("target",WorldAccess.coords(target),"feet",WorldAccess.coords(actor.blockPosition()),
                 "fromFeet",WorldAccess.coords(origin),"blocksMoved",Math.sqrt(actor.blockPosition().distSqr(origin)),
                 "dimension",WorldAccess.dimension(actor.level()),"groundResult",groundResult,"detail",detail,
-                "transfers",List.copyOf(transfers),"alternatives",Map.copyOf(assessment));
+                "transfers",List.copyOf(transfers),"alternatives",Map.copyOf(assessment)));
+        FlightRockets.report(result,actor,rocketBudget,rockets-(transfer==null?0:transfer.rocketsUsed()));
+        return result;
     }
     private Receipt failure(String code,Object detail) {
         return transfers.isEmpty() && body.player().blockPosition().equals(origin) ? Receipt.blocked(code,report(detail))

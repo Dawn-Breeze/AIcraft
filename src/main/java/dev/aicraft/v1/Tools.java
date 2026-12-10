@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 final class Tools {
     record Tool(String description, Set<String> required, Set<String> optional, BiFunction<RobotBody, JsonObject, Work> run) {}
+    record PromptTool(String summary, List<String> required) {}
     private final Map<String, Tool> builtins = new LinkedHashMap<>();
     final Knowledge knowledge = new Knowledge();
 
@@ -60,17 +61,21 @@ final class Tools {
                             ? Work.Receipt.blocked("ENTITY_SEARCH_CENTER_OUT_OF_RANGE")
                             : Work.Receipt.verified(Perception.entities(body.player(),center,type,radius,vertical,visible)));
                 });
-        register("world.find", "搜索已加载方块。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界",
+        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界",
                 "", "center radius vertical block containers item components group", Tools::scan);
+        register("world.locate_biome", "找指定群系样点，未加载处由原版生成器预测，样点用于选区。biomes 为 1..16 个 ID。center 默认脚位，radius 32..6400 默认2048，step 16..128 默认32，minY/maxY 限定采样高度。limit 1..6 默认3，spacing 是候选间距，exclude 为已搜区坐标数组。候选 pos 是群系样点，不能直接当作站位。",
+                "biomes", "center radius step minY maxY limit spacing exclude", BiomeLocate::new);
+        register("mine.prospect", "分批搜矿，自主开楼梯或横巷并精准采集。minY..maxY 最多64层，amount 是剩余数量。center 用群系样点，离太远回传地表 approach。chunkRadius 0..8 默认4，maxChunks 1..24 默认12，maxDig 0..3000 默认3000，每次最多推进1000步。受阻先本地换路并复用确认的通道。用 nextCursor 续扫，pendingTargets 保留已找到但未采到的坐标和脚位，unavailableCursors 可重试。",
+                "center block minY maxY amount", "chunkRadius cursor maxChunks maxDig", Prospecting::new);
         register("world.tally", "统计已加载容器库存，itemTotals 覆盖全部匹配容器。范围参数同 world.find。block 或 group 可限定容器类型，containers=true 查任意容器；item 和 components 筛物资",
                 "", "center radius vertical group block item components containers", Tools::tally);
         register("world.collect", "走到附近已加载的物品掉落并用原版规则拾取。item 是物品 ID。count 为要拾取的最低件数（默认1），radius 默认12、最大24。回执 collected 是实际拾取数",
                 "item", "count radius", GroundCollection::new);
-        register("world.goto", "前往 pos，mode=feet|near|top|touch。方块旁用 near，需可交互用 touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）和 maxRockets（0..16）均默认0，可选 allowElytra。near 可用 radius 1..4、vertical 0..3。",
+        register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）和 maxRockets（0..16）均默认0，可选 allowElytra。near 可用 radius 1..4、vertical 0..3。",
                 "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
         register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
                 "pos op", "face block item tool toolMode facing properties", Tools::act);
-        register("inventory.inspect", "无参数时读取机器人背包和装备。传 pos 或 entity 时读取指定容器，会先走到可交互距离内。工作站同时返回槽位、方块状态和加工状态。",
+        register("inventory.inspect", "查看指定容器槽位，省略目标时查看自己的背包和装备。传 pos 或 entity 时会先走到可交互距离内。工作站同时返回方块状态和加工状态。",
                 "", "pos entity", (body, args) -> {
                     if (args.size()==0) return Work.immediate(() -> Work.Receipt.verified(WorldAccess.body(body.player())));
                     var target = containerTarget(args);
@@ -138,7 +143,7 @@ final class Tools {
                     var limit = args.has("limit") ? integer(args.get("limit"), "limit", 1, 6) : 4;
                     return Work.Receipt.verified(WikiArchive.installed().search(string(args, "query", 128), language, limit));
                 }));
-        register("knowledge.read", "读取离线 Wiki。id 为搜索结果 ID，省略 section 时列目录，有 section 时读取一个小节。可按 nextOffset 续读，maxChars 默认 1400、上限 2200。结果注明版本、来源修订及许可",
+        register("knowledge.read", "按页面 ID 查看离线 Wiki 目录或指定小节。id 为搜索结果 ID，省略 section 时列目录，有 section 时读取一个小节。可按 nextOffset 续读，maxChars 默认 1400、上限 2200。结果注明版本、来源修订及许可",
                 "id", "section offset maxChars", (body, args) -> Work.immediate(() ->
                         Work.Receipt.verified(WikiArchive.installed().read(string(args, "id", 96),
                                 args.has("section") ? string(args, "section", 200) : null, offset(args),
@@ -158,10 +163,19 @@ final class Tools {
         return result;
     }
 
-    Map<String,String> signatures() {
-        var result = new LinkedHashMap<String,String>();
-        builtins.forEach((name,tool) -> result.put(name, String.join(" ",tool.required.stream().sorted().toList())));
+    Map<String,PromptTool> planningCatalog() {
+        var result = new LinkedHashMap<String,PromptTool>();
+        builtins.forEach((name,tool) -> result.put(name,
+                new PromptTool(brief(tool.description()),tool.required().stream().sorted().toList())));
         return result;
+    }
+
+    static String brief(String description) {
+        var text=description.strip();
+        var first=text.split("[。\\r\\n]",2)[0].strip();
+        if (first.isEmpty()) first=text;
+        int length=first.codePointCount(0,first.length());
+        return length<=80 ? first : first.substring(0,first.offsetByCodePoints(0,79)).stripTrailing()+"…";
     }
 
     Map<String, Object> describe(String id) {

@@ -55,11 +55,7 @@ final class SurvivalSkills {
             var stack=inv.getItem(i);
             if(PortableStorage.reserved(stack) || !id.equals(WorldAccess.item(stack)) || !ItemFacts.matches(actor.level(),stack,filter)) continue;
             var equip=stack.get(net.minecraft.core.component.DataComponents.EQUIPPABLE);
-            if(equip==null || !actor.canUseSlot(equip.slot())) continue;
-            var result=equip.swapWithEquipmentSlot(stack,actor);
-            if(!(result instanceof net.minecraft.world.InteractionResult.Success success)) continue;
-            if(success.heldItemTransformedTo()!=null) inv.setItem(i,success.heldItemTransformedTo());
-            inv.setChanged();
+            if(equip==null || !HandInventory.equipFromPack(actor,i)) continue;
             var after=actor.getItemBySlot(equip.slot());
             if(id.equals(WorldAccess.item(after)) && ItemFacts.matches(actor.level(),after,filter))
                 return Work.Receipt.verified(Map.of("slot",equip.slot().getName(),"equipped",ItemFacts.stack(actor.level(),after),"changed",true));

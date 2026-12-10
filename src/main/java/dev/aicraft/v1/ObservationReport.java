@@ -8,7 +8,7 @@ import java.util.LinkedHashSet;
 final class ObservationReport {
     static String scope(String tool) {
         return switch (tool) {
-            case "world.survey","world.find","world.tally","world.entities" -> "region";
+            case "world.survey","world.find","world.tally","world.entities","world.locate_biome" -> "region";
             case "world.block","world.wait_block","farm.inspect","build.faces","redstone.inspect" -> "block";
             case "inventory.inspect","inventory.wait_processing" -> "container";
             case "inventory.wait_item" -> "slot";

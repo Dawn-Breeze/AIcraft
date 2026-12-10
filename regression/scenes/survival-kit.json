@@ -1,0 +1,44 @@
+{
+  "id": "survival-kit",
+  "fixture": "natural",
+  "steps": [
+    {"id":"empty-mainhand-and-automatically-equipped-armor","op":"kitStatus","withinTicks":30,"expect":{
+      "backpackFree":13,"armorCount":4,"armor":{"chest":{"item":"minecraft:netherite_chestplate"}},
+      "mainhand":{"item":"minecraft:air"},
+      "offhand":{"item":"minecraft:totem_of_undying","count":1},
+      "backpack":{"16":{"item":"minecraft:totem_of_undying","count":1},"18":{"reserved":true},"19":{"reserved":true},
+        "21":{"item":"minecraft:shulker_box","count":1},"28":{"item":"minecraft:shulker_box","count":1}},
+      "ender":{"0":{"item":"minecraft:shulker_box","count":1}},
+      "portable":{"enabled":true,"shulker":{"state":"ready","backpackSlot":18,"availableSlots":24},
+        "ender":{"state":"ready","backpackSlot":19,"availableSlots":26,"occupied":{"0":{"managed":true}}}}
+    }},
+    {"id":"withdraw-shulker-food","op":"call","tool":"pack.portable_move",
+      "args":{"storage":"shulker","direction":"withdraw","packSlot":29,"slot":0,"amount":64},"expect":{"state":"verified"}},
+    {"id":"restore-shulker-food","op":"call","tool":"pack.portable_move",
+      "args":{"storage":"shulker","direction":"store","packSlot":29,"slot":0,"amount":64},"expect":{"state":"verified"}},
+    {"id":"withdraw-ender-reserve-box","op":"call","tool":"pack.portable_move",
+      "args":{"storage":"ender","direction":"withdraw","packSlot":29,"slot":0,"amount":1},"expect":{"state":"verified"}},
+    {"id":"restore-ender-reserve-box","op":"call","tool":"pack.portable_move",
+      "args":{"storage":"ender","direction":"store","packSlot":29,"slot":0,"amount":1},"expect":{"state":"verified"}},
+    {"id":"confirmed-chestplate-is-already-equipped","op":"call","tool":"pack.equip","args":{"item":"minecraft:netherite_chestplate"},
+      "expect":{"state":"verified","evidence":{"changed":false,"equipped":{"item":"minecraft:netherite_chestplate"}}}},
+    {"id":"switch-to-elytra","op":"call","tool":"pack.equip","args":{"item":"minecraft:elytra"},
+      "expect":{"state":"verified","evidence":{"changed":true,"equipped":{"item":"minecraft:elytra"}}}},
+    {"id":"previous-chestplate-stays-in-backpack","op":"packSlot","slot":14,
+      "expect":{"item":"minecraft:netherite_chestplate","count":1}},
+    {"id":"switch-back-to-chestplate","op":"call","tool":"pack.equip","args":{"item":"minecraft:netherite_chestplate"},
+      "expect":{"state":"verified","evidence":{"changed":true,"equipped":{"item":"minecraft:netherite_chestplate"}}}},
+    {"id":"elytra-stays-in-backpack","op":"packSlot","slot":14,"expect":{"item":"minecraft:elytra","count":1}},
+    {"id":"force-death","op":"killActor","expect":{"alive":false}},
+    {"id":"wait-for-normal-respawn","op":"survivalPack","withinTicks":160,"expect":{"deaths":1,"alive":true}},
+    {"id":"kit-kept-after-respawn","op":"kitStatus","expect":{
+      "backpackFree":13,"armorCount":4,"armor":{"chest":{"item":"minecraft:netherite_chestplate"}},
+      "backpack":{"1":{"components":{"enchantments":{"minecraft:fortune":3}}},
+        "2":{"components":{"enchantments":{"minecraft:silk_touch":1}}},
+        "14":{"item":"minecraft:elytra"},"18":{"reserved":true},"19":{"reserved":true}},
+      "offhand":{"item":"minecraft:totem_of_undying","count":1},
+      "portable":{"enabled":true,"shulker":{"state":"ready","availableSlots":24},
+        "ender":{"state":"ready","availableSlots":26,"occupied":{"0":{"managed":true}}}}
+    }}
+  ]
+}

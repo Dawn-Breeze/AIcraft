@@ -14,7 +14,7 @@ import net.minecraft.world.phys.Vec3;
 final class ElytraJourney implements Work {
     private final RobotBody body;
     private final BlockPos goal;
-    private final int radius;
+    private final int radius, rocketBudget;
     private final Set<BlockPos> tried=new HashSet<>();
     private final List<Map<String,Object>> legs=new ArrayList<>();
     private List<BlockPos> candidates=List.of();
@@ -27,16 +27,26 @@ final class ElytraJourney implements Work {
     private int loadingTicks;
     private int movedBeforeFlight;
     private String directStatus="";
+    private RollingElytra rolling;
 
     ElytraJourney(RobotBody body,BlockPos goal,int radius,int rockets) {
         this.body=body;
         this.goal=goal;
         this.radius=radius;
         this.rockets=rockets;
+        this.rocketBudget=rockets;
     }
+    ElytraJourney continuous() {
+        rolling=new RollingElytra(body,goal,rockets);
+        return this;
+    }
+    int rocketsRemaining() { return rolling==null?rockets-(active==null?0:active.rocketsUsed()):rolling.rocketsRemaining(); }
 
     @Override public Receipt tick() {
         var actor=body.player();
+        if (rolling==null && steps==0 && actor.position().distanceTo(Vec3.atBottomCenterOf(goal))>TravelWork.MAX_DIRECT_FLIGHT)
+            continuous();
+        if (rolling!=null) return rolling.tick();
         if (active!=null) {
             var result=active.tick();
             if (result==null) return null;
@@ -127,13 +137,15 @@ final class ElytraJourney implements Work {
     }
     private Receipt finish(String code) { return legs.isEmpty()?Receipt.blocked(code,progress()):Receipt.partial(code,progress()); }
     @Override public Object progress() {
+        if (rolling!=null) return rolling.progress();
         var actor=body.player();
         var result=new LinkedHashMap<String,Object>();
         result.put("target",WorldAccess.coords(goal));
         result.put("dimension",WorldAccess.dimension(actor.level()));
         result.put("feet",WorldAccess.coords(actor.blockPosition()));
         result.put("flightStatus",directStatus);
-        result.put("rocketsRemaining",rockets);
+        result.put("rocketsRemaining",rocketsRemaining());
+        FlightRockets.report(result,actor,rocketBudget,rocketsRemaining());
         result.put("legs",List.copyOf(legs));
         if (corridor!=null) {
             result.put("preparation",corridorReady?"ready":"loading");
@@ -142,9 +154,10 @@ final class ElytraJourney implements Work {
         if (active!=null) result.put("flight",active.progress());
         return result;
     }
-    @Override public boolean yieldForDefense() { return active==null || active.yieldForDefense(); }
+    @Override public boolean yieldForDefense() { return rolling!=null?rolling.yieldForDefense():active==null || active.yieldForDefense(); }
     @Override public void cancel() {
         if (active!=null) active.cancel();
         if (corridor!=null) corridor.release();
+        if (rolling!=null) rolling.cancel();
     }
 }

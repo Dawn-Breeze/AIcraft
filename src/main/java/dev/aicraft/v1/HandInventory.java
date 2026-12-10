@@ -2,8 +2,10 @@ package dev.aicraft.v1;
 
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
@@ -61,8 +63,12 @@ final class HandInventory {
     }
 
     static int hold(ServerPlayer actor, int sourceSlot) {
+        return hold(actor, sourceSlot, ignored -> false);
+    }
+
+    static int hold(ServerPlayer actor, int sourceSlot, IntPredicate reserved) {
         var inventory = actor.getInventory();
-        if (PortableStorage.reserved(inventory.getItem(sourceSlot))) return -1;
+        if (reserved.test(sourceSlot) || PortableStorage.reserved(inventory.getItem(sourceSlot))) return -1;
         if (sourceSlot < 9) {
             inventory.setSelectedSlot(sourceSlot);
             return sourceSlot;
@@ -70,15 +76,15 @@ final class HandInventory {
         int destination = inventory.getSelectedSlot();
         if (!inventory.getItem(destination).isEmpty()) {
             for (int slot = 0; slot < 9; slot++) {
-                if (!inventory.getItem(slot).isEmpty()) continue;
+                if (reserved.test(slot) || !inventory.getItem(slot).isEmpty()) continue;
                 destination = slot;
                 break;
             }
         }
-        if (PortableStorage.reserved(inventory.getItem(destination))) {
+        if (reserved.test(destination) || PortableStorage.reserved(inventory.getItem(destination))) {
             destination = -1;
             for (int slot = 0; slot < 9; slot++) {
-                if (PortableStorage.reserved(inventory.getItem(slot))) continue;
+                if (reserved.test(slot) || PortableStorage.reserved(inventory.getItem(slot))) continue;
                 destination = slot;
                 break;
             }
@@ -91,6 +97,26 @@ final class HandInventory {
         inventory.setSelectedSlot(destination);
         inventory.setChanged();
         return destination;
+    }
+
+    static int find(ServerPlayer actor, IntPredicate reserved, Predicate<ItemStack> matches) {
+        for (int slot=0;slot<36;slot++) {
+            var stack=actor.getInventory().getItem(slot);
+            if (!reserved.test(slot) && !PortableStorage.reserved(stack) && matches.test(stack)) return slot;
+        }
+        return -1;
+    }
+
+    static boolean equipFromPack(ServerPlayer actor,int slot) {
+        var inventory=actor.getInventory();
+        var stack=inventory.getItem(slot);
+        var equipment=stack.get(DataComponents.EQUIPPABLE);
+        if (equipment==null || !actor.canUseSlot(equipment.slot())) return false;
+        var result=equipment.swapWithEquipmentSlot(stack,actor);
+        if (!(result instanceof InteractionResult.Success success)) return false;
+        if (success.heldItemTransformedTo()!=null) inventory.setItem(slot,success.heldItemTransformedTo());
+        inventory.setChanged();
+        return true;
     }
 
     static void restock(Inventory inventory, int slot, int target, Predicate<ItemStack> matches) {

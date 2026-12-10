@@ -206,17 +206,32 @@ public final class PortableStorage {
         return null;
     }
 
+    Slot findIn(ServerPlayer actor,Pocket pocket,java.util.function.Predicate<ItemStack> matches) {
+        var view=view(actor,pocket);
+        if (view==null) return null;
+        for (int slot=0;slot<POCKET_SIZE;slot++) {
+            var stack=view.getItem(slot);
+            if (accepts(pocket,stack) && matches.test(stack)) return new Slot(view,slot,pocket.id);
+        }
+        return null;
+    }
+
+    int countIn(ServerPlayer actor,Pocket pocket,java.util.function.Predicate<ItemStack> matches) {
+        var view=view(actor,pocket);
+        if (view==null) return 0;
+        int total=0;
+        for (int slot=0;slot<POCKET_SIZE;slot++) {
+            var stack=view.getItem(slot);
+            if (accepts(pocket,stack) && matches.test(stack)) total+=stack.getCount();
+        }
+        return total;
+    }
+
     Map<String,Integer> count(ServerPlayer actor,String item,JsonObject components) {
         var counts = new LinkedHashMap<String,Integer>();
         for (var pocket : Pocket.values()) {
-            int total = 0;
-            var view = view(actor,pocket);
-            if (view != null) for (int slot=0;slot<POCKET_SIZE;slot++) {
-                var stack = view.getItem(slot);
-                if (accepts(pocket,stack) && item.equals(WorldAccess.item(stack)) && ItemFacts.matches(actor.level(),stack,components))
-                    total += stack.getCount();
-            }
-            counts.put(pocket.id,total);
+            counts.put(pocket.id,countIn(actor,pocket,
+                    stack -> item.equals(WorldAccess.item(stack)) && ItemFacts.matches(actor.level(),stack,components)));
         }
         return counts;
     }

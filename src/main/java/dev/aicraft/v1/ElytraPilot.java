@@ -36,6 +36,8 @@ final class ElytraPilot {
     private double climbHeight;
     private Vec3 reentry;
     private int goArounds, goAroundStarted;
+    private Vec3 cruiseAim;
+    private boolean holding;
 
     ElytraPilot(RobotBody body, BlockPos goal) {
         this(body,goal,List.of());
@@ -62,6 +64,7 @@ final class ElytraPilot {
     }
 
     boolean recovering() { return !recovery.isEmpty(); }
+    void cruiseToward(Vec3 aim,boolean waiting) { cruiseAim=aim; holding=waiting; }
 
     Map<String, Object> progress() {
         return Map.of("phase", phase, "recovery", recovery, "landing", landing == null ? java.util.List.of() : WorldAccess.coords(landing),
@@ -98,7 +101,8 @@ final class ElytraPilot {
             reentry = null;
         }
         while (waypoint<course.size() && course.get(waypoint).distanceToSqr(position)<25) waypoint++;
-        boolean followingCourse=!recovering() && waypoint<course.size();
+        boolean rollingCruise=!recovering() && cruiseAim!=null && landing==null;
+        boolean followingCourse=!recovering() && (waypoint<course.size() || rollingCruise);
         double approachDistance = Math.max(24, speed * 28 + Math.max(0, position.y - target.y));
         if (recovering() || landing != null || !followingCourse && distance < approachDistance) {
             if (ticks >= searchAt && (landing == null || !safe(landing) || position.y < landing.getY() - .15)) {
@@ -121,6 +125,9 @@ final class ElytraPilot {
         } else if (recovering()) {
             Vec3 heading = horizontalHeading();
             aim = position.add(heading.scale(12)).add(0, -2, 0);
+        } else if (rollingCruise) {
+            phase=holding?"waiting_for_chunks":"cruise";
+            aim=cruiseAim;
         } else if (followingCourse) {
             phase="waypoint";
             aim=course.get(waypoint);
@@ -128,7 +135,7 @@ final class ElytraPilot {
             aim = target.add(0, Math.max(7, Math.min(24, distance * .18)), 0);
         }
         double boostDistance=aim.subtract(position).horizontalDistance();
-        boolean requestBoost = !recovering() && boostAvailable && rocketTicks <= 0 && destination == null
+        boolean requestBoost = !recovering() && !holding && boostAvailable && rocketTicks <= 0 && destination == null
                 && (boostDistance>14 || followingCourse && boostDistance>6 && aim.y-position.y>4)
                 && (speed < .55 || position.y + Math.max(1, boostDistance * .10) < aim.y);
         boolean boostCourse = false;

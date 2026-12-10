@@ -12,6 +12,7 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.IntPredicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.Connection;
@@ -47,6 +48,9 @@ final class RobotBody implements Baritone.Actuator {
     private final UUID id;
     private final MemoryConnection wire;
     private final PortableStorage portableStorage;
+    private final IntPredicate cargoSlot;
+    private final FlightGear flightGear=new FlightGear();
+    private final ExcavationPassages excavationPassages=new ExcavationPassages();
     private ServerPlayer player;
     private PortalTransit.Arrival latestPortal;
     private float forward, strafe;
@@ -61,7 +65,7 @@ final class RobotBody implements Baritone.Actuator {
     private long blockBreaks;
     private BlockPos lastBroken;
 
-    static RobotBody spawn(ServerPlayer owner,PortableStorage portableStorage) {
+    static RobotBody spawn(ServerPlayer owner,PortableStorage portableStorage,IntPredicate cargoSlot) {
         var server = owner.level().getServer();
         var id = UUID.nameUUIDFromBytes(("aicraft:v1:" + owner.getUUID()).getBytes(StandardCharsets.UTF_8));
         if (server.getPlayerList().getPlayerByName(NAME) != null || server.getPlayerList().getPlayer(id) != null) {
@@ -107,7 +111,7 @@ final class RobotBody implements Baritone.Actuator {
             actor.teleportTo(level, position.x, position.y, position.z, Set.of(), yaw, pitch, true);
             wire.acknowledge(actor);
             actor.setOnGround(WorldAccess.standable(level, actor, actor.blockPosition()));
-            return new RobotBody(server, actor, wire, portableStorage);
+            return new RobotBody(server, actor, wire, portableStorage,cargoSlot);
         } catch (RuntimeException error) {
             if (server.getPlayerList().getPlayer(id) == actor) server.getPlayerList().remove(actor);
             wire.close();
@@ -115,17 +119,22 @@ final class RobotBody implements Baritone.Actuator {
         }
     }
 
-    private RobotBody(MinecraftServer server, ServerPlayer player, MemoryConnection wire,PortableStorage portableStorage) {
+    private RobotBody(MinecraftServer server, ServerPlayer player, MemoryConnection wire,PortableStorage portableStorage,
+                      IntPredicate cargoSlot) {
         this.server = server;
         this.id = player.getUUID();
         this.player = player;
         this.wire = wire;
         this.portableStorage = portableStorage;
+        this.cargoSlot=cargoSlot;
         ((PortableCarrier)player.getInventory()).aicraft$portableStorage(portableStorage);
         PortalTransit.track(player);
     }
 
     ServerPlayer player() { return player; }
+    IntPredicate cargoSlot() { return cargoSlot; }
+    FlightGear flightGear() { return flightGear; }
+    ExcavationPassages excavationPassages() { return excavationPassages; }
     PortalTransit.Arrival latestPortal() { return latestPortal; }
     PortalTransit.Arrival capturePortal() {
         var arrival=PortalTransit.take(player);
@@ -144,6 +153,7 @@ final class RobotBody implements Baritone.Actuator {
         if (current != player) {
             ((PortableCarrier)player.getInventory()).aicraft$portableStorage(null);
             player = current;
+            flightGear.reset();
             ((PortableCarrier)player.getInventory()).aicraft$portableStorage(portableStorage);
             PortalTransit.track(player);
             latestPortal=null;

@@ -92,6 +92,18 @@ python .\regression\run_client.py .\regression\scenes\travel-auto-pearl.json
 
 `result.json` 的 `survivalMetrics` 包含起点和终点的实物库存、血量、饱食度、死亡次数，以及原木、工具与铁料首次进入背包的游戏刻。用例允许机器人自行决定获得途径，首次观察到的物品用于分析耗时。`run.json` 和 `world-after.json` 分别记录创建种子与实际存档的种子。
 
+## 生存装备 Kit
+
+~~~powershell
+.\regression\run_survival_kit.ps1
+~~~
+
+脚本用随机种子创建独立的原版生存世界，召唤机器人后载入 [下界合金生存 Kit](kits/netherite-survival.json)。四件盔甲、鞘翅和剑都从背包开始，主手留空，已有的图腾补位逻辑会把一枚图腾移到副手。脚本在测试世界开启死亡保留库存，归档会核对实际存档规则。
+
+常用食物、烟花和珍珠各一组放快捷栏，另一组放进常驻潜影盒。末影库存放一盒 64 个烟花和 64 个经验瓶，普通背包留另外 8 个空潜影盒。这样空盒可以直接取用，末影库存也可以通过现有扩容工具取出已装物资的备用盒。末影箱和常驻潜影盒都绑定为机器人专用装备。图腾补位后、穿戴盔甲前，普通背包、常驻潜影盒和末影库存分别有 9、24 和 26 个空槽。
+
+默认离线验证两种扩容库存的取放、胸甲与鞘翅来回切换、死亡重生后装备存留。用 `-Seed` 复现种子，用 `-SkipBuild` 重用测试构建。其他自然世界用例可用 `-Scene` 同样载入这一套物资，也可直接给 `run_client.py` 传 `--kit <配置文件>`，搭配相应用例的模型参数。
+
 ## 自动选工具与图腾补位
 
 ~~~powershell
@@ -100,6 +112,23 @@ python .\regression\run_client.py .\regression\scenes\survival-auto-inventory.js
 ~~~
 
 [自动工具和材料](scenes/survival-auto-inventory.json) 核对低耐久石镐留存、健康石镐挖出的粗铁、精准采集挖出的矿石方块，以及连续放置时同组件材料的实际数量。[图腾补位](scenes/survival-totem-refill.json) 用原版致命伤害消耗两枚图腾，核对副手、背包、使用统计及备用耗尽后的状态。[在途图腾](scenes/survival-totem-cargo.json) 验证目标箱满时货物留在原槽，腾出空间后交付。
+
+## 陌生门接长途鞘翅
+
+在仓库根目录运行 `.\regression\run_portal_rolling_elytra.ps1`。测试从空路线记忆开始，先检查主世界出口、目标和中途走廊区块处于未加载状态。机器人经两次原版穿门走下界上层，在主世界连续飞行至少 930 格。脚本核对滑翔只启动一次、飞行区块窗口向前滚动，最终落地后走到精确坐标。测试场地只布置出口平台和目标跑道，主世界飞行途中没有中继台。
+
+## 群系定位与精准采集
+
+~~~powershell
+.\build.ps1 -Regression
+python .\regression\run_client.py .\regression\scenes\biome-prospecting.json
+python .\regression\run_client.py --timeout 260 .\regression\scenes\prospect-segmented-tunnel.json
+python .\regression\run_client.py --seed=-4222347025592123086 --no-monsters .\regression\scenes\biome-natural-survey.json
+~~~
+
+三个用例都可以离线运行。`biome-prospecting` 验证未加载区块、掘进限额、续扫、跳过贴熔岩的矿点及实际入包数量。`prospect-segmented-tunnel` 验证预算用尽时能沿实体楼梯返回、再次下探能复用原通道、前方新增障碍后会本地改线，以及能从地表下挖 35 层收集两块深层绿宝石矿石。`biome-natural-survey` 在原版新世界以群系样点探查安全的地表接近点。
+
+真实模型全流程用例运行 `.\regression\run_deepslate_emerald.ps1`。它从随机种子创建独立生存世界，发放生存 Kit，在出生点旁放一个空箱，再通过 OpenCode Go 提交三块深层绿宝石矿石的收集和交付目标。地形和矿点使用原版生成。脚本结束时核对模型的任务状态、机器人位置和箱内实物。默认从仓库上一级的 `key.txt` 读取密钥，可通过 `-KeyFile` 覆盖。用 `-Seed` 重放同一世界，用 `-NoMonsters` 隔离怪物干扰。
 
 ## 每轮实际做什么
 

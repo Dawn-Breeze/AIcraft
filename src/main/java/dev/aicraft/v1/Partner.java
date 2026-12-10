@@ -18,7 +18,7 @@ import net.minecraft.world.level.storage.LevelResource;
 final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
     static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
-        "world.act","world.goto","world.collect","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
+        "world.act","world.goto","world.collect","mine.prospect","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
         "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run");
     private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
     private final MinecraftServer server;
@@ -30,6 +30,7 @@ final class Partner {
     private final Map<String,ObservationWait> suspendedWaits=new LinkedHashMap<>();
     private final MachineRuntime machines;
     private final RouteBook routes;
+    private final LocalSurvival survival=new LocalSurvival();
     private RobotBody body;
     private UUID owner;
     private Model.Planner planner=Model.LIVE_PLANNER;
@@ -104,7 +105,8 @@ final class Partner {
         owner=p.getUUID();
         if (body!=null && body.online()) return;
         if (body!=null) body.remove();
-        body=RobotBody.spawn(p,portableStorage);
+        survival.reset();
+        body=RobotBody.spawn(p,portableStorage,ledger::transferReservesSlot);
     }
     void spawn(ServerPlayer p) { ensure(p); defensePaused=false; tell("机器人已在线。"); }
     void portableStatus(ServerPlayer p) {
@@ -160,6 +162,7 @@ final class Partner {
         result.put("skills.read","读取存档技能");
         result.put("skills.run","运行存档技能");
         result.put("skills.reload","重新读取存档技能");
+        result.put("catalog.search","按用途搜索工具与存档技能");
         result.put("catalog.describe","查询工具的必填和可选参数");
         skills.describe().keySet().forEach(id -> result.put("local."+id,"执行存档技能 "+id));
         return result;
@@ -574,9 +577,11 @@ final class Partner {
     private Work create(String tool,JsonObject args,boolean agent) {
         if (tool.startsWith("local.")) return skills.local(body,tool.substring(6),args);
         return switch(tool) {
+            case "catalog.search" -> Work.immediate(() -> PlanningCatalog.search(tools,skills,args));
             case "catalog.describe" -> Work.immediate(()->{
                 String id=Tools.string(args,"id",64);
                 Object description=tools.describe(id);
+                if(description==null) description=PlanningCatalog.describe(id);
                 if(description==null) description=skills.describe().get(id.startsWith("local.") ? id.substring(6) : id);
                 return description==null?Work.Receipt.blocked("UNKNOWN_SKILL"):Work.Receipt.verified(description);
             });
@@ -778,12 +783,20 @@ final class Partner {
                 if (body!=null && body.online() && body.player().isAlive() && !body.player().onGround()) return;
                 landingUnconfirmed=false;
             }
+            if (body!=null && body.online()) {
+                var equipped=body.flightGear().maintain(body);
+                if (!equipped.isEmpty()) journal.append("gear/armor",activeTask(),equipped);
+            }
             if (work instanceof TransferWork && !ledger.transferHoldsCargo() && ledger.activate(null,true)) {
                 interrupt("TRANSFER_YIELDED_TO_URGENT_TASK");
                 switched();
                 return;
             }
             if(tickDefense()) return;
+            if (!defensePaused && survival.tick(body,server.getTickCount(),() -> work==null || work.yieldForDefense(),this::survivalEvent)) {
+                if (request!=null) invalidateRequest();
+                return;
+            }
             if(work!=null) {
                 if(!body.online() || !body.player().isAlive()) {
                     if (pureMotion(call.get("tool").getAsString())) settle(Work.Receipt.partial("BODY_UNAVAILABLE",work.progress()));
@@ -922,6 +935,7 @@ final class Partner {
             if(threats.isEmpty()) return false;
             if(work!=null && (body.generation()!=generation || !work.yieldForDefense())) return false;
             invalidateRequest();
+            survival.yieldToDefense();
             defense=new LocalDefense(body);
             defenseGoal=ledger.state().equals("active") ? ledger.id() : null;
             journal.append("defense/start",defenseGoal,Map.of("idle",defenseGoal==null,
@@ -942,6 +956,17 @@ final class Partner {
             pause("附近威胁尚未解除，任务进度已保存。");
         }
         return true;
+    }
+
+    private String activeTask() { return ledger.state().equals("active") ? ledger.id() : null; }
+
+    private void survivalEvent(String event,Map<String,Object> state) {
+        String task=activeTask();
+        journal.append(event,task,state);
+        if (task!=null && event.equals("survival/recovered")) {
+            ledger.goal.add("lastSurvival",AICraft.JSON.toJsonTree(state));
+            ledger.save();
+        }
     }
     private void settle(Work.Receipt result) {
         boolean agent=!call.get("tracked").getAsString().isEmpty();
@@ -1006,7 +1031,7 @@ final class Partner {
                 last=Journal.compact(call);
             }
             ledger.goal.add("lastResult",last);
-            if (result.state().equals("verified") && !Set.of("catalog.describe", "detail.read", "recovery.read", "task.update")
+            if (result.state().equals("verified") && !Set.of("catalog.search", "catalog.describe", "detail.read", "recovery.read", "task.update")
                     .contains(call.get("tool").getAsString()))
                 ledger.goal.add("verifiedJob",call.get("job"));
             ledger.save();
@@ -1138,7 +1163,7 @@ final class Partner {
             if(!plan.isEmpty() && plan.length()<=120) journal.append("model/plan",ledger.id(),Map.of("text",plan));
         }
         String requestedTool=reply.has("tool") ? Tools.string(reply,"tool",64) : "";
-        boolean readingIntent=Set.of("task.update","detail.read").contains(requestedTool)
+        boolean readingIntent=Set.of("task.update","detail.read","catalog.search","catalog.describe").contains(requestedTool)
                 || ledger.goal.has("transfer") && TRANSFER_LOOKUPS.contains(requestedTool);
         if (ledger.goal.has("transfer") && !readingIntent) {
             if (reply.has("transferTo")) {
@@ -1164,6 +1189,11 @@ final class Partner {
         if(reply.has("ask")) {
             if (ledger.goal.has("action")) throw new IllegalArgumentException("RECONCILE_FIRST");
             String question=Tools.string(reply,"ask",1000);
+            if (PlannerArguments.redundantRocketQuestion(ledger.goal,question)) {
+                retry("FLIGHT_ROCKETS_ALREADY_AUTHORIZED",Map.of("rocketInventory",FlightRockets.stock(body.player()),
+                        "hint","任务已授权使用随身烟花。可执行飞行并使用自动预算，必要时会从常驻潜影盒补充。"));
+                return;
+            }
             String kind=reply.has("answerKind")?Tools.string(reply,"answerKind",12):"text";
             if (!Set.of("position","value","text").contains(kind)) throw new IllegalArgumentException("UNKNOWN_ANSWER_KIND");
             ledger.goal.remove("unreadUpdate");
@@ -1179,6 +1209,7 @@ final class Partner {
         if(reply.has("tool")) {
             var supplied=SkillBook.object(reply,"args");
             var args=PlannerArguments.resolve(requestedTool,supplied,ledger.goal,WorldAccess.dimension(body.player().level()));
+            PlannerArguments.applyFlightBudget(requestedTool,args,ledger.goal,body,routes);
             if (!args.has("pos") && (requestedTool.equals("craft.plan") || requestedTool.equals("craft.execute"))) {
                 tools.validateShape(requestedTool,args.keySet());
                 var actor = body.player();
@@ -1345,6 +1376,7 @@ final class Partner {
     }
     void stop(ServerPlayer p) {
         defensePaused=true;
+        survival.reset();
         stopRouting();
         if (clearingPortal!=null) { clearingPortal.cancel(); clearingPortal=null; }
         if(defense!=null) { defense.cancel(); defense=null; }
@@ -1359,5 +1391,5 @@ final class Partner {
         AICraft.reply(p,"已暂停，进度已记录。");
     }
     void dismiss(ServerPlayer p) { stop(p); if(body!=null) body.remove(); body=null; }
-    void close() { closed=true; stopRouting(); if(defense!=null) defense.cancel(); invalidateRequest(); interrupt("WORLD_CLOSED"); if(body!=null) body.remove(); SessionFeed.clear(); }
+    void close() { closed=true; survival.reset(); stopRouting(); if(defense!=null) defense.cancel(); invalidateRequest(); interrupt("WORLD_CLOSED"); if(body!=null) body.remove(); SessionFeed.clear(); }
 }

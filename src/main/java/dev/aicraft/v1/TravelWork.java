@@ -8,10 +8,8 @@ import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
@@ -19,6 +17,7 @@ import net.minecraft.world.phys.Vec3;
 
 final class TravelWork implements Work {
     static final int MAX_DIRECT_FLIGHT=512;
+    static final int MAX_ROLLING_FLIGHT=2048;
     private record Shot(Vec3 direction, Vec3 landing, double error) {}
     private final RobotBody body;
     private final ServerPlayer actor;
@@ -29,21 +28,22 @@ final class TravelWork implements Work {
     private final float health;
     private Shot shot;
     private ThrownEnderpearl pearl;
-    private int ticks, rockets, lastBoost=-60;
-    private boolean launched, airborne, finishOnFoot;
+    private int ticks, rockets, lastBoost=-60, shulkerRestocked;
+    private boolean launched, airborne, finishOnFoot, flightGearHeld;
     private BlockPos touchdown;
     private int landingSettleTicks;
     private ElytraPilot pilot;
     private Navigation approach;
     private List<Vec3> flightCourse=List.of();
+    private RollingElytra rolling;
 
     static void register(Tools tools) {
-        tools.register("travel.assess","评估到 pos（站立脚位）的步行、末影珍珠和鞘翅。radius 为 1..8（默认3），maxRockets 是本段预算 0..16（默认0），按玩家授权填写。返回的不可用原因应在选位移方式时使用。","pos","radius maxRockets",
+        tools.register("travel.assess","评估到 pos（站立脚位）的步行、末影珍珠和鞘翅。radius 为 1..8（默认3），maxRockets 是本段预算 0..16。回执分别报告飞行预算、背包库存和随身潜影盒库存。","pos","radius maxRockets",
                 (body,args) -> {
                     var assessment=new TravelWork(body,args,"assess");
                     return Work.immediate(assessment::assess);
                 });
-        tools.register("travel.go","前往 pos（站立脚位），method=auto|walk|pearl|elytra。显式 elytra 可以临时加载并核验有界航道和落点，从起点直飞越过没有中继的虚空。按 maxPearls 0..4 和 maxRockets 0..16 的预算行动，radius 1..8 验收落点。","pos method","radius maxRockets maxPearls allowElytra",TravelWork::create);
+        tools.register("travel.go","前往 pos（站立脚位），method=auto|walk|pearl|elytra。显式 elytra 可滚动加载航道并连续飞行，核验落点。maxPearls 0..4，显式 elytra 的 maxRockets 0..64，radius 1..8 验收落点。已授权任务可自动分配预算，并按需从常驻潜影盒补烟花。","pos method","radius maxRockets maxPearls allowElytra",TravelWork::create);
     }
     private static Work create(RobotBody body,JsonObject args) {
         String method=Tools.string(args,"method",12);
@@ -56,7 +56,7 @@ final class TravelWork implements Work {
     private TravelWork(RobotBody body,JsonObject args,String method) {
         this(body,Tools.position(args,"pos"),method,
                 args.has("radius") ? Tools.integer(args.get("radius"),"radius",1,8) : 3,
-                args.has("maxRockets") ? Tools.integer(args.get("maxRockets"),"maxRockets",0,16) : 0);
+                args.has("maxRockets") ? Tools.integer(args.get("maxRockets"),"maxRockets",0,method.equals("elytra")?64:16) : 0);
     }
     TravelWork(RobotBody body,BlockPos target,String method,int radius,int maxRockets) {
         this.body=body;
@@ -82,7 +82,7 @@ final class TravelWork implements Work {
         if (!flightCourse.isEmpty()) result.put("flightCourse",flightCourse.stream().map(TravelWork::xyz).toList());
         result.put("usablePearls",quantity(Items.ENDER_PEARL));
         result.put("usableRockets",quantity(Items.FIREWORK_ROCKET));
-        result.put("rocketBudget",maxRockets);
+        FlightRockets.report(result,actor,maxRockets,maxRockets);
         return Receipt.verified(result);
     }
     private String pearlStatus() {
@@ -99,19 +99,18 @@ final class TravelWork implements Work {
     }
     private String flightStatus(Vec3 start,Vec3 eye,boolean grounded) {
         flightCourse=List.of();
-        ItemStack wings=actor.getItemBySlot(EquipmentSlot.CHEST);
-        if (!wings.is(Items.ELYTRA) || wings.isDamageableItem() && wings.getMaxDamage()-wings.getDamageValue()<4)
+        if (!body.flightGear().available(body,4))
             return "NEED_USABLE_ELYTRA_EQUIPPED";
         var world=actor.level();
         if (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)) return "TARGET_OUTSIDE_WORLD";
         double distance=start.distanceTo(destination);
         if (distance<12 || distance>MAX_DIRECT_FLIGHT) return "OUTSIDE_OPEN_FLIGHT_RANGE";
         double ascent=target.getY()-start.y;
-        boolean boost=maxRockets>0 && quantity(Items.FIREWORK_ROCKET)>0;
-        int minimumLongBoosts=(int)Math.ceil(Math.max(0,distance-120)/52+Math.max(0,ascent)/50);
-        if (distance>160 && Math.min(maxRockets,quantity(Items.FIREWORK_ROCKET))<minimumLongBoosts)
-            return "LONG_FLIGHT_ROCKET_RESERVE_SHORT";
-        if (grounded && !boost) return "NEED_ROCKET_FOR_GROUND_TAKEOFF";
+        var stock=FlightRockets.stock(actor);
+        boolean boost=maxRockets>0 && stock.availableTotal()>0;
+        int minimum=Math.max(grounded?1:0,distance>160?rocketReserve(distance,ascent):0);
+        String fuel=FlightRockets.shortfall(stock,maxRockets,minimum);
+        if (fuel!=null) return fuel;
         if (!boost && start.y-destination.y<distance*.18) return "NEED_MORE_GLIDE_HEIGHT_OR_ROCKETS";
         if (world.getChunkSource().getChunkNow(target.getX()>>4,target.getZ()>>4)==null) return "FLIGHT_TARGET_UNLOADED";
         if (!WorldAccess.standable(world,actor,target)) return "TARGET_NOT_STANDABLE";
@@ -161,6 +160,10 @@ final class TravelWork implements Work {
     }
     String previewFlight() { return flightStatus(); }
     TravelWork finishOnFoot() { finishOnFoot=true; return this; }
+    TravelWork rolling(RollingElytra value) { rolling=value; return this; }
+    static int rocketReserve(double distance,double ascent) {
+        return (int)Math.ceil(Math.max(0,distance-120)/52+Math.max(0,ascent)/50);
+    }
     private Shot findShot(Vec3 start,Vec3 motion) {
         var delta=destination.subtract(start);
         double yaw=Math.atan2(delta.z,delta.x);
@@ -224,8 +227,11 @@ final class TravelWork implements Work {
     }
     private Receipt flightTick() {
         if (ticks==1) {
-            String ready=flightStatus();
+            String ready=rolling==null ? flightStatus() : rolling.launchStatus();
             if (!ready.equals("OPEN_CORRIDOR_AVAILABLE")) return failure(ready);
+            if (actor.onGround() && !supplyRockets()) return failure("FLIGHT_ROCKET_HOTBAR_UNAVAILABLE");
+            if (!body.flightGear().prepare(body,rolling==null?4:8)) return failure("NEED_USABLE_ELYTRA_EQUIPPED");
+            flightGearHeld=true;
             if (actor.onGround()) body.input(0,0,false,false,true,false,false);
         }
         if (actor.onGround() && airborne) {
@@ -234,6 +240,7 @@ final class TravelWork implements Work {
             if (actor.getDeltaMovement().horizontalDistance() > .12) {
                 return ++landingSettleTicks <= 24 ? null : failure("LANDING_NOT_STABLE");
             }
+            releaseFlightGear();
             if (!PortalCrossing.safe(actor,actor.blockPosition())) return failure("LANDING_NOT_STANDABLE");
             if (arrived()) return Receipt.verified(progress());
             if (finishOnFoot && actor.position().distanceTo(destination)<=32) {
@@ -255,11 +262,13 @@ final class TravelWork implements Work {
             body.stop();
             pilot=new ElytraPilot(body,target,flightCourse);
         }
+        if (rolling!=null) pilot.cruiseToward(rolling.cruiseAim(),rolling.holding());
         airborne=true;
         launched=true;
         if (ticks>=flightDeadline()) pilot.recover("FLIGHT_TIMEOUT");
+        if (rolling!=null && rolling.holdTicks()>100) pilot.recover("FLIGHT_WINDOW_LOAD_TIMEOUT");
         int rocketTicks=Math.max(0,22-(ticks-lastBoost));
-        boolean hasFuel=rockets<maxRockets && quantity(Items.FIREWORK_ROCKET)>0;
+        boolean hasFuel=rockets<maxRockets && supplyRockets();
         boolean boost=pilot.steer(rocketTicks,hasFuel && ticks-lastBoost>=30,hasFuel);
         if (boost && use(Items.FIREWORK_ROCKET)) {
             rockets++;
@@ -267,9 +276,14 @@ final class TravelWork implements Work {
         }
         return ticks>=flightDeadline()+240 ? failure("EFFECT_UNCONFIRMED") : null;
     }
+    private boolean supplyRockets() {
+        var supply=FlightRockets.ready(actor,maxRockets-rockets);
+        shulkerRestocked+=supply.restockedFromShulker();
+        return supply.ready();
+    }
     private int flightDeadline() { return Math.max(480,(int)(origin.distanceTo(destination)*2.5)); }
     private boolean arrived() { return actor.onGround() && actor.position().distanceTo(destination)<=radius; }
-    private int quantity(Item item) {
+    int quantity(Item item) {
         int count=actor.getOffhandItem().is(item) ? actor.getOffhandItem().getCount() : 0;
         for (int i=0;i<9;i++) if (actor.getInventory().getItem(i).is(item)) count+=actor.getInventory().getItem(i).getCount();
         return count;
@@ -295,6 +309,10 @@ final class TravelWork implements Work {
         result.put("distance",actor.position().distanceTo(destination));
         result.put("healthLost",Math.max(0,health-actor.getHealth()));
         result.put("rocketsUsed",rockets);
+        if (method.equals("elytra") || method.equals("assess")) {
+            FlightRockets.report(result,actor,maxRockets,maxRockets-rockets);
+            result.put("rocketsRestockedFromShulker",shulkerRestocked);
+        }
         result.put("grounded",actor.onGround());
         result.put("launched",launched);
         if (touchdown != null) result.put("touchdown",WorldAccess.coords(touchdown));
@@ -302,11 +320,22 @@ final class TravelWork implements Work {
         if (approach!=null) result.put("groundApproach",true);
         return result;
     }
-    @Override public void cancel() { if (approach!=null) approach.cancel(); body.stop(); }
+    private void releaseFlightGear() {
+        if (!flightGearHeld) return;
+        flightGearHeld=false;
+        if (body.player()==actor) body.flightGear().finish();
+    }
+
+    @Override public void cancel() {
+        if (approach!=null) approach.cancel();
+        releaseFlightGear();
+        body.stop();
+    }
     @Override public boolean yieldForDefense() {
         if (approach==null) return false;
         return approach.yieldForDefense();
     }
     boolean launched() { return launched; }
     int rocketsUsed() { return rockets; }
+    BlockPos touchdown() { return touchdown; }
 }

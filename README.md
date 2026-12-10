@@ -1,4 +1,4 @@
-# AICraft 3.4.5（Minecraft Java 26.3）
+# AICraft 3.4.6（Minecraft Java 26.3）
 
 打开聊天后，右上角显示当前任务和待执行队列。按钮通过鼠标使用，聊天框保留键盘焦点。发送的 `@机器人` 消息和 `/aicraft` 命令会在聊天中带「[你]」显示。「+」把输入框切换到补充该任务的命令，「↑」提高优先级，「×」删除任务。删除当前任务后，列表立即移除该任务，空中降落和机器停机分别由本地流程收尾。
 
@@ -118,6 +118,8 @@
 `/aicraft config` 的深度思考按钮可以在「关」「自动」「开」之间切换，每个提供商单独保存。自动档在复杂任务的首次规划、玩家修订、恢复未确认动作或遇到新阻塞时请求深度思考。同一任务修订中最多为两个新增的恢复或阻塞场景升档，同一故障的重复请求使用常规档。事件日志记录触发原因、提供商是否返回推理，以及可取得的 Token 用量。
 
 `world.goto` 和 `travel.go` 的 `method:"auto"` 优先走地面。步行中断时，机器人从已搜索的可达站位和目标附近的可落脚点生成换乘候选，每次换乘后再从实际位置寻路。交互箱子、按钮和工作站时可用 `world.goto` 的 `mode:"touch"`。默认珍珠和烟花预算为零，回执仍可显示预检发现的替代位置。允许消耗时可传 `maxPearls` 和 `maxRockets`。
+
+`route.go` 可以从附近发现已点亮的下界门，临时加载可能的远端出口，并在实际穿门后按实测落点续走。授权 `maxRockets` 后，可比较步行、下界中转和最后一段鞘翅飞行。长飞会预加载目的地附近并随飞行向前加载区块，落地后步行到目标。示例 `/aicraft do route.go {"pos":[6200,246,3200],"dimension":"minecraft:overworld","maxRockets":48}`。
 
 ### 自动选工具和补货
 
@@ -276,6 +278,19 @@ AICraft 是一个运行在 Minecraft Java 26.3 单人存档里的服务端 AI �
 - `world.goto`：`feet` 走到脚位、`near` 走到旁边、`top` 登上顶面、`touch` 接近并转向可触及位置；可带 `block` 校验对象类型。回执含路径节点数、实际脚位、脚下支撑和失败原因（如 `NO_ROUTE`）。
 
 ### 方块操作（原版生存规则）
+
+`world.locate_biome` 在机器人当前维度按距离抽样群系。传入一组群系 ID，可以用 `minY` 和 `maxY` 限定地下高度。未加载区域由原版生成器提供样点。回执里 `source=generator_sample` 表示生成预测，`source=loaded_chunk` 表示区块读取。
+
+`mine.prospect` 把样点的 `pos` 作为 `center`，按方块 ID 与高度范围分批搜实际区块。远处先返回已核验的地表脚位 `approach`，可用 `route.go` 到达后继续。技能可以走现成洞穴，也能从已验证的落脚点分段开挖楼梯和横巷。掘进时逐步检查流体、落沙和支撑，受阻时在本地换路线，并优先复用本次上线期间在同一世界确认过的通道。每次可推进最多 1000 步，默认最多挖开 3000 个通道方块。`pendingTargets` 会保留已发现但尚未采到的矿点。矿石用精准采集，按实际入库数量计数。
+
+收集深层绿宝石矿石时可用下列调用。群系和高度可先用内置 Wiki 核对。机器人的实际脚位到达后，把工具回传的样点填入 `center`。
+
+```mcfunction
+/aicraft do world.locate_biome {"biomes":["minecraft:windswept_hills","minecraft:windswept_forest","minecraft:windswept_gravelly_hills","minecraft:meadow","minecraft:cherry_grove","minecraft:grove","minecraft:snowy_slopes","minecraft:jagged_peaks","minecraft:frozen_peaks","minecraft:stony_peaks"],"minY":-16,"maxY":8}
+/aicraft do mine.prospect {"center":[1024,-16,768],"block":"minecraft:deepslate_emerald_ore","minY":-16,"maxY":8,"amount":3,"maxChunks":12}
+```
+
+未完成时，用相同 `center`、`chunkRadius` 和高度范围，把 `nextCursor` 传给下一轮的 `cursor`，`amount` 改成还差的件数。可以通过 `unavailableCursors` 和 `truncatedCursors` 查看覆盖缺口。达到挖掘限额时游标保留在当前区块，继续前可核对目标和剩余补给。
 
 - 放置只有 `world.act {op:"place"}`：单格；`pos` 是实际放置格，`face` 是支撑块朝向放置格的面，`item` 必须在手或快捷栏。先走到可交互距离并转向命中点，服务端用 `BlockPlaceContext` 校验，成功才扣一个物品。
 - 拆除只有 `world.act {op:"break"}`：逐格、按原版挖掘。`BreakWork` 走到可交互距离并持续对准，按 `BlockState.getDestroyProgress` 累加进度，满 1 才调用 `ServerPlayerGameMode.destroyBlock`（消耗主手工具耐久、按原版掉落），随后回读确认方块变空气，并记录工具耐久差与新增掉落物；一次只拆一格，超时 2400 tick。可选 `tool` 指定换到主手的工具。

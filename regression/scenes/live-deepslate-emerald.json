@@ -1,0 +1,19 @@
+{
+  "id":"live-deepslate-emerald",
+  "fixture":"natural",
+  "naturalDelivery":true,
+  "liveModelTest":true,
+  "liveExpect":{"main":{"terminal":"goal/completed","minRequests":1,"minDecisions":1,
+    "verifiedTools":["world.locate_biome","inventory.put"]}},
+  "steps":[
+    {"id":"spawn-chest-starts-empty","op":"deliveryChest","item":"minecraft:deepslate_emerald_ore",
+      "expect":{"count":0,"allItems":0,"nearby":true,"alive":true}},
+    {"id":"request-three-natural-deepslate-emerald-ore","op":"liveActions","actions":[{"type":"queue","label":"main",
+      "text":"请从当前出生点出发，在自然地形中采集 3 个深层绿宝石矿石原方块（minecraft:deepslate_emerald_ore），再回主世界出生点，把这 3 块矿石放入坐标 {{delivery}} 的箱子。请先用内置 Wiki 确认生成群系、高度和正确采集工具，使用服务端群系定位、分批搜矿和精准采集。当前是完整生存装备 Kit，可以自行换装，按需用随身的鞘翅、烟花和末影珍珠，也可以继续搜索附近其他候选。最终核对目标箱实际的矿石数量，完成后回复。"}],
+      "expect":{"current":"main","taskCount":1}},
+    {"id":"wait-for-model-to-return-and-deliver","op":"liveStatus","withinTicks":48000,
+      "expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"verify-exact-delivery-in-the-spawn-chest","op":"deliveryChest","item":"minecraft:deepslate_emerald_ore",
+      "expect":{"count":3,"allItems":3,"nearby":true,"alive":true}}
+  ]
+}

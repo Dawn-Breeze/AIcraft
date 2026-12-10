@@ -70,6 +70,11 @@ final class PlanningFixture implements Model.Planner {
             if (!evidence.get("text").getAsString().contains(step.get("pageContains").getAsString()))
                 throw new IllegalStateException("TASK_UPDATE_PAGE_TEXT_MISSING");
         }
+        if (step.has("expectHiddenTools")) {
+            var catalog=call.context().getAsJsonObject("tools");
+            for (var id : step.getAsJsonArray("expectHiddenTools"))
+                if (catalog.has(id.getAsString())) throw new IllegalStateException("UNEXPECTED_DEFAULT_TOOL " + id.getAsString());
+        }
         if (op.equals("planContext")) return call.context();
         if (!op.equals("planPending")) {
             var current=call;

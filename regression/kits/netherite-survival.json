@@ -1,0 +1,43 @@
+{
+  "backpack": [
+    {"slot":1,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:unbreaking":3,"minecraft:mending":1,"minecraft:fortune":3}},
+    {"slot":2,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:unbreaking":3,"minecraft:mending":1,"minecraft:silk_touch":1}},
+    {"slot":3,"item":"minecraft:netherite_axe","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:unbreaking":3,"minecraft:mending":1,"minecraft:silk_touch":1}},
+    {"slot":4,"item":"minecraft:netherite_shovel","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:unbreaking":3,"minecraft:mending":1,"minecraft:silk_touch":1}},
+    {"slot":5,"item":"minecraft:golden_carrot","count":64},
+    {"slot":6,"item":"minecraft:firework_rocket","count":64},
+    {"slot":7,"item":"minecraft:ender_pearl","count":16},
+    {"slot":8,"item":"minecraft:crafting_table","count":1},
+    {"slot":9,"item":"minecraft:netherite_sword","count":1,"enchantments":{"minecraft:sharpness":5,"minecraft:sweeping_edge":3,"minecraft:looting":3,"minecraft:unbreaking":3,"minecraft:mending":1}},
+    {"slot":10,"item":"minecraft:netherite_helmet","count":1,"enchantments":{"minecraft:protection":4,"minecraft:unbreaking":3,"minecraft:mending":1,"minecraft:respiration":3,"minecraft:aqua_affinity":1}},
+    {"slot":11,"item":"minecraft:netherite_chestplate","count":1,"enchantments":{"minecraft:protection":4,"minecraft:unbreaking":3,"minecraft:mending":1}},
+    {"slot":12,"item":"minecraft:netherite_leggings","count":1,"enchantments":{"minecraft:protection":4,"minecraft:unbreaking":3,"minecraft:mending":1}},
+    {"slot":13,"item":"minecraft:netherite_boots","count":1,"enchantments":{"minecraft:protection":4,"minecraft:unbreaking":3,"minecraft:mending":1,"minecraft:feather_falling":4,"minecraft:depth_strider":3}},
+    {"slot":14,"item":"minecraft:elytra","count":1,"enchantments":{"minecraft:mending":1,"minecraft:unbreaking":3}},
+    {"slot":15,"item":"minecraft:totem_of_undying","count":1},
+    {"slot":16,"item":"minecraft:totem_of_undying","count":1},
+    {"slot":17,"item":"minecraft:experience_bottle","count":64},
+    {"slot":18,"item":"minecraft:shulker_box","count":1,"contents": [
+      {"slot":0,"item":"minecraft:golden_carrot","count":64},
+      {"slot":1,"item":"minecraft:firework_rocket","count":64},
+      {"slot":2,"item":"minecraft:ender_pearl","count":16}
+    ]},
+    {"slot":19,"item":"minecraft:ender_chest","count":1},
+    {"slot":20,"item":"minecraft:shears","count":1,"enchantments":{"minecraft:efficiency":5,"minecraft:unbreaking":3,"minecraft:mending":1}},
+    {"slot":21,"item":"minecraft:shulker_box","count":1},
+    {"slot":22,"item":"minecraft:shulker_box","count":1},
+    {"slot":23,"item":"minecraft:shulker_box","count":1},
+    {"slot":24,"item":"minecraft:shulker_box","count":1},
+    {"slot":25,"item":"minecraft:shulker_box","count":1},
+    {"slot":26,"item":"minecraft:shulker_box","count":1},
+    {"slot":27,"item":"minecraft:shulker_box","count":1},
+    {"slot":28,"item":"minecraft:shulker_box","count":1}
+  ],
+  "ender": [
+    {"slot":0,"item":"minecraft:shulker_box","count":1,"contents": [
+      {"slot":0,"item":"minecraft:firework_rocket","count":64},
+      {"slot":1,"item":"minecraft:experience_bottle","count":64}
+    ]}
+  ],
+  "portable": {"shulker":18,"ender":19}
+}
