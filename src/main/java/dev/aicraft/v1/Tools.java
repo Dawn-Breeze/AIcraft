@@ -60,14 +60,16 @@ final class Tools {
                             ? Work.Receipt.blocked("ENTITY_SEARCH_CENTER_OUT_OF_RANGE")
                             : Work.Receipt.verified(Perception.entities(body.player(),center,type,radius,vertical,visible)));
                 });
-        register("world.find", "搜索已加载区块。center=[x,y,z]，radius 1..40，vertical 1..16。block 可写方块 ID 或 #标签；group 可写上位词组（容器/存储容器/加工容器/箱子/木桶/漏斗/潜影盒/熔炉/工作台…），group 与 block 二选一；containers=true 可单独使用或与 block 并用。仅查容器时可用 item（物品 ID 或 #标签）和 components 对象筛选有货容器，未知库存另计。容器结果的 items 字段是该容器内的物品清单",
-                "center radius vertical", "block containers item components group", Tools::scan);
-        register("world.tally", "统计已加载区域内的容器与物资，只读、不打开容器。center=[x,y,z]，radius 1..40，vertical 1..16。group 指定上位词组（容器/存储容器/加工容器/箱子/木桶/漏斗/潜影盒/熔炉/工作台…），group 与 block 二选一；可按 item 和 components 只统计匹配物品。回执 itemTotals 覆盖全部匹配容器（itemTotalsScope 说明口径），另给 nonEmptyContainers 计数与 nonEmpty 列表（最多 48 个有货容器的位置与内容），group 回显解析结果",
-                "center radius vertical", "group block item components containers", Tools::tally);
+        register("world.find", "搜索已加载方块。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界",
+                "", "center radius vertical block containers item components group", Tools::scan);
+        register("world.tally", "统计已加载容器库存，itemTotals 覆盖全部匹配容器。范围参数同 world.find。block 或 group 可限定容器类型，containers=true 查任意容器；item 和 components 筛物资",
+                "", "center radius vertical group block item components containers", Tools::tally);
+        register("world.collect", "走到附近已加载的物品掉落并用原版规则拾取。item 是物品 ID。count 为要拾取的最低件数（默认1），radius 默认12、最大24。回执 collected 是实际拾取数",
+                "item", "count radius", GroundCollection::new);
         register("world.goto", "前往 pos，mode=feet|near|top|touch。方块旁用 near，需可交互用 touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）和 maxRockets（0..16）均默认0，可选 allowElytra。near 可用 radius 1..4、vertical 0..3。",
                 "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
-        register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 按原版生存逐格挖掘（消耗耐久、正常掉落，一次一个）。block 是预期方块 ID。place 还需 item 与 face（支撑块朝向目标的面），物品在双手或快捷栏。可选 facing 指定成品朝向，properties 对象可指定 axis、half 等原版属性。用原版规则试算，核对实际状态",
-                "pos op", "face block item tool facing properties", Tools::act);
+        register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
+                "pos op", "face block item tool toolMode facing properties", Tools::act);
         register("inventory.inspect", "无参数时读取机器人背包和装备。传 pos 或 entity 时读取指定容器，会先走到可交互距离内。工作站同时返回槽位、方块状态和加工状态。",
                 "", "pos entity", (body, args) -> {
                     if (args.size()==0) return Work.immediate(() -> Work.Receipt.verified(WorldAccess.body(body.player())));
@@ -200,34 +202,38 @@ final class Tools {
     private static Work tally(RobotBody body, JsonObject args) { return scan(body, args, true); }
 
     private static Work scan(RobotBody body, JsonObject args, boolean tally) {
-        var center = position(args, "center");
-        int radius = integer(args.get("radius"), "radius", 1, 40);
-        int vertical = integer(args.get("vertical"), "vertical", 1, 16);
+        var actor = body.player();
+        var bounds = ScanBounds.read(actor, args);
         var group = args.has("group") ? Vocabulary.resolve(string(args, "group", 32)) : null;
         if (group != null && args.has("block")) throw new IllegalArgumentException("GROUP_AND_BLOCK_BOTH_GIVEN");
-        String block = group == null && args.has("block") ? selector(args, "block") : null;
+        boolean hasBlock = args.has("block");
         String item = args.has("item") ? selector(args, "item") : null;
         var components = components(args);
         boolean filterComponents = components != null && !components.isEmpty();
         boolean containers = group != null ? group.containers() : args.has("containers") && bool(args, "containers");
-        if (!containers && (block == null || item != null || filterComponents)) {
-            throw new IllegalArgumentException("SPECIFY_BLOCK_OR_CONTAINERS; ITEM_REQUIRES_CONTAINERS");
-        }
+        if (!containers && (item != null || filterComponents)) throw new IllegalArgumentException("ITEM_FILTER_REQUIRES_CONTAINERS; FOR_GROUND_ITEMS_USE_WORLD_COLLECT");
+        if (!containers && !hasBlock && group == null) throw new IllegalArgumentException("SPECIFY_BLOCK_GROUP_OR_CONTAINERS");
         if (tally && !containers) throw new IllegalArgumentException("TALLY_REQUIRES_CONTAINERS_OR_GROUP");
-        Predicate<BlockState> blockFilter = group != null ? group.filter() : block == null ? state -> true : blockFilter(block);
+        Predicate<BlockState> blockFilter = group != null ? group.filter() : hasBlock ? scanBlockFilter(args) : state -> true;
         Predicate<ItemStack> itemFilter = item == null ? stack -> true : itemFilter(item);
-        var actor = body.player();
         var world = actor.level();
         if (filterComponents) itemFilter = itemFilter.and(stack -> ItemFacts.matches(world, stack, components));
-        int low = Math.max(center.getY() - vertical, world.getMinY());
-        int high = Math.min(center.getY() + vertical, world.getMaxY());
-        if (low > high) throw new IllegalArgumentException("HEIGHT_OUTSIDE_DIMENSION");
         var meta = group == null ? null : Vocabulary.describe(group);
-        var scan = new WorldAccess.Scan(world, new BlockPos(center.getX() - radius, low, center.getZ() - radius),
-                new BlockPos(center.getX() + radius, high, center.getZ() + radius), center, blockFilter, itemFilter,
+        var scan = new WorldAccess.Scan(world, bounds.min(), bounds.max(), bounds.center(), blockFilter, itemFilter,
                 containers, item != null || filterComponents, tally, meta);
         return () -> actor.level() != world ? Work.Receipt.blocked("DIMENSION_CHANGED")
                 : scan.tick() ? Work.Receipt.verified(scan.result()) : null;
+    }
+
+    private static Predicate<BlockState> scanBlockFilter(JsonObject args) {
+        if (!(args.get("block") instanceof com.google.gson.JsonArray blocks)) return blockFilter(selector(args, "block"));
+        if (blocks.isEmpty() || blocks.size() > 12) throw new IllegalArgumentException("EXPECTED_1_TO_12_BLOCK_SELECTORS");
+        var selectors = new ArrayList<Predicate<BlockState>>();
+        for (var entry : blocks) selectors.add(blockFilter(selector(entry, "block")));
+        return state -> {
+            for (var matches : selectors) if (matches.test(state)) return true;
+            return false;
+        };
     }
 
     private Object lookup(String query, String kind, int offset) {
@@ -325,7 +331,19 @@ final class Tools {
         if (!op.equals("place") && (args.has("facing") || args.has("properties"))) {
             throw new IllegalArgumentException("ORIENTATION_REQUIRES_PLACE");
         }
-        if ("break".equals(op)) return new BreakWork(body, List.of(pos), optionalId(args, "tool"), optionalId(args, "block"));
+        if ("break".equals(op)) {
+            var tool = optionalId(args, "tool");
+            var mode = args.has("toolMode") ? switch (string(args, "toolMode", 16)) {
+                case "auto" -> HandInventory.Mining.AUTO;
+                case "held" -> HandInventory.Mining.HELD;
+                case "silk_touch" -> HandInventory.Mining.SILK_TOUCH;
+                case "fortune" -> HandInventory.Mining.FORTUNE;
+                default -> throw new IllegalArgumentException("INVALID_MINING_TOOL_MODE");
+            } : HandInventory.Mining.AUTO;
+            if (tool != null && mode == HandInventory.Mining.HELD) throw new IllegalArgumentException("TOOL_CONFLICTS_WITH_HELD_MODE");
+            return new BreakWork(body, List.of(pos), tool, optionalId(args, "block"), mode);
+        }
+        if (args.has("toolMode")) throw new IllegalArgumentException("TOOL_MODE_REQUIRES_BREAK");
         var action = switch (op) {
             case "use" -> BlockWork.Operation.USE;
             case "place" -> BlockWork.Operation.PLACE;
@@ -363,7 +381,14 @@ final class Tools {
     }
 
     private static String selector(JsonObject args, String key) {
-        String text = string(args, key, 128);
+        return selector(args.get(key), key);
+    }
+
+    private static String selector(JsonElement value, String key) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
+            throw new IllegalArgumentException("EXPECTED_STRING " + key);
+        String text = value.getAsString().strip();
+        if (text.isEmpty() || text.length() > 128) throw new IllegalArgumentException("STRING_LENGTH " + key);
         boolean tag = text.startsWith("#");
         var id = Identifier.tryParse(tag || text.startsWith("&") ? text.substring(1) : text);
         if (id == null) throw new IllegalArgumentException("INVALID_ID_OR_TAG " + key);

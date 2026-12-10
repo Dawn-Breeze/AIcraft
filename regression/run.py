@@ -202,6 +202,24 @@ def prepare(template, saves, scene_file):
     return destination
 
 
+def prepare_fresh(saves, scene, seed, no_monsters=False):
+    if scene.get("fixture") != "natural" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", scene["id"]):
+        raise ValueError("新世界需要 fixture 为 natural 且用例 ID 有效。")
+    step_ids = [step["id"] for step in scene["steps"]]
+    if not step_ids or len(step_ids) != len(set(step_ids)):
+        raise ValueError("用例需要至少一步且步骤 ID 唯一。")
+    run = f"{scene['id']}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
+    world = saves / ("aicraft-test-" + run)
+    control = world / "aicraft-regression"
+    world.mkdir()
+    control.mkdir()
+    write_json(control / "scene.json", scene)
+    write_json(control / "run.json", {"schema": 1, "run": run, "baseline": {},
+                                      "world": {"gameVersion": "26.3", "fresh": True, "seed": seed, "noMonsters": no_monsters},
+                                      "sceneSha256": fingerprint(control / "scene.json")})
+    return world
+
+
 def live_model_report(scene, result, events):
     by_task = {}
     for row in events:
@@ -334,7 +352,17 @@ def archive(save, out, redact=()):
             value = world / "aicraft" / name
             if value.is_file():
                 copy_evidence(value)
-        write_json(result_dir / "world-after.json", {**inspect_world(world),
+        saved_metadata = inspect_world(world)
+        if manifest["world"].get("fresh") and saved_metadata["seed"] != manifest["world"]["seed"]:
+            raise ValueError("新世界存档的种子与用例清单不一致。")
+        if manifest["world"].get("noMonsters"):
+            rules = read_nbt(world / "data/minecraft/game_rules.dat")["data"]
+            selected = {f"minecraft:{rule}": False for rule in (
+                "spawn_monsters", "spawn_patrols", "spawn_phantoms", "spawn_wardens", "spawner_blocks_work", "raids")}
+            if any(rules.get(rule) != value for rule, value in selected.items()):
+                raise ValueError("新世界存档仍有怪物生成规则处于开启状态。")
+            saved_metadata["gameRules"] = {rule: bool(rules[rule]) for rule in selected}
+        write_json(result_dir / "world-after.json", {**saved_metadata,
                    "levelSha256": fingerprint(world / "level.dat"), "journalEvents": event_count,
                    "scriptedPlanningRequests": len(model_requests) if planning else 0,
                    "livePlanningRequests": len(model_requests) if live else 0})

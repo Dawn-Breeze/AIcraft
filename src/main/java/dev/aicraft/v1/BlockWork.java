@@ -8,6 +8,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.block.state.BlockState;
@@ -46,6 +47,10 @@ final class BlockWork implements Work {
         actor = body.player(); world = actor.level();
         clicked = operation == Operation.PLACE ? target.relative(face.getOpposite()) : target;
         navigate = new Navigation(body, clicked, Navigation.Mode.TOUCH, supportBlock, face);
+        if (operation == Operation.PLACE && net.minecraft.core.registries.BuiltInRegistries.ITEM
+                .getValue(net.minecraft.resources.Identifier.parse(item)) instanceof BlockItem block
+                && !block.getBlock().defaultBlockState().getCollisionShape(world, target).isEmpty())
+            navigate.keepClear(target);
     }
 
     @Override public Receipt tick() {
@@ -65,6 +70,13 @@ final class BlockWork implements Work {
         var hit = navigate.contact();
         var held = actor.getItemInHand(hand);
         if (PortableStorage.reserved(held)) return Receipt.blocked("PORTABLE_GEAR_PROTECTED",evidence(state));
+        int restocked = 0;
+        if (operation == Operation.PLACE && held.getMaxStackSize() > 1 && held.getCount() == 1) {
+            var inventory = actor.getInventory();
+            int slot = hand == InteractionHand.MAIN_HAND ? inventory.getSelectedSlot() : Inventory.SLOT_OFFHAND;
+            HandInventory.restock(inventory, slot, held.getMaxStackSize(), source -> true);
+            restocked = held.getCount() - 1;
+        }
         int quantity = held.getCount();
         if (operation == Operation.PLACE) {
             var placement = new BlockPlaceContext(actor, hand, held, hit);
@@ -80,7 +92,7 @@ final class BlockWork implements Work {
             BlockState prediction=null;
             if (operation==Operation.PLACE) {
                 var block=(BlockItem)held.getItem();
-                if (oriented() && !chooseOrientation(block,hand,held,hit)) {
+                if (!desired.isEmpty() && !chooseOrientation(block,hand,held,hit)) {
                     return Receipt.blocked("PLACEMENT_PROPERTIES_UNREACHABLE_FROM_FACE",evidence(state));
                 }
                 prediction=predictedPlacement(block,hand,held,hit);
@@ -95,6 +107,7 @@ final class BlockWork implements Work {
             evidence.put("openedMenu", opened);
             evidence.put("heldBefore", quantity);
             evidence.put("heldAfter", remaining);
+            if (restocked > 0) evidence.put("restocked", restocked);
             if (operation==Operation.PLACE) {
                 evidence.put("predictedBlock",WorldAccess.id(prediction));
                 boolean changed=after!=null && after!=before;
@@ -152,6 +165,13 @@ final class BlockWork implements Work {
             if (PortableStorage.reserved(inventory.getItem(slot)) || !item.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
             inventory.setSelectedSlot(slot);
             return InteractionHand.MAIN_HAND;
+        }
+        if (operation == Operation.PLACE) {
+            for (int slot = 9; slot < 36; slot++) {
+                var stack = inventory.getItem(slot);
+                if (!PortableStorage.reserved(stack) && item.equals(WorldAccess.item(stack)) && HandInventory.hold(actor, slot) >= 0)
+                    return InteractionHand.MAIN_HAND;
+            }
         }
         return null;
     }

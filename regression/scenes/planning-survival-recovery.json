@@ -1,0 +1,27 @@
+{
+  "id":"planning-survival-recovery",
+  "planningTest":true,
+  "start":[3,0,4],
+  "blocks":[{"pos":[4,1,4],"block":"minecraft:obsidian"},{"pos":[6,1,4],"block":"minecraft:crying_obsidian"}],
+  "inventory":[
+    {"slot":0,"item":"minecraft:crafting_table","count":1},
+    {"slot":2,"item":"minecraft:stick","count":2},
+    {"slot":3,"item":"minecraft:cobblestone","count":3}
+  ],
+  "steps":[
+    {"id":"start-goal","op":"planStart","instruction":"勘察附近，放置工作台，再制作一把石镐并收集地上的煤。","updates":[]},
+    {"id":"wide-search-with-relative-height-and-filter-alias","op":"planReply","reply":{"tool":"world.find","args":{"center":[5,230,6],"radius":64,"vertical":{"min":20,"max":40},"filter":{"blocks":["minecraft:obsidian","minecraft:crying_obsidian"]}}}},
+    {"id":"search-actual-window-includes-both-matches","op":"planPending","expect":{"lastResult":{"tool":"world.find","receipt":{"state":"verified","evidence":{"min":[-35,250,-34],"max":[45,262,46],"matched":2}}}}},
+    {"id":"request-3x3-before-a-table-exists","op":"planReply","reply":{"tool":"craft.plan","args":{"output":"minecraft:stone_pickaxe","amount":1}}},
+    {"id":"workstation-required-is-explicit","op":"planPending","expect":{"lastResult":{"tool":"craft.plan","receipt":{"state":"blocked","code":"CRAFTING_TABLE_REQUIRED","evidence":{"requiredGridWidth":3}}}}},
+    {"id":"place-table-where-robot-was-standing","op":"planReply","reply":{"tool":"build.place_on","args":{"support":{"$pos":[3,-1,4]},"face":"up","item":"minecraft:crafting_table"}}},
+    {"id":"robot-steps-aside-and-actually-places-table","op":"planPending","expect":{"lastResult":{"tool":"build.place_on","receipt":{"state":"verified","evidence":{"target":[5,250,6],"targetBlock":"minecraft:crafting_table"}}}}},
+    {"id":"craft-without-repeating-table-coordinate","op":"planReply","reply":{"tool":"craft.execute","args":{"output":"minecraft:stone_pickaxe","amount":1,"delivery":"inventory"}}},
+    {"id":"craft-used-the-remembered-table","op":"planPending","expect":{"lastResult":{"tool":"craft.execute","receipt":{"state":"verified","evidence":{"stored":1}}}}},
+    {"id":"stone-pickaxe-is-real","op":"itemCount","item":"minecraft:stone_pickaxe","expect":{"count":1}},
+    {"id":"spawn-coal-at-a-distance","op":"drop","pos":[9,0,4],"item":"minecraft:coal","count":2,"label":"coal"},
+    {"id":"collect-two-coal","op":"planReply","reply":{"tool":"world.collect","args":{"item":"minecraft:coal","count":2}}},
+    {"id":"collect-receipt-is-actual-pickup","op":"planPending","expect":{"lastResult":{"tool":"world.collect","receipt":{"state":"verified","evidence":{"collected":2}}}}},
+    {"id":"coal-in-real-backpack","op":"itemCount","item":"minecraft:coal","expect":{"count":2}}
+  ]
+}

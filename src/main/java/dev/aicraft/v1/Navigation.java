@@ -50,6 +50,7 @@ final class Navigation implements Work {
     private boolean exploreFrontier;
     private boolean traversalOnly;
     private boolean targetSampled;
+    private BlockPos keepClear;
     private int waitingAtFrontier;
     private int invalidations;
     private List<BlockPos> samples=List.of();
@@ -143,7 +144,7 @@ final class Navigation implements Work {
                 if (path.failed()) blocker = path.failurePosition();
                 path = null;
                 pathStates.clear();
-                if (blocker!=null) goal=null;
+                if (blocker!=null || overlapsPlacement()) goal=null;
                 engine.stop();
                 if (++retries > 6) return finish("NAVIGATION_STALLED");
             } else {
@@ -250,6 +251,16 @@ final class Navigation implements Work {
         return !before.getCollisionShape(world,pos).toAabbs().equals(after.getCollisionShape(world,pos).toAabbs());
     }
 
+    void keepClear(BlockPos position) { keepClear = position; }
+
+    private boolean clearsPlacement(BlockPos feet) {
+        return !feet.equals(keepClear) && !feet.above().equals(keepClear);
+    }
+
+    private boolean overlapsPlacement() {
+        return keepClear != null && actor.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(keepClear));
+    }
+
     private boolean atGoal() {
         if (!actor.onGround() && !(mode == Mode.FEET && actor.isInWater())) return false;
         return switch (mode) {
@@ -257,6 +268,7 @@ final class Navigation implements Work {
             case NEAR -> near(actor.blockPosition());
             case TOP -> actor.getOnPos().equals(target);
             case TOUCH -> {
+                if (overlapsPlacement()) yield false;
                 contact = contactFrom(actor.getEyePosition());
                 if (contact != null) body.lookAt(contact.getLocation());
                 yield contact != null;
@@ -278,7 +290,8 @@ final class Navigation implements Work {
         var positions = new ArrayList<BlockPos>();
         int reach = mode == Mode.NEAR ? radius : 4, height = mode == Mode.NEAR ? vertical : 3;
         for (var pos : BlockPos.betweenClosed(target.offset(-reach, -height, -reach), target.offset(reach, height, reach))) {
-            if (!WorldAccess.standable(world, actor, pos)) continue;
+            if (!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())
+                    || !WorldAccess.standable(world, actor, pos)) continue;
             if (mode == Mode.NEAR) {
                 if (near(pos)) positions.add(pos.immutable());
                 continue;

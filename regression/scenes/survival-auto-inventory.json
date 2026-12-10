@@ -1,0 +1,38 @@
+{
+  "id": "survival-auto-inventory",
+  "start": [3,0,4],
+  "blocks": [
+    {"pos":[4,0,3],"block":"minecraft:iron_ore"},
+    {"pos":[5,0,3],"block":"minecraft:iron_ore"},
+    {"pos":[6,0,3],"block":"minecraft:iron_ore"}
+  ],
+  "inventory": [
+    {"slot":0,"item":"minecraft:oak_planks","count":1},
+    {"slot":1,"item":"minecraft:stone_pickaxe","count":1,"damage":130},
+    {"slot":2,"item":"minecraft:wooden_pickaxe","count":1},
+    {"slot":12,"item":"minecraft:stone_pickaxe","count":1},
+    {"slot":13,"item":"minecraft:diamond_pickaxe","count":1,"silkTouch":true},
+    {"slot":14,"item":"minecraft:oak_planks","count":3},
+    {"slot":15,"item":"minecraft:oak_planks","count":2,"name":"Reserve"},
+    {"slot":16,"item":"minecraft:cobblestone","count":2}
+  ],
+  "steps": [
+    {"id":"auto-picks-healthy-stone-pick-from-pack","op":"call","tool":"world.act","args":{"op":"break","pos":{"$pos":[4,0,3]}},"timeoutTicks":180,
+      "expect":{"state":"verified","evidence":{"broken":[{"held":{"item":"minecraft:stone_pickaxe","damageBefore":0,"damageAfter":1},"drops":[{"item":"minecraft:raw_iron","count":1}]}]}}},
+    {"id":"low-durability-tool-was-kept","op":"packSlot","slot":1,"expect":{"item":"minecraft:stone_pickaxe","count":1,"components":{"damage":130}}},
+    {"id":"explicit-silk-touch-keeps-ore-block","op":"call","tool":"world.act","args":{"op":"break","pos":{"$pos":[5,0,3]},"toolMode":"silk_touch"},"timeoutTicks":180,
+      "expect":{"state":"verified","evidence":{"broken":[{"held":{"item":"minecraft:diamond_pickaxe"},"drops":[{"item":"minecraft:iron_ore","count":1}]}]}}},
+    {"id":"wooden-pick-cannot-harvest-iron","op":"call","tool":"world.act","args":{"op":"break","pos":{"$pos":[6,0,3]},"tool":"minecraft:wooden_pickaxe"},"timeoutTicks":180,
+      "expect":{"state":"blocked","evidence":{"failed":[{"state":"NO_SUITABLE_TOOL"}]}}},
+    {"id":"unsuitable-tool-leaves-ore-intact","op":"block","pos":[6,0,3],"expect":{"block":"minecraft:iron_ore"}},
+    {"id":"first-placement-refills-same-component-stack","op":"call","tool":"world.act","args":{"op":"place","pos":{"$pos":[4,0,6]},"face":"up","item":"minecraft:oak_planks"},"timeoutTicks":180,
+      "expect":{"state":"verified","evidence":{"heldBefore":4,"heldAfter":3,"restocked":3}}},
+    {"id":"second-placement-uses-replenished-stack","op":"call","tool":"world.act","args":{"op":"place","pos":{"$pos":[5,0,6]},"face":"up","item":"minecraft:oak_planks"},"timeoutTicks":180,
+      "expect":{"state":"verified","evidence":{"heldBefore":3,"heldAfter":2}}},
+    {"id":"normal-planks-left","op":"packSlot","slot":0,"expect":{"item":"minecraft:oak_planks","count":2}},
+    {"id":"named-material-left-alone","op":"packSlot","slot":15,"expect":{"item":"minecraft:oak_planks","count":2,"name":"Reserve"}},
+    {"id":"place-material-directly-from-main-pack","op":"call","tool":"world.act","args":{"op":"place","pos":{"$pos":[6,0,6]},"face":"up","item":"minecraft:cobblestone"},"timeoutTicks":180,
+      "expect":{"state":"verified","evidence":{"heldBefore":2,"heldAfter":1}}},
+    {"id":"verify-actual-placement","op":"block","pos":[6,0,6],"expect":{"block":"minecraft:cobblestone"}}
+  ]
+}

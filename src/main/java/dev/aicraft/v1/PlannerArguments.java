@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 
 final class PlannerArguments {
     private static final Set<String> LOCAL_TARGETS = Set.of("world.block", "world.goto", "world.wait_block",
-            "inventory.inspect", "inventory.take", "inventory.put", "inventory.move", "inventory.wait_item", "inventory.wait_processing");
+            "world.find", "world.tally", "world.collect", "inventory.inspect", "inventory.take", "inventory.put", "inventory.move", "inventory.wait_item", "inventory.wait_processing");
     private static final Pattern POSITION = Pattern.compile("\\[\\s*(-?\\d{1,8})\\s*[,，]\\s*(-?\\d{1,4})\\s*[,，]\\s*(-?\\d{1,8})\\s*\\]");
     private static final Pattern ORDINAL = Pattern.compile("第\\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\\s*个?\\s*(?:槽(?:位)?|格子?)");
     private static final Pattern STORAGE = Pattern.compile("木桶|箱子|箱|容器|潜影盒");
@@ -49,6 +49,7 @@ final class PlannerArguments {
             if (!dimension.equals(specified)) throw new IllegalArgumentException("LOCAL_TOOL_DIMENSION_MISMATCH " + dimension);
             args.remove("dimension");
         }
+        if (tool.equals("world.find") || tool.equals("world.tally")) ScanBounds.normalizePlanner(args);
         String slotField = tool.equals("inventory.put") ? "slot" : tool.equals("inventory.move")
                 && isFlag(args,"fromPack",true) && isFlag(args,"toPack",false) ? "to" : null;
         if (slotField == null || args.has("entity") || !args.has("pos")) return args;

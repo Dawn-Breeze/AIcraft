@@ -18,7 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 /** Server-side, bounded skills. All actions and observations run on the game thread. */
 final class SurvivalSkills {
     static void register(Tools tools) {
-        tools.register("pack.equip","从机器人背包穿戴指定 item。目标槽由物品的原版装备组件决定。回读实际装备，已装备时直接返回。","item","components",
+        tools.register("pack.equip","从机器人背包穿戴盔甲、鞘翅等具有原版装备槽的 item。挖掘用 world.act 的自动选工具。回读实际装备，已装备时直接返回。","item","components",
                 (body,args) -> {
                     var id=item(args);
                     var filter=Tools.components(args);
@@ -28,7 +28,7 @@ final class SurvivalSkills {
                 (body, args) -> Work.immediate(() -> count(body.player(), args)));
         tools.register("pack.restock_slot", "从自身背包补快捷栏。slot=0..8，item，target=1..64，支持 components。保留不同物品，按实际缺口补。", "item slot target", "components",
                 (body, args) -> Work.immediate(() -> restockSlot(body.player(), args)));
-        tools.register("pack.select_tool", "针对已加载的 pos 方块从快捷栏选择合适工具。minDurability 默认1，优先满足掉落要求，再比较基础挖掘速度。", "pos", "minDurability",
+        tools.register("pack.select_tool", "针对已加载的 pos 方块从背包选择合适工具并手持。minDurability 默认1。world.act 挖掘会自动选工具。", "pos", "minDurability",
                 (body, args) -> Work.immediate(() -> selectTool(body.player(), args)));
         tools.register("farm.inspect", "查 pos 单格作物种类、成熟度和补种物。支持小麦、胡萝卜、马铃薯、甜菜根。", "pos", "",
                 (body, args) -> Work.immediate(() -> cropInfo(body.player(), Tools.position(args, "pos"))));
@@ -103,18 +103,9 @@ final class SurvivalSkills {
         if (PortableStorage.reserved(dest) || !dest.isEmpty() && (!id.equals(WorldAccess.item(dest)) || !ItemFacts.matches(actor.level(), dest, filter)))
             return Work.Receipt.blocked("DESTINATION_OCCUPIED");
         int before = dest.getCount();
-        for (int i = 0; i < 36 && dest.getCount() < target; i++) {
-            var source = inv.getItem(i);
-            if (i == slot || source.isEmpty() || PortableStorage.reserved(source) || !id.equals(WorldAccess.item(source)) || !ItemFacts.matches(actor.level(), source, filter)
-                    || !dest.isEmpty() && !ItemStack.isSameItemSameComponents(source, dest)) continue;
-            int amount = Math.min(source.getCount(), Math.min(target, source.getMaxStackSize()) - dest.getCount());
-            if (amount <= 0) continue;
-            var taken = inv.removeItem(i, amount);
-            if (dest.isEmpty()) inv.setItem(slot, taken);
-            else dest.grow(taken.getCount());
-            dest = inv.getItem(slot);
-            inv.setChanged();
-        }
+        HandInventory.restock(inv, slot, target,
+                source -> id.equals(WorldAccess.item(source)) && ItemFacts.matches(actor.level(), source, filter));
+        dest = inv.getItem(slot);
         var evidence = Map.of("item", id, "slot", slot, "before", before, "after", dest.getCount(), "target", target, "moved", dest.getCount() - before);
         if (dest.getCount() >= target) return Work.Receipt.verified(evidence);
         return dest.getCount() > before ? Work.Receipt.partial("SHORTFALL", evidence) : Work.Receipt.blocked("SHORTFALL", evidence);
@@ -125,21 +116,10 @@ final class SurvivalSkills {
         var state = WorldAccess.state(actor.level(), pos);
         if (state == null || state.isAir()) return Work.Receipt.blocked("TARGET_UNAVAILABLE");
         int minimum = args.has("minDurability") ? Tools.integer(args.get("minDurability"), "minDurability", 1, 10000) : 1;
-        var inv = actor.getInventory();
-        int best = -1;
-        float speed = 0;
-        for (int i = 0; i < 9; i++) {
-            var stack = inv.getItem(i);
-            if (stack.isEmpty() || stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() < minimum) continue;
-            if (state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state)) continue;
-            float candidate = stack.getDestroySpeed(state);
-            if (candidate <= 1 || candidate < speed || candidate == speed && i != inv.getSelectedSlot()) continue;
-            best = i;
-            speed = candidate;
-        }
-        if (best < 0) return Work.Receipt.blocked("NO_SUITABLE_HOTBAR_TOOL");
-        inv.setSelectedSlot(best);
-        return Work.Receipt.verified(Map.of("slot", inv.getSelectedSlot(), "item", WorldAccess.item(actor.getMainHandItem()), "speed", speed));
+        int slot = HandInventory.selectTool(actor, state, null, HandInventory.Mining.AUTO, minimum, false);
+        if (slot < 0) return Work.Receipt.blocked("NO_SUITABLE_TOOL");
+        var held = actor.getMainHandItem();
+        return Work.Receipt.verified(Map.of("slot", slot, "item", WorldAccess.item(held), "speed", held.getDestroySpeed(state)));
     }
 
     private static final Map<String,String> SEEDS = Map.of("minecraft:wheat", "minecraft:wheat_seeds",
@@ -177,7 +157,7 @@ final class SurvivalSkills {
                     boolean ready = seed.equals(WorldAccess.item(actor.getOffhandItem()));
                     for (int i = 0; i < 9; i++) ready |= seed.equals(WorldAccess.item(actor.getInventory().getItem(i)));
                     if (!ready) return failure("SEED_NOT_READY");
-                    step = new BreakWork(body, List.of(pos), null, cropId);
+                    step = new BreakWork(body, List.of(pos), null, cropId, HandInventory.Mining.HELD);
                 }
             } else if (!state.isAir()) return failure("PLANTING_CELL_OCCUPIED");
             var receipt = step.tick();

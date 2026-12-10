@@ -48,7 +48,7 @@ try {
     $regressionSources = Join-Path $stage 'sources/regression'
     New-Item -ItemType Directory -Path $regressionSources -Force | Out-Null
     foreach ($entry in @('java', 'resources', 'scenes', 'README.md', 'run.py', 'run_client.py', 'run_planner_suite.ps1',
-            'run_transfer_defense.ps1', 'benchmark.py')) {
+            'run_transfer_defense.ps1', 'run_iron_pickaxe.ps1', 'benchmark.py')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "regression/$entry") -Destination $regressionSources -Recurse
     }
     $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'import-wiki.py', 'pack-wiki-markdown.py', 'wiki-pages-26.3.tsv', 'README.md') |

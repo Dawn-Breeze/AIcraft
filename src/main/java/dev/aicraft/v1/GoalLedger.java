@@ -33,9 +33,17 @@ final class GoalLedger {
     boolean finished() { return state().equals("complete") || state().equals("cancelled"); }
     boolean queuePaused() { return goal!=null && goal.has("queuePaused"); }
     boolean transferHoldsCargo() {
-        var transfer = goal == null || finished() ? null : goal.getAsJsonObject("transfer");
+        var transfer = activeTransfer();
         return transfer != null && (transfer.has("carry") || transfer.has("pending"));
     }
+    boolean transferReservesSlot(int slot) {
+        var transfer = activeTransfer();
+        if (transfer == null) return false;
+        var pending = transfer.getAsJsonObject("pending");
+        return transfer.has("carry") && transfer.has("carrySlot") && transfer.get("carrySlot").getAsInt() == slot
+                || pending != null && pending.get("packSlot").getAsInt() == slot;
+    }
+    private JsonObject activeTransfer() { return goal == null || finished() ? null : goal.getAsJsonObject("transfer"); }
     void begin(String text, JsonObject anchor, String owner, boolean learning) {
         begin(text,anchor,owner,learning,new JsonArray());
     }

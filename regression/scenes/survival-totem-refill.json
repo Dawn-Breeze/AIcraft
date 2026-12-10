@@ -1,0 +1,24 @@
+{
+  "id": "survival-totem-refill",
+  "start": [3,0,4],
+  "blocks": [],
+  "offhand": {"item":"minecraft:shield","count":1},
+  "inventory": [
+    {"slot":19,"item":"minecraft:totem_of_undying","count":1},
+    {"slot":20,"item":"minecraft:totem_of_undying","count":1}
+  ],
+  "steps": [
+    {"id":"occupied-offhand-keeps-shield","op":"offhand","expect":{"item":"minecraft:shield","count":1}},
+    {"id":"totem-remains-in-pack-with-shield","op":"packSlot","slot":19,"expect":{"item":"minecraft:totem_of_undying","count":1}},
+    {"id":"empty-the-offhand","op":"setOffhand","item":"minecraft:air","count":0,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"empty-offhand-is-armed","op":"offhand","withinTicks":15,"expect":{"item":"minecraft:totem_of_undying","count":1}},
+    {"id":"first-totem-is-consumed-by-vanilla","op":"hurtActor","expect":{"alive":true,"totemsUsed":1,"offhand":"minecraft:air"}},
+    {"id":"offhand-gets-spare-totem","op":"offhand","withinTicks":15,"expect":{"item":"minecraft:totem_of_undying","count":1}},
+    {"id":"first-source-slot-empty","op":"packSlot","slot":19,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"second-source-slot-empty","op":"packSlot","slot":20,"expect":{"item":"minecraft:air","count":0}},
+    {"id":"damage-immunity-expires","op":"wait","ticks":25},
+    {"id":"spare-totem-is-also-consumed","op":"hurtActor","expect":{"alive":true,"totemsUsed":1,"offhand":"minecraft:air"}},
+    {"id":"wait-with-empty-stock","op":"wait","ticks":25},
+    {"id":"no-totem-created-from-empty-stock","op":"offhand","expect":{"item":"minecraft:air","count":0}}
+  ]
+}

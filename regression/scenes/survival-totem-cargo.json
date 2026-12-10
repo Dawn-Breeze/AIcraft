@@ -1,0 +1,21 @@
+{
+  "id":"survival-totem-cargo",
+  "transferTest":true,
+  "start":[2,0,2],
+  "blocks":[{"pos":[1,0,2],"block":"minecraft:barrel"},{"pos":[10,0,2],"block":"minecraft:barrel"}],
+  "inventory":[],
+  "steps":[
+    {"id":"one-totem-to-transport","op":"setSlot","pos":[1,0,2],"slot":0,"item":"minecraft:totem_of_undying","count":1},
+    {"id":"block-delivery","op":"setSlot","pos":[10,0,2],"slot":0,"through":26,"item":"minecraft:stone","count":64},
+    {"id":"start-transfer","op":"transferStart","args":{"from":{"$pos":[1,0,2]},"to":{"$pos":[10,0,2]},"item":"minecraft:totem_of_undying","amount":1}},
+    {"id":"verify-paused-transfer-still-owns-totem","op":"transferProgress","withinTicks":700,
+      "expect":{"state":"paused","progress":{"delivered":0,"inTransit":1,"carrySlot":9},"lastResult":{"receipt":{"code":"TRANSFER_DESTINATION_FULL"}}}},
+    {"id":"empty-offhand-does-not-take-committed-cargo","op":"offhand","expect":{"item":"minecraft:air","count":0}},
+    {"id":"cargo-totem-remains-in-its-pack-slot","op":"packSlot","slot":9,"expect":{"item":"minecraft:totem_of_undying","count":1}},
+    {"id":"free-destination-slot","op":"setSlot","pos":[10,0,2],"slot":0,"item":"minecraft:air","count":0},
+    {"id":"resume-transfer","op":"transferResume"},
+    {"id":"verify-delivery","op":"transferProgress","withinTicks":700,"expect":{"state":"complete","progress":{"delivered":1,"inTransit":0,"writes":2}}},
+    {"id":"real-totem-in-target-barrel","op":"slot","pos":[10,0,2],"slot":0,"expect":{"item":"minecraft:totem_of_undying","count":1}},
+    {"id":"cargo-never-used-as-gear","op":"offhand","expect":{"item":"minecraft:air","count":0}}
+  ]
+}

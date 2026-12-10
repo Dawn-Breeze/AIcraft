@@ -5,12 +5,13 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+from secrets import randbits
 import shutil
 import subprocess
 from tempfile import mkdtemp
 from time import perf_counter
 
-from run import archive, fingerprint, prepare, read_json, write_json
+from run import archive, fingerprint, prepare, prepare_fresh, read_json, write_json
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -62,9 +63,15 @@ class RegressionClient:
         libraries.append(str((directory / f"{profile}.jar").resolve(strict=True)))
         self.classpath = os.pathsep.join(libraries)
 
-    def run(self, template, scene, seed_routes=False, live=None):
-        if (read_json(scene).get("liveModelTest") is True) != (live is not None):
+    def run(self, template, scene, seed_routes=False, live=None, seed=None, no_monsters=False):
+        scenario = read_json(scene)
+        fresh = scenario.get("fixture") == "natural"
+        if (scenario.get("liveModelTest") is True) != (live is not None):
             raise ValueError("实时模型配置与用例的 liveModelTest 不一致。")
+        if fresh and (template is not None or seed_routes) or not fresh and (seed is not None or no_monsters):
+            raise ValueError("新世界不能使用基准存档或路线。指定种子或关闭怪物生成只适用于新世界用例。")
+        if fresh and seed is None:
+            seed = randbits(64) - (1 << 63)
         instance = Path(mkdtemp(prefix="test-client-", dir=REPO / "build"))
         for name in ("mods", "saves", "natives"):
             (instance / name).mkdir()
@@ -73,7 +80,9 @@ class RegressionClient:
             shutil.copy2(jar, copied)
             if fingerprint(copied) != self.fingerprints[jar.name]:
                 raise RuntimeError(f"测试期间 JAR 已发生变化 · {jar.name}")
-        world = prepare(template, instance / "saves", scene)
+        world = prepare_fresh(instance / "saves", scenario, seed, no_monsters) if fresh else prepare(template, instance / "saves", scene)
+        if fresh:
+            print(f"原版新世界 · 种子 {seed} · {instance}", flush=True)
         if seed_routes:
             (world / "aicraft").mkdir()
             shutil.copy2(template / "aicraft/routes-v1.json", world / "aicraft/routes-v1.json")
@@ -91,14 +100,16 @@ class RegressionClient:
                    "--username", "AICraftQA", "--uuid", "c7ef4c36-a219-4cee-b96b-30ef333ccbca", "--accessToken", "0",
                    "--version", self.profile, "--gameDir", str(instance), "--assetsDir", str(self.minecraft / "assets"),
                    "--assetIndex", str(self.version["assetIndex"]["id"]), "--clientId", "0", "--xuid", "0",
-                   "--userType", "legacy", "--versionType", "test", "--width", "854", "--height", "480",
-                   "--quickPlaySingleplayer", world.name]
+                   "--userType", "legacy", "--versionType", "test", "--width", "854", "--height", "480"]
         control = world / "aicraft-regression"
         result, restart = control / "result.json", control / "restart.json"
         redact = set()
         start = perf_counter()
         for attempt in range(6):
             prior_restart = restart.read_bytes() if restart.is_file() else None
+            launch = ([command[0], f"-Daicraft.regression.createWorld={world.name}", *command[1:]]
+                      if fresh and not (world / "level.dat").is_file()
+                      else [*command, "--quickPlaySingleplayer", world.name])
             env = os.environ.copy()
             for name in ("OPENCODE_API_KEY", "DEEPSEEK_API_KEY"):
                 env.pop(name, None)
@@ -108,7 +119,7 @@ class RegressionClient:
                 redact.add(key.encode("utf-8"))
             with (instance / f"client-console-{attempt + 1}.log").open("wb") as log:
                 try:
-                    client = subprocess.run(command, cwd=instance, env=env, stdout=log, stderr=subprocess.STDOUT,
+                    client = subprocess.run(launch, cwd=instance, env=env, stdout=log, stderr=subprocess.STDOUT,
                                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=self.timeout)
                 except subprocess.TimeoutExpired as error:
                     raise RuntimeError(f"客户端启动或运行超时 · {instance}") from error
@@ -131,10 +142,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenes", nargs="+", type=Path)
     parser.add_argument("--template", type=Path, help="已退出的基准存档，默认使用 wtest")
+    parser.add_argument("--seed", type=int, help="新世界种子，省略时每个用例独立随机生成")
+    parser.add_argument("--no-monsters", action="store_true", help="创建新世界时通过原版规则关闭怪物生成")
     parser.add_argument("--minecraft", type=Path, default=REPO.parent / ".minecraft")
     parser.add_argument("--profile", default=DEFAULT_PROFILE)
     parser.add_argument("--java", type=Path, default=DEFAULT_JAVA)
-    parser.add_argument("--timeout", type=int, help="每次启动的最长秒数，模型用例默认 900，其他默认 150")
+    parser.add_argument("--timeout", type=int, help="每次启动的最长秒数，新世界默认 2700，其他模型用例 900，离线用例 150")
     parser.add_argument("--seed-routes", action="store_true", help="把基准存档的已知路线复制给用例")
     parser.add_argument("--opencode-key-file", type=Path, help="每次启动从该文件读取单行密钥")
     parser.add_argument("--model", default=DEFAULT_GO_MODEL)
@@ -144,15 +157,20 @@ def main():
     args = parser.parse_args()
     if args.timeout is not None and args.timeout < 1:
         parser.error("超时必须为正整数。")
+    if args.seed is not None and not -(1 << 63) <= args.seed < (1 << 63):
+        parser.error("种子必须是有符号 64 位整数。")
     json_mode = args.json_mode if args.json_mode is not None else args.model.removeprefix("opencode-go/") == DEFAULT_GO_MODEL
     live = OpenCodeGo(args.opencode_key_file, args.model, args.thinking, json_mode) if args.opencode_key_file else None
-    client = RegressionClient(args.minecraft, args.profile, args.java, args.timeout or (900 if live else 150))
-    template = (args.template or client.template).resolve(strict=True)
+    scenes = [(scene, read_json(scene).get("fixture") == "natural") for scene in args.scenes]
+    default_timeout = 2700 if any(fresh for _, fresh in scenes) else 900 if live else 150
+    client = RegressionClient(args.minecraft, args.profile, args.java, args.timeout or default_timeout)
     failures = 0
-    for scene in args.scenes:
+    for scene, fresh in scenes:
         print(scene, flush=True)
         try:
-            out, seconds, _, _ = client.run(template, scene, seed_routes=args.seed_routes, live=live)
+            template = args.template if fresh else (args.template or client.template).resolve(strict=True)
+            out, seconds, _, _ = client.run(template, scene, seed_routes=args.seed_routes, live=live, seed=args.seed,
+                                              no_monsters=args.no_monsters)
             result = read_json(out / "result.json")
             audit = read_json(out / "live-model.json") if live else None
             status = audit["status"] if audit else result["status"]

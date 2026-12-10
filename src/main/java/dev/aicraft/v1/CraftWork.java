@@ -61,13 +61,12 @@ public final class CraftWork implements Work {
         world.getEntities(EntityTypeTest.forClass(ItemEntity.class),actor.getBoundingBox().inflate(1,.5,1),filter,result,max);
         return result;
     }
-    private Choice select() {
+    private Choice select(int width) {
         var inventory=new StackedItemContents();
         actor.getInventory().fillStackedContents(inventory);
         if (pickup) for (var entity:ground(e->!e.hasPickUpDelay(),64)) inventory.accountSimpleStack(entity.getItem());
         var ctx=SlotDisplayContext.fromLevel(world);
         Choice best=null;
-        int width=table==null ? 2 : 3;
         for (var holder:world.recipeAccess().getRecipes()) {
             if (!(holder.value() instanceof CraftingRecipe r) || r.placementInfo().isImpossibleToPlace()) continue;
             String id=holder.id().identifier().toString();
@@ -85,13 +84,21 @@ public final class CraftWork implements Work {
         return best;
     }
     private Receipt plan() {
-        choice=select();
-        if (choice==null) return stop("NO_PLACEABLE_RECIPE_FOR_GRID");
+        choice=select(table==null ? 2 : 3);
+        if (choice==null) return missingRecipe();
         var requirements=choice.recipe.placementInfo().ingredients().stream().map(i ->
                 i.items().limit(12).map(h -> h.unwrapKey().orElseThrow().identifier().toString()).toList()).toList();
         return Receipt.verified(Map.of("recipe",choice.holder.id().identifier().toString(),"perCraft",choice.display.getCount(),
                 "craftsNeeded",Math.ceilDiv(amount,choice.display.getCount()),"availableCraftsCappedAtGoal",choice.available,
                 "gridWidth",table==null?2:3,"ingredientChoicesPerSlotSample",requirements,"includesGroundSample",pickup));
+    }
+
+    boolean requiresTable() { return select(2)==null && select(3)!=null; }
+
+    private Receipt missingRecipe() {
+        if (table==null && select(3)!=null)
+            return Receipt.blocked("CRAFTING_TABLE_REQUIRED", Map.of("output",output,"requested",amount,"requiredGridWidth",3));
+        return stop("NO_PLACEABLE_RECIPE_FOR_GRID");
     }
 
     public static boolean deferPickup(Player player,ItemEntity entity) {
@@ -152,8 +159,8 @@ public final class CraftWork implements Work {
                 var arrival=walk.tick();
                 if (arrival==null || !arrival.state().equals("verified")) return arrival;
             }
-            choice=select();
-            if (choice==null) return stop("NO_PLACEABLE_RECIPE_FOR_GRID");
+            choice=select(table==null ? 2 : 3);
+            if (choice==null) return missingRecipe();
             if (table!=null) {
                 var state=WorldAccess.state(world,table);
                 if (state==null || !state.is(Blocks.CRAFTING_TABLE) || !world.mayInteract(actor,table)) return stop("TABLE_UNAVAILABLE");

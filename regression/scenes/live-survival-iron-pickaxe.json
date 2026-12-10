@@ -1,0 +1,15 @@
+{
+  "id": "live-survival-iron-pickaxe",
+  "fixture": "natural",
+  "liveModelTest": true,
+  "liveExpect": {"main": {"terminal": "goal/completed", "minRequests": 1, "minDecisions": 1}},
+  "steps": [
+    {"id": "empty-survival-inventory", "op": "survivalPack", "expect": {"occupiedSlots": 0, "hasIronPickaxe": false, "alive": true}},
+    {"id": "delegate-survival-goal", "op": "liveActions", "actions": [
+      {"type": "queue", "label": "main", "text": "从现在的空背包开局，在这个世界里用正常生存玩法自行获得一把铁镐，最后把它留在你自己的背包里。你可以自行探索、采集、制作和选择路线。玩家不会提供物资、点位或中途协助。确认你真的拿到铁镐后再结束任务。"}
+    ], "expect": {"current": "main", "taskCount": 1}},
+    {"id": "wait-for-survival-goal", "op": "liveStatus", "withinTicks": 36000,
+      "expect": {"current": "main", "currentState": "complete", "taskCount": 0, "modelPending": false}},
+    {"id": "iron-pickaxe-in-real-backpack", "op": "survivalPack", "expect": {"hasIronPickaxe": true, "alive": true}}
+  ]
+}

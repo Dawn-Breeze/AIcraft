@@ -16,7 +16,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$offline = @('planning-auto-budget.json', 'planning-slot-address.json', 'planning-revision.json') |
+$offline = @('planning-auto-budget.json', 'planning-slot-address.json', 'planning-revision.json', 'planning-survival-recovery.json') |
     ForEach-Object { Join-Path $scenes $_ }
 & python -u $launcher @offline
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

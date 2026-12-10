@@ -62,7 +62,7 @@ python .\regression\run_client.py .\regression\scenes\travel-auto-pearl.json
 
 ## 使用真实 OpenCode Go 规划器
 
-真实模型用例需要单行 OpenCode Go API 密钥。运行器每次启动客户端时读取密钥文件，用子进程环境传入。隔离实例的配置只写提供商、模型、思考档位和 JSON 模式。默认 `deepseek-v4.1-flash`、JSON 模式和自动思考。套件先串行跑三条离线规划回归，再跑真实模型。加 `-LongTaskOnly` 时仅实跑一轮三阶段物流。离线失败时直接停下。
+真实模型用例需要单行 OpenCode Go API 密钥。运行器每次启动客户端时读取密钥文件，用子进程环境传入。隔离实例的配置只写提供商、模型、思考档位和 JSON 模式。默认 `deepseek-v4.1-flash`、JSON 模式和自动思考。套件先串行跑四条离线规划回归，再跑真实模型。加 `-LongTaskOnly` 时仅实跑一轮三阶段物流。离线失败时直接停下。
 
 ~~~powershell
 .\regression\run_planner_suite.ps1 -KeyFile ..\key.txt
@@ -78,7 +78,28 @@ python .\regression\run_client.py .\regression\scenes\travel-auto-pearl.json
 
 [自动思考离线回归](scenes/planning-auto-budget.json) 检查输出截断后的常规重试、首次复杂规划、连续相同阻塞、修订预算和工具回执投影。三阶段物流另核验实际模型返回了两种推理状态，且深度思考请求在一到三次之间。
 
+[生存卡点回归](scenes/planning-survival-recovery.json) 通过真实规划入口重放日志中的超范围搜索和过滤器写法。后续验证放置工作台时主动让出目标格，3×3 合成复用已记忆的工作台，并核对地面煤实际进入背包。
+
 用例日志保存在 `build/regression-results/`。`live-model.json` 汇总提供商响应、计划决策、思考档位、任务修订、模型响应时间和取消后是否还有工具调用。`result.json` 保留场景步骤和实际世界证据。真实模型输出有波动，场景未通过时会保留首次失败和模型反馈。
+
+## 空背包取得铁镐
+
+从仓库根目录运行 `.\regression\run_iron_pickaxe.ps1`。脚本构建测试模组，随机选取一个 64 位种子并用原版生成器创建普通难度生存世界。机器人在自然地形空手出生，只有一条取得铁镐的目标。默认在测试玩家旁召唤，若缺少立足点，测试玩家先移到附近可站立的天然地表再召唤，随后进入旁观模式。世界启用原版结构生成，关闭奖励箱和作弊。重测同一地形时传 `-Seed <报告中的种子>`，已有同次构建时可加 `-SkipBuild`。
+
+脚本默认通过 OpenCode Go 使用 `deepseek-v4.1-flash`，每次启动时从仓库父目录的 `key.txt` 读取密钥。可用 `-KeyFile` 指定其他文件。机器人有 36,000 游戏刻完成任务。模型主动暂停、请求人工回答或超时会记录为失败。通过需要原任务正常结束，且测试模组从机器人真实背包或快捷栏中读到 `minecraft:iron_pickaxe`。
+
+加 `-NoMonsters` 可在新世界启动前关闭自然怪物、巡逻队、幻翼、监守者、刷怪笼和袭击。被动生物保持原版规则。归档会从实际存档复核上述规则。
+
+`result.json` 的 `survivalMetrics` 包含起点和终点的实物库存、血量、饱食度、死亡次数，以及原木、工具与铁料首次进入背包的游戏刻。用例允许机器人自行决定获得途径，首次观察到的物品用于分析耗时。`run.json` 和 `world-after.json` 分别记录创建种子与实际存档的种子。
+
+## 自动选工具与图腾补位
+
+~~~powershell
+.\build.ps1 -Regression
+python .\regression\run_client.py .\regression\scenes\survival-auto-inventory.json .\regression\scenes\survival-totem-refill.json .\regression\scenes\survival-totem-cargo.json
+~~~
+
+[自动工具和材料](scenes/survival-auto-inventory.json) 核对低耐久石镐留存、健康石镐挖出的粗铁、精准采集挖出的矿石方块，以及连续放置时同组件材料的实际数量。[图腾补位](scenes/survival-totem-refill.json) 用原版致命伤害消耗两枚图腾，核对副手、背包、使用统计及备用耗尽后的状态。[在途图腾](scenes/survival-totem-cargo.json) 验证目标箱满时货物留在原槽，腾出空间后交付。
 
 ## 每轮实际做什么
 

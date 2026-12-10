@@ -101,12 +101,15 @@ final class Perception {
             boolean visible=WorldAccess.loadedRay(world,actor.getEyePosition(),entity.getEyePosition()) && actor.hasLineOfSight(entity);
             if (visibleOnly && !visible) continue;
             if (hits.size()==16) { truncated=true; break; }
-            hits.add(Map.of("entity",entity.getUUID().toString(),
+            var hit = new java.util.LinkedHashMap<String,Object>(Map.of("entity",entity.getUUID().toString(),
                     "type",net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(),
                     "position",List.of(entity.getX(),entity.getY(),entity.getZ()),"visible",visible,
                     "distance",Math.sqrt(actor.distanceToSqr(entity)),
                     "threatening",entity instanceof net.minecraft.world.entity.Mob mob
                             && mob instanceof net.minecraft.world.entity.monster.Enemy && mob.getTarget()==actor));
+            if (entity instanceof net.minecraft.world.entity.item.ItemEntity drop)
+                hit.put("stack", ItemFacts.stack(world, drop.getItem()));
+            hits.add(hit);
         }
         return Map.of("dimension",WorldAccess.dimension(world),"gameTime",world.getGameTime(),"min",WorldAccess.coords(min),
                 "max",WorldAccess.coords(max),"scanComplete",unknown.isEmpty(),"unloadedChunks",unknown,

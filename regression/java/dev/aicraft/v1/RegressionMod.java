@@ -26,9 +26,11 @@ import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
 import net.minecraft.world.Container;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.component.DataComponents;
@@ -40,8 +42,10 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemContainerContents;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
@@ -52,13 +56,14 @@ public final class RegressionMod implements ModInitializer {
     private static final Set<String> CALLS = Set.of("world.goto", "route.mark", "route.alias", "route.list", "route.link",
             "route.cross", "route.go", "route.history", "route.resume", "inventory.put", "inventory.take", "inventory.inspect",
             "travel.go", "inventory.move", "pack.portable_inventory", "pack.portable_move", "pack.count", "craft.execute",
-            "knowledge.search", "knowledge.consult", "knowledge.read", "knowledge.recipes", "inventory.wait_item",
+            "knowledge.search", "knowledge.consult", "knowledge.read", "knowledge.recipes", "inventory.wait_item", "world.act",
             "inventory.wait_processing", "build.place_on", "redstone.press", "machine.status", "machine.run");
     private final Map<MinecraftServer, Run> runs = new IdentityHashMap<>();
     private final boolean unattended = Boolean.getBoolean("aicraft.regression.autorun");
     private boolean autoStarted;
 
     @Override public void onInitialize() {
+        if (unattended) FreshWorldFixture.install();
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> dispatcher.register(
                 Commands.literal("aicraft-regression").then(Commands.literal("run")
                         .executes(context -> start(context.getSource().getPlayerOrException())))));
@@ -154,6 +159,7 @@ public final class RegressionMod implements ModInitializer {
         final Map<String,ItemEntity> drops = new HashMap<>();
         final BlockPos origin;
         final boolean savedFixture;
+        final boolean naturalFixture;
         final boolean transferFixture;
         final boolean portableFixture;
         final PlanningFixture planning;
@@ -163,6 +169,7 @@ public final class RegressionMod implements ModInitializer {
         final boolean resumed;
         final boolean unattended;
         final long started;
+        SurvivalProbe survivalProbe;
         ServerPlayer actor;
         int index;
         long stepStarted;
@@ -179,7 +186,9 @@ public final class RegressionMod implements ModInitializer {
             this.unattended = unattended;
             steps = scene.getAsJsonArray("steps");
             if (steps.isEmpty()) throw new IllegalArgumentException("EMPTY_SCENE");
-            savedFixture = scene.has("fixture") && Tools.string(scene, "fixture", 16).equals("saved");
+            String fixture = scene.has("fixture") ? Tools.string(scene, "fixture", 16) : "platform";
+            savedFixture = fixture.equals("saved");
+            naturalFixture = fixture.equals("natural");
             transferFixture = scene.has("transferTest") && Tools.bool(scene,"transferTest");
             portableFixture = scene.has("portableTest") && Tools.bool(scene,"portableTest");
             planning = scene.has("planningTest") && Tools.bool(scene,"planningTest") ? new PlanningFixture(partner,owner) : null;
@@ -193,7 +202,7 @@ public final class RegressionMod implements ModInitializer {
             boolean measured = transferFixture && scene.has("measureTransfer") && Tools.bool(scene,"measureTransfer");
             measuredLedger = measured ? ledger() : null;
             transferProbe = measured ? new TransferProbe(resumed ? restart.getAsJsonObject("transferMetrics") : null) : null;
-            origin = savedFixture ? BlockPos.ZERO : new BlockPos(2, 250, 2);
+            origin = naturalFixture ? owner.blockPosition() : savedFixture ? BlockPos.ZERO : new BlockPos(2, 250, 2);
             started = resumed ? restart.get("worldTickStarted").getAsLong() : owner.level().getGameTime();
         }
 
@@ -205,10 +214,16 @@ public final class RegressionMod implements ModInitializer {
                 if (!transferFixture && planning==null && live==null && !partner.taskSuggestions(false).isEmpty())
                     throw new IllegalStateException("UNEXPECTED_QUEUED_TASK");
                 if (actor == null) {
+                    if (naturalFixture && time() - started < 100 && WorldAccess.spawnPosition(owner) == null) return false;
                     if (resumed) spawnActor();
                     else setup();
                     stepStarted = time();
                     return false;
+                }
+                if (survivalProbe != null) {
+                    var active = owner.level().getServer().getPlayerList().getPlayerByName(RobotBody.NAME);
+                    if (active != null) actor = active;
+                    survivalProbe.observe(time() - started, actor);
                 }
                 var step = steps.get(index).getAsJsonObject();
                 String op = Tools.string(step, "op", 16);
@@ -256,6 +271,25 @@ public final class RegressionMod implements ModInitializer {
 
         private void setup() {
             var world = owner.level();
+            if (naturalFixture) {
+                var metadata = manifest.getAsJsonObject("world");
+                if (!metadata.has("fresh") || !metadata.get("fresh").getAsBoolean()
+                        || world.getSeed() != metadata.get("seed").getAsLong()
+                        || world.getServer().getWorldData().isAllowCommands())
+                    throw new IllegalStateException("FRESH_SURVIVAL_WORLD_REQUIRED");
+                FreshWorldFixture.verifyRules(metadata, world.getServer());
+                if (WorldAccess.spawnPosition(owner) == null) {
+                    var surface = FreshWorldFixture.nearbySurface(owner);
+                    if (surface == null) throw new IllegalStateException("NO_SAFE_NATURAL_SURFACE_NEAR_SPAWN");
+                    move(owner, Vec3.atBottomCenterOf(surface));
+                }
+                spawnActor();
+                if (actor.gameMode() != GameType.SURVIVAL || !actor.getInventory().isEmpty() || !owner.getInventory().isEmpty())
+                    throw new IllegalStateException("EMPTY_SURVIVAL_INVENTORY_REQUIRED");
+                owner.setGameMode(GameType.SPECTATOR);
+                survivalProbe = new SurvivalProbe(actor);
+                return;
+            }
             if (!savedFixture) {
                 if (world.isOutsideBuildHeight(origin.above(3))) throw new IllegalArgumentException("FIXTURE_HEIGHT_UNAVAILABLE");
                 world.getChunk(origin.getX() >> 4, origin.getZ() >> 4);
@@ -274,6 +308,7 @@ public final class RegressionMod implements ModInitializer {
             spawnActor();
             move(actor,fixtureLevel(scene,"startDimension"),Vec3.atBottomCenterOf(position(scene,"start")));
             actor.getInventory().clearContent();
+            if (scene.has("offhand")) actor.setItemSlot(EquipmentSlot.OFFHAND, item(scene.getAsJsonObject("offhand")));
             if (scene.has("wearElytra") && scene.get("wearElytra").getAsBoolean())
                 actor.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
             if (scene.has("fillBackpack")) {
@@ -327,7 +362,7 @@ public final class RegressionMod implements ModInitializer {
 
         private BlockPos position(JsonObject value, String key) {
             var offset = Tools.position(value, key);
-            if (savedFixture) return offset;
+            if (savedFixture || naturalFixture) return offset;
             if (offset.getX() < 0 || offset.getX() > 11 || offset.getY() < -1 || offset.getY() > 2
                     || offset.getZ() < 0 || offset.getZ() > 11)
                 throw new IllegalArgumentException("POSITION_OUTSIDE_FIXTURE " + offset);
@@ -438,7 +473,21 @@ public final class RegressionMod implements ModInitializer {
                 case "setBlock" -> setBlock(step);
                 case "setSlot" -> setSlot(step);
                 case "packSlot" -> stack(actor.level(),actor.getInventory().getItem(Tools.integer(step.get("slot"),"slot",0,35)));
+                case "offhand" -> stack(actor.level(), actor.getOffhandItem());
+                case "setOffhand" -> {
+                    actor.setItemSlot(EquipmentSlot.OFFHAND, item(step));
+                    yield stack(actor.level(), actor.getOffhandItem());
+                }
+                case "hurtActor" -> {
+                    var world = actor.level();
+                    var totem = Stats.ITEM_USED.get(Items.TOTEM_OF_UNDYING);
+                    int used = actor.getStats().getValue(totem);
+                    actor.hurtServer(world, actor.damageSources().fall(), 1000);
+                    yield AICraft.JSON.toJsonTree(Map.of("alive", actor.isAlive(), "totemsUsed", actor.getStats().getValue(totem) - used,
+                            "offhand", WorldAccess.item(actor.getOffhandItem())));
+                }
                 case "itemCount" -> itemCount(step);
+                case "survivalPack" -> SurvivalProbe.pack(actor);
                 case "drop" -> spawnDrop(step);
                 case "removeDrop" -> {
                     var drop = drops.remove(Tools.string(step,"drop",64));
@@ -500,7 +549,8 @@ public final class RegressionMod implements ModInitializer {
                             throw mismatch;
                     }
                     if (!Set.of("setBlock","liveActions").contains(op) && step.has("withinTicks") && time() - stepStarted
-                            < Tools.integer(step.get("withinTicks"), "withinTicks", 1, live == null ? 2400 : 18000)) return false;
+                            < Tools.integer(step.get("withinTicks"), "withinTicks", 1,
+                                    naturalFixture && live != null ? 72000 : live == null ? 2400 : 18000)) return false;
                     throw mismatch;
                 }
             }
@@ -686,12 +736,15 @@ public final class RegressionMod implements ModInitializer {
             return AICraft.JSON.toJsonTree(result);
         }
 
-        private static ItemStack item(JsonObject fixture) {
+        private ItemStack item(JsonObject fixture) {
             var key = Identifier.parse(Tools.string(fixture,"item",100));
             if (!BuiltInRegistries.ITEM.containsKey(key)) throw new IllegalArgumentException("UNKNOWN_FIXTURE_ITEM " + key);
             int count = Tools.integer(fixture.get("count"),"count",0,64);
             if (count==0) return ItemStack.EMPTY;
             var stack = new ItemStack(BuiltInRegistries.ITEM.getValue(key),count);
+            if (fixture.has("damage")) stack.setDamageValue(Tools.integer(fixture.get("damage"), "damage", 0, stack.getMaxDamage() - 1));
+            if (fixture.has("silkTouch") && Tools.bool(fixture, "silkTouch"))
+                stack.enchant(owner.registryAccess().lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(Enchantments.SILK_TOUCH), 1);
             if (fixture.has("waterBottle")) stack.set(DataComponents.POTION_CONTENTS,new PotionContents(Potions.WATER));
             if (fixture.has("name")) stack.set(DataComponents.CUSTOM_NAME,Component.literal(Tools.string(fixture,"name",75)));
             if (fixture.has("contents")) {
@@ -797,6 +850,7 @@ public final class RegressionMod implements ModInitializer {
             result.add("steps", observations);
             if (live != null) result.add("liveTasks",live.labels());
             if (transferProbe != null) result.add("transferMetrics", transferProbe.snapshot());
+            if (survivalProbe != null) result.add("survivalMetrics", survivalProbe.report(actor));
             if (index < steps.size()) result.add("failedStep", steps.get(index).getAsJsonObject().get("id"));
             if (reason != null) result.addProperty("reason", reason);
             if (job != null) result.addProperty("job", job);

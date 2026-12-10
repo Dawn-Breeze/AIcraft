@@ -35,6 +35,7 @@ final class BreakWork implements Work {
     private final List<BlockPos> targets;
     private final String tool;
     private final String expected;
+    private final HandInventory.Mining miningMode;
 
     private final List<Map<String, Object>> broken = new ArrayList<>();
     private final List<Map<String, Object>> failed = new ArrayList<>();
@@ -49,11 +50,12 @@ final class BreakWork implements Work {
     private int miningTicks;
     private float progress;
 
-    BreakWork(RobotBody body, List<BlockPos> targets, String tool, String expected) {
+    BreakWork(RobotBody body, List<BlockPos> targets, String tool, String expected, HandInventory.Mining miningMode) {
         this.body = body;
         this.targets = targets;
         this.tool = tool;
         this.expected = expected;
+        this.miningMode = miningMode;
     }
 
     @Override public Receipt tick() {
@@ -77,6 +79,12 @@ final class BreakWork implements Work {
                 navigate.cancel();
                 navigate = null;
                 if (contact == null) { fail(actor, "CONTACT_LOST", null); continue; }
+                var selectionFailure = prepareTool(actor, world);
+                if (selectionFailure != null) {
+                    fail(actor, selectionFailure, Map.of("held", WorldAccess.item(actor.getMainHandItem()),
+                            "requestedTool", tool == null ? "" : tool, "block", WorldAccess.id(before)));
+                    continue;
+                }
             }
             if (contact == null) { fail(actor, "CONTACT_LOST", null); continue; }
             body.lookAt(contact.getLocation());
@@ -112,15 +120,7 @@ final class BreakWork implements Work {
             return false;
         }
         if (!world.mayInteract(actor, target)) { fail(actor, "ACTION_DENIED", null); return false; }
-        var missing = equip(actor);
-        if (missing != null) { fail(actor, missing, Map.of("tool", tool)); return false; }
-        var held = actor.getMainHandItem();
-        if (!held.canDestroyBlock(state, world, target, actor)) {
-            fail(actor, "CANNOT_DESTROY", Map.of("held", WorldAccess.item(held)));
-            return false;
-        }
         before = state;
-        heldBefore = held.copy();
         dropsBefore = itemIds(world, target);
         navigate = new Navigation(body, target, Navigation.Mode.TOUCH, null);
         return true;
@@ -172,30 +172,17 @@ final class BreakWork implements Work {
         cursor++;
     }
 
-    /**
-     * Puts the requested tool in the main hand before mining: hotbar slots are selected in place,
-     * backpack slots are swapped with the selected slot. A null tool keeps whatever is held.
-     */
-    private String equip(ServerPlayer actor) {
-        if (tool == null) return null;
-        var inventory = actor.getInventory();
-        if (tool.equals(WorldAccess.item(actor.getMainHandItem()))) return null;
-        for (int slot = 0; slot < 9; slot++) {
-            if (!tool.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
-            inventory.setSelectedSlot(slot);
-            return null;
+    private String prepareTool(ServerPlayer actor, ServerLevel world) {
+        if (miningMode != HandInventory.Mining.HELD) {
+            int selected = HandInventory.selectTool(actor, before, tool, miningMode, 3, true);
+            if (selected < 0 && (tool != null || before.requiresCorrectToolForDrops()
+                    || miningMode != HandInventory.Mining.AUTO)) return "NO_SUITABLE_TOOL";
         }
-        int selected = inventory.getSelectedSlot();
-        for (int slot = 9; slot < 36; slot++) {
-            if (!tool.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
-            var toolStack = inventory.getItem(slot);
-            var previous = inventory.getItem(selected);
-            inventory.setItem(selected, toolStack);
-            inventory.setItem(slot, previous.isEmpty() ? ItemStack.EMPTY : previous);
-            inventory.setSelectedSlot(selected);
-            return null;
-        }
-        return "TOOL_NOT_FOUND";
+        var held = actor.getMainHandItem();
+        if (PortableStorage.reserved(held)) return "PORTABLE_GEAR_PROTECTED";
+        if (!held.canDestroyBlock(before, world, target, actor)) return "CANNOT_DESTROY";
+        heldBefore = held.copy();
+        return null;
     }
 
     private static Set<UUID> itemIds(ServerLevel world, BlockPos pos) {

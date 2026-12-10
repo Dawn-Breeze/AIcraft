@@ -18,7 +18,7 @@ import net.minecraft.world.level.storage.LevelResource;
 final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
     static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
-        "world.act","world.goto","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
+        "world.act","world.goto","world.collect","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
         "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run");
     private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
     private final MinecraftServer server;
@@ -742,6 +742,9 @@ final class Partner {
             machines.tick();
             if(body!=null) {
                 body.tick();
+                int totemSlot = body.online() ? HandInventory.refillTotem(body.player(), ledger::transferReservesSlot) : -1;
+                if (totemSlot >= 0) journal.append("gear/totem_refill", ledger.state().equals("active") ? ledger.id() : null,
+                        Map.of("sourceSlot", totemSlot, "offhand", WorldAccess.item(body.player().getOffhandItem())));
                 var arrival=body.capturePortal();
                 if (arrival!=null) onPortalArrival(arrival);
             }
@@ -1176,6 +1179,20 @@ final class Partner {
         if(reply.has("tool")) {
             var supplied=SkillBook.object(reply,"args");
             var args=PlannerArguments.resolve(requestedTool,supplied,ledger.goal,WorldAccess.dimension(body.player().level()));
+            if (!args.has("pos") && (requestedTool.equals("craft.plan") || requestedTool.equals("craft.execute"))) {
+                tools.validateShape(requestedTool,args.keySet());
+                var actor = body.player();
+                var remembered = journal.places.recall(WorldAccess.dimension(actor.level()), actor.blockPosition(),
+                        "minecraft:crafting_table", "block", 8);
+                for (var place : remembered) {
+                    var pos = Tools.position(place, "position");
+                    var state = WorldAccess.state(actor.level(), pos);
+                    if (state == null || !state.is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)
+                            || pos.distSqr(actor.blockPosition()) > 64 * 64) continue;
+                    if (new CraftWork(body,args).requiresTable()) args.add("pos", place.get("position"));
+                    break;
+                }
+            }
             String checkpoint=reply.has("checkpoint") ? Tools.string(reply,"checkpoint",2000) : null;
             String signature=requestedTool+args.toString();
             int nextRepeats=signature.equals(lastAttempt) ? repeats+1 : 0;
@@ -1274,6 +1291,8 @@ final class Partner {
             if (decision.has("args") && decision.get("args").toString().length() <= 1600) feedback.add("args", decision.get("args"));
             if (decision.get("tool").isJsonPrimitive() && "inventory.move".equals(decision.get("tool").getAsString()))
                 feedback.addProperty("correction", "按物品从背包放入容器用 inventory.put，按物品从容器取入背包用 inventory.take。明确两个槽才用 inventory.move。");
+            if (decision.get("tool").isJsonPrimitive() && "inventory.take".equals(decision.get("tool").getAsString()))
+                feedback.addProperty("correction", "捡地上的掉落物用 world.collect {item}。取容器库存时才用 inventory.take。");
         }
         if (reason.contains("EVIDENCE") || reason.contains(" evidence") || reason.endsWith(" done")) {
             feedback.add("completionEvidence",AICraft.JSON.toJsonTree(journal.completionEvidence(ledger.id())));
