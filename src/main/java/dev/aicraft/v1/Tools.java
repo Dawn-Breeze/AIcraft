@@ -24,7 +24,17 @@ import net.minecraft.world.level.block.state.BlockState;
 
 final class Tools {
     record Tool(String description, Set<String> required, Set<String> optional, BiFunction<RobotBody, JsonObject, Work> run) {}
-    record PromptTool(String summary, List<String> required) {}
+    record PromptTool(String summary, List<String> required,List<String> anyOf) {
+        PromptTool(String summary,List<String> required) { this(summary,required,null); }
+    }
+    private static List<String> alternatives(String id) {
+        return switch (id) {
+            case "knowledge.recipes" -> List.of("output","type");
+            case "craft.execute" -> List.of("output","targets","family");
+            case "inventory.put","inventory.take","inventory.move" -> List.of("pos","entity");
+            default -> null;
+        };
+    }
     private final Map<String, Tool> builtins = new LinkedHashMap<>();
     final Knowledge knowledge = new Knowledge();
 
@@ -42,7 +52,7 @@ final class Tools {
                     int radius = args.has("radius") ? integer(args.get("radius"),"radius",1,48) : 16;
                     return new SurfaceSurvey(actor.level(),pos,radius,args.has("block") ? blockFilter(selector(args,"block")) : state -> true);
                 });
-        register("body.status", "身体、实际支撑块、背包和装备", "", "",
+        register("body.status", "身体、实际支撑块、地表或洞穴环境、背包和装备", "", "",
                 (body, args) -> Work.immediate(() -> Work.Receipt.verified(WorldAccess.body(body.player()))));
         register("world.block", "读取已加载方块的 ID、结构化 properties（方向、轴和其他原版状态）、工作站 processing（酿造进度、余燃料次数或熔炉燃烧与加工刻数）和库存。includeData=true 读取额外方块实体字段。双箱按单个方块实体读取。",
                 "pos", "includeData", (body, args) -> {
@@ -61,17 +71,17 @@ final class Tools {
                             ? Work.Receipt.blocked("ENTITY_SEARCH_CENTER_OUT_OF_RANGE")
                             : Work.Receipt.verified(Perception.entities(body.player(),center,type,radius,vertical,visible)));
                 });
-        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界",
-                "", "center radius vertical block containers item components group", Tools::scan);
+        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块，limit 限制返回最近结果数（1..48）。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界",
+                "", "center radius vertical block containers item components group limit", Tools::scan);
         register("world.locate_biome", "找指定群系样点，未加载处由原版生成器预测，样点用于选区。biomes 为 1..16 个 ID。center 默认脚位，radius 32..6400 默认2048，step 16..128 默认32，minY/maxY 限定采样高度。limit 1..6 默认3，spacing 是候选间距，exclude 为已搜区坐标数组。候选 pos 是群系样点，不能直接当作站位。",
                 "biomes", "center radius step minY maxY limit spacing exclude", BiomeLocate::new);
-        register("mine.prospect", "分批搜矿，自主开楼梯或横巷并精准采集。minY..maxY 最多64层，amount 是剩余数量。center 用群系样点，离太远回传地表 approach。chunkRadius 0..8 默认4，maxChunks 1..24 默认12，maxDig 0..3000 默认3000，每次最多推进1000步。受阻先本地换路并复用确认的通道。用 nextCursor 续扫，pendingTargets 保留已找到但未采到的坐标和脚位，unavailableCursors 可重试。",
+        register("mine.prospect", "任务内自动前往 center 的 XZ 区域，按实际地形落脚后分批搜采。minY 和 maxY 都包含在搜索范围内，可覆盖整个维度的建造高度。矿石用精准采集，小型垂滴叶用剪刀，大型垂滴叶可采茎，树叶用剪刀或精准采集。amount 是剩余数量。chunkRadius 0..8 默认4，maxChunks 1..24 默认12，maxDig 0..3000 默认3000。直接调用可用 approach 和 nextCursor 继续。",
                 "center block minY maxY amount", "chunkRadius cursor maxChunks maxDig", Prospecting::new);
         register("world.tally", "统计已加载容器库存，itemTotals 覆盖全部匹配容器。范围参数同 world.find。block 或 group 可限定容器类型，containers=true 查任意容器；item 和 components 筛物资",
                 "", "center radius vertical group block item components containers", Tools::tally);
-        register("world.collect", "走到附近已加载的物品掉落并用原版规则拾取。item 是物品 ID。count 为要拾取的最低件数（默认1），radius 默认12、最大24。回执 collected 是实际拾取数",
+        register("world.collect", "拾取附近已加载的掉落物。够不着时换安全脚位，必要时在掉落点附近开路或用背包方块垫脚。item 是物品 ID，count 为最低件数（默认1），radius 默认12、最大24，回执 collected 是实际拾取数。",
                 "item", "count radius", GroundCollection::new);
-        register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）和 maxRockets（0..16）均默认0，可选 allowElytra。near 可用 radius 1..4、vertical 0..3。",
+        register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）默认0，默认按需使用随身烟花，可用 maxRockets 或 allowElytra 限制。near 可用 radius 1..4、vertical 0..3。",
                 "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
         register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
                 "pos op", "face block item tool toolMode facing properties", Tools::act);
@@ -120,15 +130,21 @@ final class Tools {
                 "query", "kind offset", (body, args) -> Work.immediate(() -> Work.Receipt.verified(lookup(
                         string(args, "query", 128), args.has("kind") ? string(args, "kind", 24) : null,
                         offset(args)))));
-        register("knowledge.recipes", "查原版 Java 26.3 配方。output 为物品 ID 或中英文名称，type 可按类型筛选（如 minecraft:brewing），至少给一项。components 可限定产物，如 potion_contents 对象中的 potion ID。精确的可酿药水返回从水瓶出发的步骤。nextOffset 可分页",
-                "", "output type components offset", (body, args) -> Work.immediate(() -> {
+        register("knowledge.recipes", "查配方，需 output 物品名或 type 配方类型。output 为物品 ID 或中英文名称，type 可按类型筛选（如 minecraft:brewing），至少给一项。components 可限定产物，如 potion_contents 对象中的 potion ID。精确的可酿药水返回从水瓶出发的步骤。nextOffset 可分页",
+                "", "output type components offset", (body, args) -> {
                     var output = args.has("output") ? string(args, "output", 128) : null;
                     var type = optionalId(args, "type");
                     if (output == null && type == null) throw new IllegalArgumentException("OUTPUT_OR_TYPE_REQUIRED");
                     var filter = args.has("components") ? SkillBook.object(args, "components") : null;
                     if (filter != null && filter.toString().length() > 1800) throw new IllegalArgumentException("COMPONENTS_TOO_LARGE");
-                    return Work.Receipt.verified(knowledge.recipes(output, type, filter, offset(args)));
-                }));
+                    int start=offset(args);
+                    return Work.immediate(() -> {
+                        try { return Work.Receipt.verified(knowledge.recipes(output,type,filter,start)); }
+                        catch (IllegalArgumentException invalid) {
+                            return Work.Receipt.blocked("INVALID_RECIPE_QUERY",Map.of("reason",String.valueOf(invalid.getMessage())));
+                        }
+                    });
+                });
         register("knowledge.consult", "查阅一种玩法的机制或操作流程。query 填简短的主题词，返回最相关小节的正文、来源和备选条目。", "query", "language",
                 (body, args) -> Work.immediate(() -> {
                     String language = args.has("language") ? string(args, "language", 2) : null;
@@ -166,7 +182,7 @@ final class Tools {
     Map<String,PromptTool> planningCatalog() {
         var result = new LinkedHashMap<String,PromptTool>();
         builtins.forEach((name,tool) -> result.put(name,
-                new PromptTool(brief(tool.description()),tool.required().stream().sorted().toList())));
+                new PromptTool(brief(tool.description()),tool.required().stream().sorted().toList(),alternatives(name))));
         return result;
     }
 
@@ -190,6 +206,7 @@ final class Tools {
         description.put("required",tool.required().stream().sorted().toList());
         description.put("optional",tool.optional().stream().sorted().toList());
         description.put("targetRule",target);
+        if (alternatives(id)!=null) description.put("anyOf",alternatives(id));
         if (tool.required().contains("slot") || tool.optional().contains("slot") || id.equals("inventory.move"))
             description.put("slotAddressing","Bare index is zero-based. First slot by player order is {\"ordinal\":1}; row and column are one-based.");
         return description;
@@ -200,6 +217,12 @@ final class Tools {
     void validateShape(String id, Set<String> fields) {
         var tool = builtins.get(id);
         if (tool == null) throw new IllegalArgumentException("UNKNOWN_TOOL " + id);
+        var choices=alternatives(id);
+        if (id.equals("craft.execute") && fields.contains("output"))
+            for (String key:List.of("amount","delivery"))
+                if (!fields.contains(key)) throw new IllegalArgumentException("MISSING "+key);
+        if (choices!=null && java.util.Collections.disjoint(fields,choices))
+            throw new IllegalArgumentException(id.equals("knowledge.recipes")?"OUTPUT_OR_TYPE_REQUIRED":"EXPECTED_ONE_OF "+choices);
         for (String field : tool.required) if (!fields.contains(field)) throw new IllegalArgumentException("MISSING " + field);
         for (String field : fields) {
             if (!tool.required.contains(field) && !tool.optional.contains(field)) throw new IllegalArgumentException("UNKNOWN_FIELD " + field);
@@ -235,8 +258,9 @@ final class Tools {
         var meta = group == null ? null : Vocabulary.describe(group);
         var scan = new WorldAccess.Scan(world, bounds.min(), bounds.max(), bounds.center(), blockFilter, itemFilter,
                 containers, item != null || filterComponents, tally, meta);
+        int limit=args.has("limit")?integer(args.get("limit"),"limit",1,48):48;
         return () -> actor.level() != world ? Work.Receipt.blocked("DIMENSION_CHANGED")
-                : scan.tick() ? Work.Receipt.verified(scan.result()) : null;
+                : scan.tick() ? Work.Receipt.verified(scan.result(limit)) : null;
     }
 
     private static Predicate<BlockState> scanBlockFilter(JsonObject args) {

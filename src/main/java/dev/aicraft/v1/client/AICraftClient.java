@@ -28,7 +28,7 @@ public final class AICraftClient implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("aicraft", "trace"),
                 new TraceHud());
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            if (screen instanceof ChatScreen chat) ChatTaskPanel.attach(client, chat);
+            if (screen instanceof ChatScreen chat && dev.aicraft.v1.DisplaySettings.enabled("chat")) ChatTaskPanel.attach(client, chat);
         });
         ClientSendMessageEvents.COMMAND.register(command -> {
             var client = Minecraft.getInstance();
@@ -39,7 +39,10 @@ public final class AICraftClient implements ClientModInitializer {
         var category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("aicraft", "main"));
         toggle = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.aicraft.trace", InputConstants.Type.KEYBOARD, InputConstants.KEY_F9, category));
+        var projects=KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.aicraft.projects",InputConstants.Type.KEYBOARD,InputConstants.KEY_F8,category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            while(projects.consumeClick())dev.aicraft.v1.ControlScreen.open();
             while (toggle.consumeClick()) TraceHud.toggle();
         });
         LOG.info("event=aicraft_hud_ready key=F9");

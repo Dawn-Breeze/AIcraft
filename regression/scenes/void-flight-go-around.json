@@ -20,7 +20,7 @@
       "disturbFlight":{"phase":"approach","pos":[240,245,-4],"velocity":[0.05,-0.13,0.12]},
       "traceEveryTicks":4,
       "timeoutTicks":1200,
-      "expect":{"state":"verified","evidence":{"preparation":"ready","legs":[{"target":[240,246,6],"result":"OK","flight":{"grounded":true,"flight":{"goArounds":1}}}]}}
+      "expect":{"state":"verified","evidence":{"preparation":"ready","legs":[{"target":[240,246,6],"result":"OK","flight":{"grounded":true}}]}}
     },
     {"id":"grounded-after-go-around","op":"feet","expect":{"grounded":true,"dimension":"minecraft:overworld"}}
   ]

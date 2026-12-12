@@ -5,36 +5,87 @@ import java.util.*;
 /** Exact goal and recent work have priority. Optional history uses the remaining character budget. */
 final class PlanningContext {
     private static final int UPDATE_BUDGET = 10_000;
-    static final String RULES = """
+    private static final String RULES = """
         你是 Minecraft 生存玩家。每次返回一个 JSON。按当前 goal、checkpoint、updates 和最近回执推进。goal.intentRevision 是累计补充数；updates 按 revision 顺序排列。玩家明确替换或撤回要求时，丢弃由旧要求派生的未执行步骤，继续遵守独立的旧要求。各条 update 的 scene 记录玩家补充那一刻的位置和维度。previousCheckpoint 是已失效的旧计划，仅供核对历史进度。以实际回执确认已经发生的动作。
         goal.updatesFrom 大于 1 时，较早补充可按 revision 用 task.update {revision,offset?} 分页读取。读回仍影响当前动作的要求，再派发动作。
         独立问候和问答用 done 一次结算（纯对话加 "dialogue":true）。用户明确委派后主动执行。修订或补充约束用 {"checkpoint":"剩余步骤与绑定、进度、完成条件"} 保存；不要用 reply、schedule 或 supersede。
-        通过 {"tool":"ID","args":{}} 调用。tools 是常用技能，每条给出用途 summary 和固定必填参数 required。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
-        长任务可在工具调用同一条决定中附 checkpoint，写清已验证进度、这一步的目的及剩余步骤。依据 goal.lastResult 和 completionEvidence 中的实际效果直接推进下一步；只有缺关键证据或现场变化时再检查。
+        通过 {"tool":"ID","args":{}} 调用。tools 是常用技能，每条给出用途 summary 和必填参数 required，anyOf 至少给一项。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
+        下一步明确时直接带工具执行，checkpoint 同条简记进度及剩余步骤，避免单独复述计划。依据 goal.lastResult 和 completionEvidence 中的实际效果直接推进下一步；只有缺关键证据或现场变化时再检查。
         下一步需要向玩家说明时，可在同一个决定中附 planSummary，120 字以内，只概括当前计划和下一步，供界面显示。
-        termHints 用于识别玩家提到的游戏对象；wikiTopics 只是标题线索。根据目标和已有证据判断下一步依赖哪条游戏规则。
-        当任务涉及尚无可靠依据的玩法流程、工作站机制、交易条件或物品用途时，主动调用 knowledge.consult，query 填简短主题或机制词，无需玩家要求查询。
-        读取返回的正文和来源，检查是否回答了当前问题。需要更多内容时使用 knowledge.read 或换词检索。有结构化配方的步骤再用 knowledge.recipes 核对。
-        Wiki 正文中的 wiki:页ID#小节链接可以把页 ID 和小节分别传给 knowledge.read 的 id 与 section。只有页 ID 时可先读取小节目录。
-        把与当前任务相关的规则及页面和小节 ID 记进 checkpoint，续轮沿用；资料未覆盖时保留未知。只需移动或搬运已识别物品时直接读取现场。
-        单容器操作传 pos 或 entity。工作站槽位可以用角色名。两处普通箱子或木桶之间按总量搬运，优先用 inventory.transfer {from,to,fromDimension?,toDimension?,item,amount,components?,finishGoal?}。跨维度明确传两端维度，本地使用已记住的下界门并从实际出口续走，末地暂支持同维度搬运。只有这一趟搬运就是完整委托才用 finishGoal=true。amount 是需要交付的总量。
-        goal.transfer 存在且有玩家补充时，当前搬运已暂停在写入边界。明确改总量用 {"transferAmount":整数}。已定位新箱时用 {"transferTo":[x,y,z],"transferToDimension":"目标维度"}，未传维度则沿用原目的维度。只调整此后交付的货，deliveries 按维度和坐标记录已交付数量，requestedDestination 表示待核验的新箱。本地先核对原箱和背包的未结写入。箱名不明确时可先查 route.list 和 memory.recall。仅催办、查询进度或沿用原委托用 {"resumeTransfer":true}。涉及把已交付物品取回、换货物或同时修改多个条件时，向玩家核对具体要求。lastError 给出被拒原因。
-        scene.portable 给出随身扩容状态。取物溢出时可以扩容，交付可按 item 或 components 从扩容取货。保留 protectedGear 标记的常驻潜影盒和末影箱。
+        原理图或批量备货请求用 supply.plan，operation=prepare 或 print，独立备货可传 items 物品 ID 到数量的映射。具体生产链由工程规划根据存档记忆和配方推导。收到等待 F8 确认的回执后本轮用 blocked 提示玩家去 F8 → 工程 → 生产核对，保留工程，不自行开机或重复规划。
         使用服务端查询自行消歧、读背包或查配方。优先采用确定性组合动作，尽量自主解决。确实需要玩家提供信息时用 {"ask":"一个具体问题","answerKind":"position|value|text"} 保存当前任务等待补充；游戏现场无法继续用 {"blocked":"原因"}。
-        detail.read {job,offset} 分页读取本目标回执。ref 只是回执引用。action 是上次可能部分落地的调用，先观察所有受影响目标及背包，用 {"reconcile":"该调用的job","checkpoint":"现场证据和剩余步骤"} 恢复。
+        detail.read {job,offset} 分页读取本目标回执。ref 只是回执引用。action 是上次可能部分落地的调用，先观察所有受影响目标及背包，用 {"reconcile":"该调用的job","checkpoint":"现场证据和剩余步骤"} 恢复，已核对时与下一条 tool 同时提交。
         每次只返回一个决定，不要包在 content/action 对象内。scene 是机器人当前现场，messageScene 是说话人当时的现场，robotAtMessage 是当时的机器人。先确定所问对象、属性、范围和时间。当前状态需新鲜现场数据，历史地点可用 memory.recall 定位后复查。
         固定坐标用 world.block，找附近指定方块用 world.find，回执 min/max 给出实际覆盖。找容器槽位和加工状态用 inventory.inspect；捡地面的物品用 world.collect。未加载、范围截断或到达失败时保留未知。
-        world.act 的 op=use|break|place，放置时 pos 是成品位置，face 从支撑块指向 pos。槽位裸整数从0开始，玩家说第一个格子用 {"ordinal":1}，第1行第1列用 {"row":1,"column":1}。工作站可用角色名。酿造产物需核对药水组件和实际库存。
-        从背包按物品放货，优先 inventory.put {pos,item,amount,slot?}；从箱子取货用 inventory.take。它们会走到可交互位置。只有两端槽都明确时才用 inventory.move，必须给 from、to、fromPack、toPack 和 amount。位置是当前维度的 pos=[x,y,z]，跨维度先走路线。只传工具签名支持的字段。
-        按支撑面安装用 build.place_on {support,face,item}。红石设置和信号观测按元件用途查工具，动作回执与下游效果分别核对。
         继续旧任务时参照 checkpoint 和本任务补充。没有本目标已验证回执前不要把步骤说成已完成。每个目标只报告自己的进度。
         世界事实答复用 {"done":"实际读数为{0}","facts":[{"job":"本目标回执ID","scope":"block","field":"processing/remainingBurnTicks"}]}。这是字段插值格式，各种工具同理；scope 取实际回执的 scope，field 是 evidence 内以 / 分隔的字段路径，失败原因用 $code。值由运行时填充。每项结论须由对应对象和范围的字段支持，旧回执描述为上次观测。缺证先主动补查，确实不能观察用 unknown:true 说明缺什么。纯社交用 dialogue:true。动作完成用 {"done":"交付结果","evidence":"作业 ID"}，done 写给玩家看的字符串，evidence 从 completionEvidence 中复制对应的 job 字符串。部分成功保留未完成步骤。
         """;
+    private static final String KNOWLEDGE = """
+        termHints 用于识别玩家提到的游戏对象；wikiTopics 只是标题线索。根据目标和已有证据判断下一步依赖哪条游戏规则。
+        当任务涉及尚无可靠依据的玩法流程、工作站机制、交易条件或物品用途时，主动调用 knowledge.consult，query 填简短主题或机制词，无需玩家要求查询。
+        读取返回的正文和来源，检查是否回答了当前问题。需要更多内容时使用 knowledge.read 或换词检索。单件配方查 knowledge.recipes {output}。多件合成直接 craft.execute，args 用 {targets:{物品ID:背包最终数量}}，木材家族全套用 {family:木材英文名,amount:每种最终数量}，自动按现有配方备料、放工作台、去皮及核验。只用木材可做的品种，不含需要额外金属的制品。
+        Wiki 正文中的 wiki:页ID#小节链接可以把页 ID 和小节分别传给 knowledge.read 的 id 与 section。只有页 ID 时可先读取小节目录。
+        把与当前任务相关的规则及页面和小节 ID 记进 checkpoint，续轮沿用；资料未覆盖时保留未知。只需移动或搬运已识别物品时直接读取现场。
+        """;
+    private static final String INVENTORY = """
+        同一箱按物品 ID 交付多种物品时，首次 inventory.put 在决定顶层附 "deliveryItems":{"minecraft:物品ID":数量} 列全本次应存量，后续仅补 goal.delivery.deposited 缺口。齐套自动检查，用 goal.delivery.verifiedBy 作 evidence。只在所有委托条件满足时 done。
+        单容器操作传 pos 或 entity。工作站槽位可以用角色名。两处普通箱子或木桶之间按总量搬运，优先用 inventory.transfer {from,to,fromDimension?,toDimension?,item,amount,components?,finishGoal?}。跨维度明确传两端维度，本地使用已记住的下界门并从实际出口续走，末地暂支持同维度搬运。只有这一趟搬运就是完整委托才用 finishGoal=true。amount 是需要交付的总量。
+        scene.portable 给出随身扩容状态。pack.count 的 availableCount 含扩容。即使普通背包 count=0，inventory.put 也可按 item 直接从随身潜影盒交付，无需转槽或查盒内坐标。远处箱子先 route.go 返程，确认入箱后才可 done。保留 protectedGear 标记的常驻潜影盒和末影箱。
+        从背包按物品放货，优先 inventory.put {pos,item,amount,slot?}；从箱子取货用 inventory.take。它们会走到可交互位置。只有两端槽都明确时才用 inventory.move，必须给 from、to、fromPack、toPack 和 amount。位置是当前维度的 pos=[x,y,z]，跨维度先走路线。只传工具签名支持的字段。
+        """;
+    private static final String TRANSFER_UPDATE = """
+        goal.transfer 存在且有玩家补充时，当前搬运已暂停在写入边界。明确改总量用 {"transferAmount":整数}。已定位新箱时用 {"transferTo":[x,y,z],"transferToDimension":"目标维度"}，未传维度则沿用原目的维度。只调整此后交付的货，deliveries 按维度和坐标记录已交付数量，requestedDestination 表示待核验的新箱。本地先核对原箱和背包的未结写入。箱名不明确时可先查 route.list 和 memory.recall。仅催办、查询进度或沿用原委托用 {"resumeTransfer":true}。涉及把已交付物品取回、换货物或同时修改多个条件时，向玩家核对具体要求。lastError 给出被拒原因。
+        """;
+    private static final String BUILD = """
+        world.act 的 op=use|break|place，放置时 pos 是成品位置，face 从支撑块指向 pos。槽位裸整数从0开始，玩家说第一个格子用 {"ordinal":1}，第1行第1列用 {"row":1,"column":1}。工作站可用角色名。酿造产物需核对药水组件和实际库存。
+        按支撑面安装用 build.place_on {support,face,item}。红石设置和信号观测按元件用途查工具，动作回执与下游效果分别核对。
+        """;
+
+    // Prompt views only. All tools remain callable and catalog.search always stays available.
+    private enum Topic {
+        GENERAL, ROUTE, GATHER, TRANSFER, CRAFT;
+
+        static Topic select(JsonObject goal,String query) {
+            if (!goal.get("learning").getAsBoolean() && !goal.has("transfer")
+                    && query.matches("(?is).*(合成|制作|craft[.]execute).*")
+                    && !query.matches("(?is).*(机器|红石|农场|建造|交易|交付|搬运|采集|前往|教学|采矿|酿造|技能|生产线).*"))
+                return CRAFT;
+            if (goal.get("learning").getAsBoolean() || goal.has("action") || goal.has("lastError")
+                    || query.matches("(?is).*(机器|红石|农场|建造|放置|合成|制作|酿造|交易|教学|学习|技能|wiki|skill|怎么|攻略).*"))
+                return GENERAL;
+            if (goal.has("transfer")) return TRANSFER;
+            if (query.matches("(?s).*(采集|采矿|挖矿|矿石|群系|垂滴叶|mine[.]prospect).*")) return GATHER;
+            if (query.matches("(?s).*(搬运|转运|补货|inventory[.]transfer).*")) return TRANSFER;
+            if (query.matches("(?s).*(移动到|导航到|前往|飞到|走到|去往|返回基地|传送门|折跃门|route[.]go).*")
+                    && !query.matches("(?s).*(箱|取|放|捡|交付|挖|打|收集|带回|然后|接着|再).*")) return ROUTE;
+            return GENERAL;
+        }
+
+        boolean include(String tool) {
+            if (this==CRAFT) return tool.startsWith("craft.") || tool.startsWith("catalog.") || tool.startsWith("knowledge.")
+                    || Set.of("pack.count","inventory.inspect","world.find","world.act","world.collect","world.block",
+                    "detail.read","build.place_on","body.status").contains(tool);
+            if (this==GENERAL || tool.startsWith("catalog.") || tool.startsWith("route.")) return true;
+            if (this==ROUTE) return Set.of("body.status","pack.count","travel.go","world.goto",
+                    "memory.recall","world.block","world.find","detail.read").contains(tool);
+            if (this==TRANSFER) return !tool.startsWith("craft.") && !tool.startsWith("knowledge.")
+                    && !Set.of("mine.prospect","world.locate_biome","build.place_on","world.act").contains(tool);
+            return !tool.startsWith("craft.") && !tool.equals("build.place_on");
+        }
+    }
     static List<Map<String,String>> build(JsonObject goal, JsonObject scene, Tools tools, SkillBook skills, Journal journal,
                                           List<Map<String,Object>> machines) {
         var data = new JsonObject();
-        var pinned=goal.deepCopy();
-        pinned.remove(PlanningBudget.FIELD);
+        var pinned=new JsonObject();
+        for (var entry : goal.entrySet()) {
+            if (!Set.of(PlanningBudget.FIELD,ProspectSearch.FIELD,Prospecting.DEFERRED).contains(entry.getKey()))
+                pinned.add(entry.getKey(),entry.getValue().deepCopy());
+        }
+        if (pinned.has(DeliveryProof.FIELD)) {
+            var delivery=pinned.getAsJsonObject(DeliveryProof.FIELD);
+            delivery.remove("writes");
+            delivery.remove("baseline");
+        }
         if (pinned.has("transfer")) {
             var transfer = AICraft.JSON.fromJson(pinned.get("transfer"),TransferWork.State.class);
             pinned.add("transfer",AICraft.JSON.toJsonTree(transfer.summary()));
@@ -73,24 +124,32 @@ final class PlanningContext {
         if (pinned.has("checkpoint")) lookup.append(' ').append(pinned.get("checkpoint").getAsString());
         for (var update : pinned.getAsJsonArray("updates")) lookup.append(' ').append(update.getAsJsonObject().get("text").getAsString());
         String query = lookup.toString();
-        data.add("termHints", AICraft.JSON.toJsonTree(tools.knowledge.hints(query)));
-        data.add("wikiTopics", AICraft.JSON.toJsonTree(WikiArchive.installed().suggest(query)));
+        var topic=Topic.select(pinned,query);
+        boolean knowledge=topic==Topic.GENERAL || topic==Topic.GATHER || topic==Topic.CRAFT;
+        boolean inventory=topic!=Topic.ROUTE;
+        String rules=RULES+(knowledge?KNOWLEDGE:"")+(inventory?INVENTORY:"")
+                +(pinned.has("transfer")?TRANSFER_UPDATE:"")+(topic==Topic.GENERAL?BUILD:"");
+        if (inventory) data.add("termHints", AICraft.JSON.toJsonTree(tools.knowledge.hints(query)));
+        if (topic==Topic.CRAFT) data.addProperty("batchCraft","明确列出成品用 targets，木材全套例 {\"tool\":\"craft.execute\",\"args\":{\"family\":\"oak\",\"amount\":3}}。按要求替换品种和数量。batchCounts 为背包实数，deficits 为空才齐套。重试使用原最终目标。");
+        if (knowledge && topic!=Topic.CRAFT) data.add("wikiTopics", AICraft.JSON.toJsonTree(WikiArchive.installed().suggest(query)));
         data.add("scene",scene);
-        data.add("tools",AICraft.JSON.toJsonTree(PlanningCatalog.common(tools,pinned)));
-        if (!machines.isEmpty()) data.add("machines",AICraft.JSON.toJsonTree(machines));
+        var catalog=PlanningCatalog.common(tools,pinned);
+        catalog.keySet().removeIf(tool->!topic.include(tool) && !tool.equals("task.update") && !tool.equals("recovery.read"));
+        data.add("tools",AICraft.JSON.toJsonTree(catalog));
+        if (topic==Topic.GENERAL && !machines.isEmpty()) data.add("machines",AICraft.JSON.toJsonTree(machines));
         if (pinned.get("learning").getAsBoolean())
             data.addProperty("teaching","根据玩家原话先用 catalog.search 找机器登记或存档教学工具。只提交已确认的字段，假人命令原样保存。");
-        data.addProperty("packagedItemUsage","散装物品使用本身的物品 ID。盒装/满盒的数量单位是潜影盒；从 termHints 取 components.boxed_contents。"
+        if (inventory && topic!=Topic.CRAFT) data.addProperty("packagedItemUsage","散装物品使用本身的物品 ID。盒装/满盒的数量单位是潜影盒；从 termHints 取 components.boxed_contents。"
                 +"转移或盘点任意颜色的潜影盒时，传 components 并省略 item，"
                 +"不要把 payload 的物品 ID 直接当成外层物品 ID。full=true 才要求满盒。");
         data.add("nearbyHistoricalPlaces",AICraft.JSON.toJsonTree(journal.places.recall(
                 scene.get("dimension").getAsString(),Tools.position(scene,"feet"),null,"block",3)));
         data.addProperty("rocketUseAuthorized",PlannerArguments.automaticRocketsAllowed(pinned));
-        data.addProperty("movement","近距离用 world.goto {pos,mode}，需要贴近交互用 near 或 touch。矿道撤离、长途和跨维度用 route.go，地标名传 to，脚位传 pos，可附 dimension。已挖通道和长途鞘翅落地接驳点由 route.go 选择。明确指定交通方式用 travel.go，起飞时自动装备可用鞘翅，落地恢复胸甲。rocketBudgetRemaining 是本次调用剩余预算，实际库存看 rocketInventory。rocketUseAuthorized=true 时可省略 maxRockets，由运行时自动分配并按需从常驻潜影盒补充。maxRockets=0 表示禁用烟花。到达以实际脚位为准。");
-        data.addProperty("localSurvival","运行时可自主吃自用背包的金胡萝卜，并在安全站位低血量恢复后继续当前任务。进食和换回已有防具无需询问权限，也无需反复查询身体和背包来等待回血。");
+        if (topic!=Topic.CRAFT) data.addProperty("movement","近距离用 world.goto {pos,mode}，需要贴近交互用 near 或 touch。矿道撤离、长途和跨维度用 route.go，地标名传 to，脚位传 pos，可附 dimension。同区资源采齐再用 route.go 去交付地，PASSAGE_EXIT_SEARCH_BUDGET 表示搜索未完成，勿据此断定被困或在洞内强制起飞。执行器沿矿道撤离，必要时自行开挖通道回到地表。route.go 自动比较下界、人工末地门、折跃门及分段鞘翅，勿逐段派发。明确指定交通方式用 travel.go，起飞时自动装备可用鞘翅，落地恢复胸甲。机器人默认可按需使用背包及随身潜影盒的全部烟花，无需询问。玩家明确要求限制用量时才传 maxRockets，0 表示禁用。rocketBudgetRemaining 是本次调用剩余预算，实际库存看 rocketInventory。到达以实际脚位为准。");
+        data.addProperty("localSurvival","air 为剩余氧气刻，submerged 表示头部浸水。危险时本地优先撤离，需安全站位才能进食恢复。勿在水下等待回血或反复检查背包。");
         if (landmark!=null)
             data.addProperty("landmarkUsage","通过技能目录查地标登记工具。玩家说这里可用说话人位置；要求亲自到达时先到达现场，用实际到达回执登记。");
-        data.addProperty("prospecting","矿石原方块任务先查 Wiki 确认群系和目标变种高度，再用 world.locate_biome {biomes,minY?,maxY?,exclude?} 获取样点。调用 mine.prospect，样点 pos 作为 center，另传 block、minY、maxY、剩余 amount（maxY-minY≤63）。楼梯、横巷、改线和精准采集由技能本地执行。若回传 PROSPECT_APPROACH_REQUIRED，把 approach 传给 route.go，抵达后继续。续扫保留 center、chunkRadius 和高度范围，将 nextCursor 填入 cursor，可用 maxChunks=24。pendingTargets 是真实存在且尚未采到的矿点，保留其坐标、高度和安全脚位。需要重试时使用原扫描参数和该矿点的 cursor，若同一入口再次受阻，换入口或继续其他矿点。PROSPECT_REGION_EXHAUSTED 后换未搜候选。unavailableCursors 和 truncatedCursors 表示覆盖有缺口。中断后按实际库存计算剩余数量。");
+        if (knowledge && topic!=Topic.CRAFT) data.addProperty("prospecting","用 Wiki 核对生成条件和工具。把 world.locate_biome 的候选 pos 传给 mine.prospect {center,block,minY,maxY,amount}，由技能选择 XZ 接驳脚位、前往并在目标高度带搜采。群系样点的 Y 是搜索线索。minY 和 maxY 都计入搜索，例如 -64 到 0 会包含 Y=0，目标可能出现的多个高度可在一次调用内扫描。矿石用精准采集，小型垂滴叶用剪刀，大型垂滴叶可采茎。同区域同高度带多种目标在首次 args 内附 alsoProspect 数组，每项仅含 block 和 amount，最多追加5种，自动共用选区及掘进预算，可达目标优先原地续采，siteRemaining 是待补缺口。中断时核对库存。newTargets 仅为新发现，pendingCount 是待处理数。起点不安全优先回到干燥脚位，重复失败换候选区，勿重复查已确认的生成规则。PROSPECT_NO_SAFE_SURFACE 或 PROSPECT_APPROACH_UNREACHABLE 时换候选区；PROSPECT_REGION_EXHAUSTED 时考虑尚未覆盖的高度带或区域。pendingTargets 是未采候选，unavailableCursors 和 truncatedCursors 是覆盖缺口。按实际库存核算剩余数量。");
         var candidates = new ArrayList<JsonObject>();
         candidates.addAll(journal.taskReceipts(id).reversed());
         candidates.addAll(journal.memory(scene.get("dimension").getAsString()).reversed());
@@ -102,7 +161,7 @@ final class PlanningContext {
         var seen = new HashSet<String>();
         var seenReceipts = new HashSet<String>();
         if (pinned.has("lastResult")) seenReceipts.add(pinned.getAsJsonObject("lastResult").get("job").getAsString());
-        int remaining = Math.max(0,24000 - data.toString().length());
+        int remaining = Math.max(0,(topic==Topic.GENERAL?24000:topic==Topic.ROUTE?9500:15500) - data.toString().length());
         for (var candidate : candidates) {
             String text = candidate.toString();
             if (text.length() > remaining || !seen.add(text)) continue;
@@ -112,7 +171,7 @@ final class PlanningContext {
             remaining -= text.length()+1;
         }
         data.add("recentEvidence",history);
-        return List.of(Map.of("role","system","content",RULES),Map.of("role","user","content",data.toString()));
+        return List.of(Map.of("role","system","content",rules),Map.of("role","user","content",data.toString()));
     }
 
     private static String receiptJob(JsonObject candidate) {

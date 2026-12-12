@@ -1,0 +1,22 @@
+{
+  "id":"planning-prospect-resume",
+  "fixture":"saved",
+  "planningTest":true,
+  "start":[8,251,8],
+  "observer":[7,251,8],
+  "platforms":[{"from":[1,250,1],"to":[35,250,35]}],
+  "blocks":[{"pos":[31,251,31],"block":"minecraft:oak_log"},
+    {"pos":[31,252,31],"block":"minecraft:azalea_leaves","persistent":true}],
+  "inventory":[{"slot":0,"item":"minecraft:shears","count":1}],
+  "steps":[
+    {"id":"queue-leaf-gathering","op":"planStart","instruction":"采集附近的 1 个普通杜鹃树叶。","updates":[]},
+    {"id":"search-beyond-one-chunk-per-batch","op":"planReply","reply":{"tool":"mine.prospect",
+      "args":{"center":[8,252,8],"block":"minecraft:azalea_leaves","minY":252,"maxY":252,
+        "amount":1,"chunkRadius":2,"maxChunks":1,"maxDig":0}}},
+    {"id":"switch-to-urgent-task-after-scanning","op":"planInterrupt","withinTicks":400,"expect":{"queued":true}},
+    {"id":"resume-without-repeating-covered-chunks","op":"planPending","withinTicks":1000,"minReusedChunks":1,
+      "expectCompletionTool":"mine.prospect","expect":{"lastResult":{"tool":"mine.prospect",
+        "receipt":{"state":"verified","evidence":{"collected":1,"harvested":[[31,252,31]]}}}}},
+    {"id":"confirm-one-leaf-in-inventory","op":"itemCount","item":"minecraft:azalea_leaves","expect":{"count":1}}
+  ]
+}

@@ -29,9 +29,12 @@ public final class Baritone {
     private final Set<BlockPos> protectedBlocks;
     private final BlockPos origin;
     private final Actuator actuator;
+    private final java.util.function.Predicate<BlockPos> breakGuard;
     private boolean traversalOnly;
 
-    public Baritone(ServerPlayer actor, Set<BlockPos> protectedBlocks, Actuator actuator) {
+    public Baritone(ServerPlayer actor, Set<BlockPos> protectedBlocks, Actuator actuator,
+                    java.util.function.Predicate<BlockPos> breakGuard) {
+        this.breakGuard=breakGuard;
         origin = actor.blockPosition();
         player = new IPlayerContext(actor);
         bsi = new BlockStateInterface(player);
@@ -58,6 +61,10 @@ public final class Baritone {
                 && !isProtectedEndpoint(pos)
                 && player.world().mayInteract(player.player(), pos)
                 && !player.player().blockActionRestricted(player.world(), pos, player.player().gameMode.getGameModeForPlayer());
+    }
+
+    public boolean mayBreak(BlockPos pos) {
+        return mayModify(pos) && breakGuard.test(pos);
     }
 
     private boolean isProtectedEndpoint(BlockPos pos) {
@@ -92,7 +99,7 @@ public final class Baritone {
 
         public void apply(boolean sprint) {
             boolean sneaking = keys.contains(Input.SNEAK);
-            boolean hit = keys.contains(Input.CLICK_LEFT) && player.getSelectedBlock().filter(Baritone.this::mayModify).isPresent();
+            boolean hit = keys.contains(Input.CLICK_LEFT) && player.getSelectedBlock().filter(Baritone.this::mayBreak).isPresent();
             boolean right = keys.contains(Input.CLICK_RIGHT) && player.getSelectedBlock()
                     .filter(pos -> bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ())).isPresent();
             actuator.input(axis(Input.MOVE_FORWARD, Input.MOVE_BACK), axis(Input.MOVE_LEFT, Input.MOVE_RIGHT),

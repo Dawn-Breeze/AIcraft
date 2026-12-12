@@ -1,5 +1,42 @@
 # 无模型回归
 
+## 3.6.0 实测交接
+
+以下为新增场景，尚未在游戏中运行。使用独立存档副本并保持初始路线簿为空。
+
+| 场景 | 主要检查 |
+| --- | --- |
+| [主世界巡航](scenes/cruise-economy.json) | 连续三次 `route.go`，各段目标相距 100、500、1000 格，各自最多 3、5、6 枚普通烟花，要求一次起飞并到达。 |
+| [下界屋顶巡航](scenes/cruise-nether-roof.json) | 明确指定鞘翅，1000 格、上限 6 枚，检查准确到达和滑翔次数。 |
+| [人工末地门中转](scenes/end-transit-overworld.json) | 主世界出发，经两次末地门穿越回到主世界个人重生点，再走到目标。禁用烟花和珍珠。 |
+| [下界孤立熔岩](scenes/prospect-nether-lava-pocket.json) | 从下界岩内部开挖到石英矿，确认矿石入包、岩浆源和相邻六块下界岩保持完整。 |
+
+### 执行与归档
+
+从 aicraft 目录运行。关闭基准存档 `wtest`，使用同次构建的 `aicraft-3.6.0+26.3.jar` 和 `aicraft-regression-3.6.0+26.3.jar`。脚本按源码清单版本选择现有构建，需要从当前源码重新编译时加 `-Build`。各场景串行使用独立存档。`-Plan` 只显示将运行的场景，不启动游戏或读取密钥。
+
+~~~powershell
+.\regression\run_360_handoff.ps1 -Plan
+.\regression\run_360_handoff.ps1 -Suite Core
+.\regression\run_360_handoff.ps1 -Suite Regression
+~~~
+
+先跑四个新增用例 `Core`，再跑旧功能复核 `Regression`。两组均无模型调用。可用独立 PowerShell 进程运行整组并把输出重定向到日志。等待脚本退出后再一次性读结论。
+
+~~~powershell
+$log = Join-Path $PWD ("build/qa-360-core-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+pwsh -NoProfile -File .\regression\run_360_handoff.ps1 -Suite Core *> $log
+$LASTEXITCODE
+~~~
+
+每轮从 `build/regression-results/<用例及运行编号>/result.json` 读退出状态、首个失败步骤、实际回执与游戏刻。`events.jsonl` 保留动作时间线。如果客户端提前退出且没有写报告，从脚本输出定位 `build/test-client-*`，读该实例的 `logs/latest.log` 和 `client-console-*.log`，区分环境问题与游戏步骤失败。
+
+- **巡航验收。** 主世界起始实物库存是 14 枚，下界是 6 枚。用 `rockets-after-*` 步骤按前后库存计算每段实际用量，并与回执的 `rocketBudget - rocketBudgetRemaining`、`rocketsUsed` 对照。库存步骤记录数量，各段消耗需按表复核。另记录 `airDistance`、`glidingTicks`、`goArounds`、`glidePlan`、`touchdown` 和终点脚位，分别报告名义路程、起飞到接地的水平位移和落地后的补走距离。
+- **垂滴叶卡点。** `Regression` 覆盖群系样点接近、分段掘进、两种垂滴叶的离线采集，以及隔墙僵尸后继续原掘进。上一轮在第二个矿区因骷髅触发 `THREAT_PERSISTS` 暂停，隔墙僵尸用例通过也无法验证这条分支。若需精确回归，另加会实际交战的骷髅夹具，验证威胁解除后原作业继续并实际拾取。
+- **独立复核项。** 视距外末地入口用例先在入口区块加载时登记，确认卸载后再起飞。聊天用纯坐标指令检查 `local/route`、`tool/result` 和 `goal/completed`，带「禁止烟花」的同类指令用脚本规划器或测试实例核对进入规划路径。这两项未纳入脚本批跑。
+
+真实模型的同种子垂滴叶复跑使用独立脚本 `run_dripleaf_delivery.ps1`。原入口 `run_360_handoff.ps1 -Suite Dripleaf` 仍可调用同一脚本。运行步骤、验收和与 3.5.0 的对照见[垂滴叶交付测试交接](DRIPLEAF_HANDOFF.md)。
+
 每轮由基准存档、用例脚本、模组版本确定。Python 只准备测试副本和归档证据。在游戏内启动后，测试模组按服务端游戏刻运行，直接派发 AICraft 作业并读取现场，整个用例无需模型或 API 密钥。
 
 ## 运行一轮
@@ -13,7 +50,7 @@ python .\regression\run.py inspect "$saves\wtest"
 $run = python .\regression\run.py prepare --template "$saves\wtest" --saves $saves
 ~~~
 
-把这次构建的 `aicraft-3.4.5+26.3.jar` 和 `aicraft-regression-3.4.5+26.3.jar` 放入同一测试实例的 `mods`。退出实例后再换包，测试实例里只留这一份 AICraft。测试模组需要同一次构建的 AICraft。
+把这次构建的 `aicraft-<版本>.jar` 和 `aicraft-regression-<版本>.jar` 放入同一测试实例的 `mods`。退出实例后再换包，测试实例里只留这一份 AICraft。测试模组需要同一次构建的 AICraft。
 
 `prepare` 会输出新副本的路径。单人游戏列表可能有同名世界，以条目中显示的文件夹名 `aicraft-test-smoke-…` 确认打开的是新副本。进入主世界后执行 `/aicraft-regression run`，等待聊天里显示结果。每份副本运行一次，复测时重新执行 `prepare`。
 
@@ -22,6 +59,21 @@ $run = python .\regression\run.py prepare --template "$saves\wtest" --saves $sav
 ~~~powershell
 python .\regression\run.py archive $run --out .\build\regression-results
 ~~~
+
+## 末地导航与飞控交接
+
+以下场景在隔离存档中调用真实的 `route.plan`、`route.go` 或 `travel.go`。按 3.5.0 本轮归档，接手时优先看表中待复核项。
+
+| 场景 | 本轮结果 |
+|---|---|
+| [人工末地门](scenes/artificial-end-portals.json) | 已通过。下界的活跃末地门进入末地，实体穿折跃门到外岛，从外岛人工末地门返回设在下界的个人重生点。 |
+| [末地出入口与折跃门](scenes/end-portal-gateways.json) | 已通过。核对外岛区块起初未加载、规划、实际航段、原版基岩门框的珍珠穿越、珍珠数量和持久化单向连接。 |
+| [三维度往返](scenes/nether-end-round-trip.json) | 已通过。走过下界、主世界、末地和外岛，再经主世界回到下界。 |
+| [飞抵视距外的末地入口](scenes/flight-to-end-entrance.json) | 测试准备阶段的 `route.mark` 返回 `LANDMARK_UNLOADED`，尚未执行飞行段。复核时应先在门所在区块加载期间登记，待其卸载后再从远处出发。 |
+| [下界门与滚动飞行](scenes/portal-rolling-elytra.json) | 本轮未取得完整通过回执。一轮报告观察者维度改变，末轮客户端提前退出。 |
+| [窄口](scenes/precision-elytra-narrow.json)、[低顶自动导航](scenes/travel-auto-cave.json)、[长廊](scenes/precision-elytra-long.json)、[复飞](scenes/void-flight-go-around.json) | 后三项已在本轮构建通过。窄口在中间构建通过，末轮在 Windows 准备测试副本时遇到拒绝访问。 |
+
+折跃门场景使用预设配对的真实方块。首次使用未绑定的天然主岛折跃门时，仍需独立验证原版生成出口之后的重新规划。
 
 ## 自动测量跨维度搬运
 

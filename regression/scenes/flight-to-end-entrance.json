@@ -1,0 +1,30 @@
+{
+  "id":"flight-to-end-entrance",
+  "fixture":"saved",
+  "start":[6,250,8],
+  "observer":[2,250,5],
+  "wearElytra":true,
+  "platforms":[{"from":[0,249,0],"to":[21,249,20]},{"from":[999,243,-6],"to":[1043,243,21]}],
+  "blocks":[{"pos":[1024,244,8],"block":"minecraft:end_portal"}],
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":48}],
+  "steps":[
+    {
+      "id":"mark-remote-entrance",
+      "op":"call",
+      "tool":"route.mark",
+      "args":{"id":"remote_end","pos":[1022,244,8],"entrance":[1024,244,8]},
+      "timeoutTicks":40,
+      "expect":{"state":"verified"}
+    },
+    {"id":"start-with-entrance-unloaded","op":"chunk","pos":[1024,244,8],"withinTicks":500,"expect":{"loaded":false}},
+    {
+      "id":"fly-to-entrance-and-enter-end",
+      "op":"call",
+      "tool":"route.go",
+      "args":{"dimension":"minecraft:the_end","pos":[100,49,0],"maxRockets":48},
+      "timeoutTicks":3900,
+      "traceEveryTicks":30,
+      "expect":{"state":"verified","evidence":{"dimension":"minecraft:the_end","feet":[100,49,0],"legs":[{"mode":"elytra"},{"mode":"end"}]}}
+    }
+  ]
+}

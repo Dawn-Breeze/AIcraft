@@ -33,6 +33,26 @@ record ScanBounds(BlockPos center, BlockPos min, BlockPos max) {
                 new BlockPos(center.getX() + radius, high, center.getZ() + radius));
     }
 
+    // Only widen an immediately repeated implicit empty scan. Explicit limits and
+    // inventory observations remain exact, and changed feet always get a fresh scan.
+    static void expandRepeat(ServerPlayer actor,JsonObject goal,JsonObject args) {
+        if (!args.keySet().equals(java.util.Set.of("block"))) return;
+        var last=goal.getAsJsonObject("lastResult");
+        if (last==null || !last.get("tool").getAsString().equals("world.find")
+                || !args.equals(last.get("args")) || !last.get("dimension").getAsString().equals(WorldAccess.dimension(actor.level()))
+                || !last.has("intentRevision") || last.get("intentRevision").getAsInt()!=goal.getAsJsonArray("updates").size()) return;
+        var receipt=last.has("receipt")?last.getAsJsonObject("receipt"):last;
+        if (!receipt.get("state").getAsString().equals("verified")) return;
+        var ev=receipt.getAsJsonObject("evidence");
+        if (!ev.has("scanComplete") || !ev.get("scanComplete").getAsBoolean() || ev.get("matched").getAsInt()!=0
+                || !ev.has("throughGameTime") || actor.level().getGameTime()-ev.get("throughGameTime").getAsLong()>240) return;
+        var bounds=read(actor,args);
+        if (bounds.min().equals(Tools.position(ev,"min")) && bounds.max().equals(Tools.position(ev,"max"))) {
+            args.addProperty("radius",MAX_RADIUS);
+            args.addProperty("vertical",MAX_VERTICAL);
+        }
+    }
+
     static void normalizePlanner(JsonObject args) {
         if (!args.has("block") && !args.has("group") && args.has("filter")) {
             var filter = args.get("filter");

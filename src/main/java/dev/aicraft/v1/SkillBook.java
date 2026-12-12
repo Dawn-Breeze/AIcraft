@@ -38,6 +38,24 @@ final class SkillBook {
     }
     Work.Receipt save(JsonObject definition, String source,JsonObject provenance) {
         String id = id(definition);
+        var candidate=validateDefinition(definition);
+        var next = files.refresh(true).deepCopy();
+        var row = next.getAsJsonObject(id);
+        if (row == null) {
+            if (next.size() >= 100) throw new IllegalArgumentException("SKILL_CATALOG_LIMIT");
+            row = new JsonObject(); row.addProperty("active", 0); row.add("versions", new JsonArray()); next.add(id, row);
+        }
+        var versions = row.getAsJsonArray("versions");
+        int revision = versions.size() + 1;
+        candidate.addProperty("source", source);
+        if (provenance!=null) candidate.add("provenance",provenance);
+        versions.add(candidate);
+        if (source.equals("taught")) row.addProperty("active",revision);
+        files.put(id,row);
+        return Work.Receipt.verified(Map.of("id", id, "revision", revision, "status", source.equals("taught")?"active":"candidate"));
+    }
+
+    JsonObject validateDefinition(JsonObject definition) {
         String description = Tools.string(definition, "description", 280);
         var params = object(definition, "params");
         var list = definition.get("steps");
@@ -69,23 +87,11 @@ final class SkillBook {
             }
             steps.add(copy);
         }
-        var next = files.refresh(true).deepCopy();
-        var row = next.getAsJsonObject(id);
-        if (row == null) {
-            if (next.size() >= 100) throw new IllegalArgumentException("SKILL_CATALOG_LIMIT");
-            row = new JsonObject(); row.addProperty("active", 0); row.add("versions", new JsonArray()); next.add(id, row);
-        }
-        var versions = row.getAsJsonArray("versions");
-        int revision = versions.size() + 1;
         var candidate = new JsonObject();
         candidate.addProperty("description", description); candidate.add("params", params.deepCopy());
-        candidate.add("steps", steps); candidate.addProperty("source", source);
+        candidate.add("steps", steps);
         if (hasGuide) candidate.addProperty("guide",Tools.string(definition,"guide",5000));
-        if (provenance!=null) candidate.add("provenance",provenance);
-        versions.add(candidate);
-        if (source.equals("taught")) row.addProperty("active",revision);
-        files.put(id,row);
-        return Work.Receipt.verified(Map.of("id", id, "revision", revision, "status", source.equals("taught")?"active":"candidate"));
+        return candidate;
     }
 
     Work.Receipt activate(JsonObject args) {
@@ -144,6 +150,28 @@ final class SkillBook {
                 active>0 ? active : versions.size();
         return Work.Receipt.verified(Map.of("revision",revision,"active",active,"definition",versions.get(revision-1)));
     }
+    JsonObject editorCatalog() {
+        return files.refresh(true).deepCopy();
+    }
+
+    void edit(JsonObject form) {
+        String key=id(form);
+        var current=files.refresh(true).getAsJsonObject(key);
+        int count=current==null?0:current.getAsJsonArray("versions").size();
+        if(count!=form.get("latest").getAsInt()) throw new IllegalArgumentException("技能已有新版本，请刷新后再编辑");
+        var definition=object(form,"definition").deepCopy();
+        definition.addProperty("id",key);
+        var lineage=new JsonObject();
+        if(current!=null) {
+            int base=Tools.integer(form.get("base"),"base",1,count);
+            var old=current.getAsJsonArray("versions").get(base-1).getAsJsonObject();
+            if(!old.equals(form.get("original")))throw new IllegalArgumentException("技能内容已改变，请刷新后再编辑");
+            if(old.has("provenance"))lineage=old.getAsJsonObject("provenance").deepCopy();
+            lineage.addProperty("editedFrom",base);
+        }
+        save(definition,"manual",lineage);
+    }
+
     Work.Receipt reload() {
         files.refresh(true);
         return Work.Receipt.verified(Map.of("catalog",describe(),"errors",files.errors()));

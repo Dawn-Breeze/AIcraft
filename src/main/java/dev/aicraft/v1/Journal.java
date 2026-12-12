@@ -235,6 +235,7 @@ final class Journal {
                     var summary = new JsonObject();
                     for (String field : List.of("job","tool","intentRevision"))
                         if (data.has(field)) summary.add(field,data.get(field));
+                    if (data.has("deliveryProof")) summary.add("confirmedDeposits",data.getAsJsonObject("deliveryProof").get("deposited"));
                     var raw = data.getAsJsonObject("receipt").get("evidence");
                     var effect = new JsonObject();
                     if (raw != null && raw.isJsonObject()) {
@@ -288,6 +289,11 @@ final class Journal {
         for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision")) {
             if (data.has(field)) summary.add(field, data.get(field));
         }
+        if (receipt==null) {
+            summary.addProperty("state","interrupted");
+            if (data.has("reason")) summary.add("code",data.get("reason"));
+            return summary;
+        }
         summary.add("state", receipt.get("state"));
         summary.add("code", receipt.get("code"));
         summary.addProperty("detailTool", "detail.read");
@@ -300,8 +306,25 @@ final class Journal {
                     "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",
                     "unloadedChunks","lastPathIssue","groundResult","rejectedLegs","candidates","approach",
                     "nextCursor","scannedChunks","unavailableCursors","truncatedCursors","found","collected","requested","excavated",
-                    "passage","pendingTargets")) {
+                    "footingRecovery","batchCounts","deficits","missingMaterials","family","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
+                    "air","health","food","submerged","inWater","localSearch","mineEntrance","availableCount","portable")) {
                 if (source.has(key) && source.get(key).toString().length()<700) e.add(key,source.get(key));
+            }
+            if (!e.has("pendingTargets") && source.get("pendingTargets") instanceof com.google.gson.JsonArray targets) {
+                var sample=new com.google.gson.JsonArray();
+                for (var target:targets) {
+                    if (sample.size()>=3) break;
+                    sample.add(target);
+                }
+                e.add("pendingTargets",sample);
+                e.addProperty("pendingSample",true);
+            }
+            if (source.get("passageExit") instanceof JsonObject passage && passage.get("exit") instanceof JsonObject exit) {
+                var brief=new JsonObject();
+                brief.add("code",passage.get("code"));
+                for (String key:List.of("feet","method","steps","excavationSteps","excavated","searchBudgetReached","reconnectAttempted"))
+                    if (exit.has(key)) brief.add(key,exit.get(key));
+                e.add("passageExit",brief);
             }
             if (source.has("detail") && source.get("detail").isJsonObject()) {
                 var detail=source.getAsJsonObject("detail");

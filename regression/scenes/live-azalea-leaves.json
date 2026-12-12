@@ -1,0 +1,20 @@
+{
+  "id":"live-azalea-leaves",
+  "fixture":"natural",
+  "naturalDelivery":true,
+  "observerNightVision":true,
+  "liveModelTest":true,
+  "liveExpect":{"main":{"terminal":"goal/completed","minRequests":1,"minDecisions":1,
+    "verifiedTools":["mine.prospect","inventory.put"]}},
+  "steps":[
+    {"id":"spawn-chest-starts-empty","op":"deliveryChest","item":"minecraft:azalea_leaves",
+      "expect":{"count":0,"allItems":0,"nearby":true,"alive":true}},
+    {"id":"request-one-azalea-leaf","op":"liveActions","actions":[{"type":"queue","label":"main",
+      "text":"从出生点出发，在原版自然地形采集 1 个普通杜鹃树叶（minecraft:azalea_leaves），放进出生点 {{delivery}} 的箱子。先查内置 Wiki 确认生成和采集方式，使用 mine.prospect 搜寻并采集，允许使用随身剪刀、鞘翅、烟花和末影珍珠。可以先定位繁茂洞穴，再到其对应地表搜索杜鹃树。若只取得地下群系样点，用工具回传的地表 approach 确认搜索的地表高度。一个区域不够就换附近候选。最终核对箱子里实际有 1 个普通杜鹃树叶再完成。"}],
+      "expect":{"current":"main","taskCount":1}},
+    {"id":"wait-for-model-delivery","op":"liveStatus","withinTicks":48000,
+      "expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"verify-one-leaf-in-spawn-chest","op":"deliveryChest","item":"minecraft:azalea_leaves",
+      "expect":{"count":1,"allItems":1,"nearby":true,"alive":true}}
+  ]
+}

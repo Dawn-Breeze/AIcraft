@@ -137,11 +137,13 @@ final class RollingElytra implements Work {
             return;
         }
         if (holding) ahead=position.add(heading.yRot(.85f).scale(16));
-        int y=runway.getY()+26;
+        // Taper the reference into the existing approach instead of requesting one last climb.
+        int y=runway.getY()+(int)Math.min(26,10+Math.max(0,distance-82)*.16);
         for (int i=0;i<=6;i++) {
             var p=BlockPos.containing(position.lerp(ahead,i/6.0));
             var chunk=world.getChunkSource().getChunkNow(p.getX()>>4,p.getZ()>>4);
-            if (chunk!=null) y=Math.max(y,chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,p.getX()&15,p.getZ()&15)+18);
+            if (chunk!=null) y=Math.max(y,chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,p.getX()&15,p.getZ()&15)
+                    +(distance<120?11:18));
         }
         aim=new Vec3(ahead.x,Math.min(world.getMaxY()+48,y),ahead.z);
     }

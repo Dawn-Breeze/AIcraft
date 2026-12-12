@@ -200,7 +200,7 @@ public class CalculationContext {
         if (!allowBreak && !allowBreakAnyway.contains(current.getBlock())) {
             return COST_INF;
         }
-        if (isPossiblyProtected(x, y, z)) {
+        if (!worldBorder.canPlaceAt(x,z) || !baritone.mayBreak(new BlockPos(x,y,z))) {
             return COST_INF;
         }
         return 1;

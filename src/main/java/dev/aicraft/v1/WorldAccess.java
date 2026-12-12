@@ -140,8 +140,12 @@ final class WorldAccess {
         summary.put("feet", coords(player.blockPosition()));
         summary.put("position", List.of(player.getX(), player.getY(), player.getZ()));
         summary.put("health", player.getHealth());
+        summary.put("air",player.getAirSupply());
+        summary.put("inWater",player.isInWater());
+        summary.put("submerged",player.isEyeInFluid(net.minecraft.tags.FluidTags.WATER));
         summary.put("food", player.getFoodData().getFoodLevel());
         summary.put("grounded", player.onGround());
+        summary.put("environment",TerrainEnvironment.sample(player.level(),player.blockPosition()));
         summary.put("yaw", player.getYRot());
         summary.put("pitch", player.getXRot());
         if (player.onGround()) {
@@ -402,7 +406,9 @@ final class WorldAccess {
             return limited;
         }
 
-        Map<String, Object> result() {
+        Map<String, Object> result() { return result(RESULT_LIMIT); }
+
+        Map<String, Object> result(int limit) {
             int volume = (max.getX() - min.getX() + 1) * (max.getY() - min.getY() + 1) * (max.getZ() - min.getZ() + 1);
             var reply = new LinkedHashMap<String, Object>();
             reply.put("dimension", dimension(world));
@@ -414,8 +420,8 @@ final class WorldAccess {
             reply.put("matched", matches);
             if (meta != null) reply.put("group", meta);
             if (!tally) {
-                reply.put("truncated", matches > results.size());
-                reply.put("results", results.stream().sorted(MATCH_ORDER).map(m -> {
+                reply.put("truncated", matches > Math.min(limit,results.size()));
+                reply.put("results", results.stream().sorted(MATCH_ORDER).limit(limit).map(m -> {
                     var entry = new LinkedHashMap<String, Object>();
                     entry.put("position", coords(m.pos()));
                     entry.put("block", m.block());

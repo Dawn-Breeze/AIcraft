@@ -24,6 +24,7 @@ final class PlannerArguments {
             +"[^。！？；;\\n]{0,48}"+ROCKET+"|"+ROCKET+"\\s*(?:随便用|按需用|可以用|准许使用|are allowed))");
     private static final Pattern ROCKET_QUESTION = Pattern.compile("(?iu)"+ROCKET);
     private static final Pattern APPROVAL_QUESTION = Pattern.compile("(?iu)是否|能否|可否|可以|允许|授权|许可|要不要|同意|may i|permission|allowed");
+    private enum RocketUse { AVAILABLE, LIMITED, DISABLED }
 
     private PlannerArguments() {}
 
@@ -77,15 +78,20 @@ final class PlannerArguments {
     }
 
     static boolean automaticRocketsAllowed(JsonObject goal) {
-        boolean allowed=applyRocketPermission(false,goal.get("instruction").getAsString());
-        for (var update : goal.getAsJsonArray("updates"))
-            allowed=applyRocketPermission(allowed,update.getAsJsonObject().get("text").getAsString());
-        return allowed;
+        return rocketUse(goal)==RocketUse.AVAILABLE;
     }
 
-    private static boolean applyRocketPermission(boolean previous,String text) {
-        if (FLIGHT_DENIED.matcher(text).find() || ROCKET_LIMIT.matcher(text).find()) return false;
-        return previous || FLIGHT_GRANTED.matcher(text).find();
+    private static RocketUse rocketUse(JsonObject goal) {
+        var use=applyRocketPermission(RocketUse.AVAILABLE,goal.get("instruction").getAsString());
+        for (var update : goal.getAsJsonArray("updates"))
+            use=applyRocketPermission(use,update.getAsJsonObject().get("text").getAsString());
+        return use;
+    }
+
+    private static RocketUse applyRocketPermission(RocketUse previous,String text) {
+        if (FLIGHT_DENIED.matcher(text).find()) return RocketUse.DISABLED;
+        if (ROCKET_LIMIT.matcher(text).find()) return RocketUse.LIMITED;
+        return FLIGHT_GRANTED.matcher(text).find()?RocketUse.AVAILABLE:previous;
     }
 
     static boolean redundantRocketQuestion(JsonObject goal,String question) {
@@ -93,31 +99,14 @@ final class PlannerArguments {
                 && APPROVAL_QUESTION.matcher(question).find();
     }
 
-    static void applyFlightBudget(String tool,JsonObject args,JsonObject goal,RobotBody body,RouteBook routes) {
-        if (args.has("maxRockets") || args.has("allowElytra") && !Tools.bool(args,"allowElytra")
-                || !automaticRocketsAllowed(goal)) return;
-        var actor=body.player();
-        int cap=16;
-        net.minecraft.core.BlockPos target;
-        switch (tool) {
-            case "route.go" -> {
-                cap=64;
-                target=routes.destination(body,args).pos();
-            }
-            case "travel.go" -> {
-                String method=Tools.string(args,"method",12);
-                if (!Set.of("auto","elytra").contains(method)) return;
-                if (method.equals("elytra")) cap=64;
-                target=Tools.position(args,"pos");
-            }
-            case "world.goto" -> {
-                if (!"feet".equals(Tools.string(args,"mode",12))) return;
-                target=Tools.position(args,"pos");
-            }
-            case "travel.assess" -> target=Tools.position(args,"pos");
-            default -> { return; }
-        }
-        args.addProperty("maxRockets",FlightRockets.automaticBudget(actor,target,cap));
+    static void applyFlightBudget(String tool,JsonObject args,JsonObject goal,RobotBody body) {
+        if (!Set.of("route.go","travel.go","world.goto","travel.assess").contains(tool)) return;
+        if (tool.equals("travel.go") && !Set.of("auto","elytra").contains(Tools.string(args,"method",12))) return;
+        var use=rocketUse(goal);
+        if (use==RocketUse.DISABLED || args.has("allowElytra") && !Tools.bool(args,"allowElytra"))
+            args.addProperty("maxRockets",0);
+        else if (!args.has("maxRockets"))
+            args.addProperty("maxRockets",use==RocketUse.AVAILABLE?FlightRockets.stock(body.player()).availableTotal():0);
     }
 
     private static boolean isFlag(JsonObject args, String field, boolean expected) {

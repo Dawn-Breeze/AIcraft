@@ -15,6 +15,7 @@ final class GoalLedger {
     final Path file;
     JsonObject goal;
     private final List<JsonObject> backlog = new ArrayList<>();
+    private int saveFailures, retryTicks;
     GoalLedger(Path dir) {
         file = dir.resolve("active-goal-v3.json");
         try {
@@ -130,6 +131,9 @@ final class GoalLedger {
             previous.add("text",checkpoint);
             task.add("previousCheckpoint",previous);
         }
+        task.remove(DeliveryProof.FIELD);
+        task.remove(ProspectBatch.FIELD);
+        task.remove(ProspectBatch.REMAINING);
         task.remove("lastError");
         if (task.get("state").getAsString().equals("waiting_input"))
             task.addProperty("state", current ? "active" : task.has("priority") ? "urgent" : "queued");
@@ -151,13 +155,7 @@ final class GoalLedger {
 
     boolean activate(String id, boolean urgentOnly) {
         if (goal != null && (goal.has("action") || transferHoldsCargo())) return false;
-        if (urgentOnly && goal!=null && goal.has("priority") && state().equals("active")) return false;
-        var next=backlog.stream().filter(t -> {
-            String state=t.get("state").getAsString();
-            if (state.equals("waiting_input")) return false;
-            if (id != null) return id.equals(t.get("id").getAsString());
-            return urgentOnly ? state.equals("urgent") : !state.equals("paused");
-        }).min(java.util.Comparator.comparing(t -> !t.get("state").getAsString().equals("urgent"))).orElse(null);
+        var next=nextTask(id,urgentOnly);
         if (next==null) return false;
         backlog.remove(next);
         if (goal!=null && !finished()) {
@@ -168,6 +166,18 @@ final class GoalLedger {
         goal.addProperty("state","active");
         save();
         return true;
+    }
+
+    boolean hasNext(String id,boolean urgentOnly) { return nextTask(id,urgentOnly)!=null; }
+
+    private JsonObject nextTask(String id,boolean urgentOnly) {
+        if (urgentOnly && goal!=null && goal.has("priority") && state().equals("active")) return null;
+        return backlog.stream().filter(t -> {
+            String state=t.get("state").getAsString();
+            if (state.equals("waiting_input")) return false;
+            if (id!=null) return id.equals(t.get("id").getAsString());
+            return urgentOnly?state.equals("urgent"):!state.equals("paused");
+        }).min(java.util.Comparator.comparing(t -> !t.get("state").getAsString().equals("urgent"))).orElse(null);
     }
     String readyWhileWaiting() {
         return orderedBacklog().stream().filter(task->!task.has("deferredWait") &&
@@ -199,6 +209,8 @@ final class GoalLedger {
     void finishCancellation(boolean pauseQueue) {
         goal.remove("action");
         goal.remove("deferredWait");
+        goal.remove(Prospecting.DEFERRED);
+        goal.remove(ProspectSearch.FIELD);
         goal.remove("cancelRequested");
         if (pauseQueue) goal.addProperty("queuePaused",true);
         state("cancelled");
@@ -215,16 +227,57 @@ final class GoalLedger {
     }
     String instruction() { return goal.get("instruction").getAsString(); }
     void state(String state) { goal.addProperty("state",state); save(); }
+
+    /** Commit a state transition before the caller proceeds with its effects. */
     void save() {
+        if (writeSnapshot()!=null) {
+            var failure=writeSnapshot();
+            if (failure!=null) throw new IllegalStateException("GOAL_SAVE_FAILED",failure);
+        }
+        publish();
+    }
+
+    /** The live task retains its newest checkpoint while storage is temporarily unavailable. */
+    void saveCheckpoint() {
+        if (saveFailures==0) writeSnapshot();
+        publish();
+    }
+
+    void retryCheckpoint() {
+        if (saveFailures>0 && --retryTicks<=0) writeSnapshot();
+    }
+
+    void flushCheckpoint() {
+        if (saveFailures>0) writeSnapshot();
+    }
+
+    private IOException writeSnapshot() {
+        Path temp=null;
+        String stage="create_temp";
         try {
-            var temp=file.resolveSibling("active-goal-v3.pending");
             var saved=goal.deepCopy();
             if (!backlog.isEmpty()) saved.add("backlog",AICraft.JSON.toJsonTree(backlog));
+            temp=Files.createTempFile(file.getParent(),"active-goal-v3-",".pending");
+            stage="write_temp";
             Files.writeString(temp,saved.toString());
+            stage="replace_goal";
             try { Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING); }
-        } catch(IOException e) { throw new IllegalStateException("GOAL_SAVE_FAILED",e); }
-        publish();
+            if (saveFailures>0) AICraft.LOG.info("event=goal_save_recovered task={} file={} failures={}",id(),file,saveFailures);
+            saveFailures=0;
+            retryTicks=0;
+            return null;
+        } catch(IOException error) {
+            if (temp!=null) {
+                try { Files.deleteIfExists(temp); }
+                catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            }
+            saveFailures++;
+            retryTicks=Math.min(200,5 << Math.min(saveFailures-1,6));
+            AICraft.LOG.warn("event=goal_save_failed task={} stage={} file={} retryTicks={} attempt={}",
+                    id(),stage,file,retryTicks,saveFailures,error);
+            return error;
+        }
     }
     private boolean currentVisible() {
         return goal!=null && !finished();

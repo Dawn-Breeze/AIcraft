@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1220" height="810" viewBox="0 0 610 405">
+<title>AICraft 3.7.0 管理中心 · 技能编辑示意</title>
+<rect width="610" height="405" fill="#07151f"/>
+<g font-family="Microsoft YaHei UI, Microsoft YaHei, sans-serif" font-size="9" fill="#eff6fa">
+<rect x="10" y="8" width="590" height="388" stroke="#314953" fill="#102029"/>
+<rect x="11" y="9" width="107" height="386" fill="#162933"/>
+<path d="M128 33 H592 M128 347 H592" stroke="#314953"/>
+<text x="20" y="25" font-weight="bold" letter-spacing="1.2" fill="#83e3cb">AICRAFT</text>
+<text x="128" y="25" font-weight="bold">本地技能　/　inspect_output</text>
+<rect x="14" y="33" width="101" height="25" fill="#182b35"/>
+<text x="39" y="49" fill="#eff6fa" text-anchor="start">总览</text>
+<path d="M2 7a5 5 0 1 0 10 0a5 5 0 1 0 -10 0 M9 4 6 6 5 10 8 8Z" transform="translate(20 38)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="59" width="101" height="25" fill="#182b35"/>
+<text x="39" y="75" fill="#eff6fa" text-anchor="start">任务</text>
+<path d="M2 2h10v10H2z M4 5h6 M4 8h4" transform="translate(20 64)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="85" width="101" height="25" fill="#182b35"/>
+<text x="39" y="101" fill="#eff6fa" text-anchor="start">模型</text>
+<path d="M1 5 4 2h6l3 3-6 7Z M1 5h12 M4 2l3 10 3-10" transform="translate(20 90)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="111" width="101" height="25" fill="#1d514c"/>
+<rect x="14" y="111" width="2" height="25" fill="#83e3cb"/>
+<text x="39" y="127" fill="#83e3cb" text-anchor="start">本地技能</text>
+<path d="M7 4 2 2v9l5 1 5-1V2L7 4v8" transform="translate(20 116)" fill="none" stroke="#83e3cb" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="137" width="101" height="25" fill="#182b35"/>
+<text x="39" y="153" fill="#eff6fa" text-anchor="start">机器</text>
+<path d="M1 2h12v3H1z M5 5v4h4V5 M2 9h10v3H2z" transform="translate(20 142)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="163" width="101" height="25" fill="#182b35"/>
+<text x="39" y="179" fill="#eff6fa" text-anchor="start">检查点</text>
+<path d="M1 10h12v2H1z M3 10V4h2v6 M9 10V4h2v6 M7 10V7" transform="translate(20 168)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="189" width="101" height="25" fill="#182b35"/>
+<text x="39" y="205" fill="#eff6fa" text-anchor="start">工程</text>
+<path d="M2 13V2h10v11 M1 4h12 M2 4l10 8 M12 4 2 12" transform="translate(20 194)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="215" width="101" height="25" fill="#182b35"/>
+<text x="39" y="231" fill="#eff6fa" text-anchor="start">路线地标</text>
+<path d="M1 3 5 1l4 2 4-2v10l-4 2-4-2-4 2Z M5 1v10 M9 3v10" transform="translate(20 220)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="241" width="101" height="25" fill="#182b35"/>
+<text x="39" y="257" fill="#eff6fa" text-anchor="start">机器人</text>
+<path d="M1 3h12v9H1z M1 6h12 M6 6v2h2V6" transform="translate(20 246)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="267" width="101" height="25" fill="#182b35"/>
+<text x="39" y="283" fill="#eff6fa" text-anchor="start">工具</text>
+<path d="M1 5 4 2l5 1 3 4 M8 4 2 12" transform="translate(20 272)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="14" y="293" width="101" height="25" fill="#182b35"/>
+<text x="39" y="309" fill="#eff6fa" text-anchor="start">显示</text>
+<path d="M1 10 9 2l3 3-8 8z M6 5l3 3" transform="translate(20 298)" fill="none" stroke="#acc3cd" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="505" y="13" width="41" height="18" fill="#233945"/>
+<rect x="505" y="30" width="41" height="1" fill="#314953"/>
+<text x="525.5" y="25" fill="#eff6fa" text-anchor="middle">返回</text>
+<rect x="550" y="13" width="41" height="18" fill="#233945"/>
+<rect x="550" y="30" width="41" height="1" fill="#314953"/>
+<text x="570.5" y="25" fill="#eff6fa" text-anchor="middle">刷新</text>
+<text x="131" y="48" fill="#83e3cb" text-anchor="start">v3 / 3　　 启用 v2　　 来源 manual</text>
+<rect x="128" y="53" width="152" height="18" fill="#233945"/>
+<rect x="128" y="70" width="152" height="1" fill="#314953"/>
+<text x="204" y="65" fill="#eff6fa" text-anchor="middle">上一版</text>
+<rect x="283" y="53" width="152" height="18" fill="#233945"/>
+<rect x="283" y="70" width="152" height="1" fill="#314953"/>
+<text x="359" y="65" fill="#eff6fa" text-anchor="middle">下一版</text>
+<rect x="438" y="53" width="152" height="18" fill="#233945"/>
+<rect x="438" y="70" width="152" height="1" fill="#314953"/>
+<text x="514" y="65" fill="#eff6fa" text-anchor="middle">完整定义</text>
+<rect x="128" y="74" width="230" height="18" fill="#442c31"/>
+<rect x="128" y="91" width="230" height="1" fill="#314953"/>
+<text x="243" y="86" fill="#ffa992" text-anchor="middle">启用此版</text>
+<rect x="361" y="74" width="230" height="18" fill="#233945"/>
+<rect x="361" y="91" width="230" height="1" fill="#314953"/>
+<text x="476" y="86" fill="#eff6fa" text-anchor="middle">运行此版</text>
+<text x="130" y="108" fill="#a3b9c7" text-anchor="start">技能说明</text>
+<rect x="215" y="95" width="376" height="17" fill="#08131a"/>
+<text x="221" y="107" fill="#eff6fa" text-anchor="start">检查产物箱的库存与方块状态</text>
+<rect x="128" y="117" width="230" height="18" fill="#1d514c"/>
+<rect x="128" y="134" width="230" height="1" fill="#314953"/>
+<text x="243" y="129" fill="#83e3cb" text-anchor="middle">逐步编辑执行流程</text>
+<rect x="361" y="117" width="230" height="18" fill="#233945"/>
+<rect x="361" y="134" width="230" height="1" fill="#314953"/>
+<text x="476" y="129" fill="#eff6fa" text-anchor="middle">检查参数与步骤</text>
+<text x="130" y="147" fill="#a3b9c7" text-anchor="start">操作指南与注意事项</text>
+<rect x="128" y="151" width="463" height="102" fill="#08131a"/>
+<text x="134" y="165" fill="#eff6fa" text-anchor="start">读取目标容器，记录散货、满盒和空余槽位。</text>
+<text x="134" y="179" fill="#eff6fa" text-anchor="start">若输出口正在补货，等待输送完成后再核对余量。</text>
+<text x="134" y="193" fill="#eff6fa" text-anchor="start">遇到未加载的容器或未知填充物时，向玩家报告。</text>
+<text x="128" y="363" fill="#a3b9c7" text-anchor="start">有未保存的更改</text>
+<rect x="128" y="372" width="33" height="18" fill="#233945"/>
+<rect x="128" y="389" width="33" height="1" fill="#314953"/>
+<text x="144.5" y="384" fill="#eff6fa" text-anchor="middle">‹</text>
+<text x="188" y="384" fill="#a3b9c7" text-anchor="middle">1 / 2</text>
+<rect x="215" y="372" width="33" height="18" fill="#233945"/>
+<rect x="215" y="389" width="33" height="1" fill="#314953"/>
+<text x="231.5" y="384" fill="#eff6fa" text-anchor="middle">›</text>
+<rect x="253" y="372" width="338" height="18" fill="#1d514c"/>
+<rect x="253" y="389" width="338" height="1" fill="#314953"/>
+<text x="422" y="384" fill="#83e3cb" text-anchor="middle">校验并另存候选版本</text>
+</g></svg>

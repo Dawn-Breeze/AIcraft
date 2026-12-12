@@ -1,0 +1,20 @@
+{
+  "id":"live-small-dripleaf",
+  "fixture":"natural",
+  "naturalDelivery":true,
+  "observerNightVision":true,
+  "liveModelTest":true,
+  "liveExpect":{"main":{"terminal":"goal/completed","minRequests":1,"minDecisions":1,
+    "verifiedTools":["mine.prospect","inventory.put"]}},
+  "steps":[
+    {"id":"spawn-chest-starts-empty","op":"deliveryChest","item":"minecraft:small_dripleaf",
+      "expect":{"count":0,"allItems":0,"nearby":true,"alive":true}},
+    {"id":"request-one-small-dripleaf","op":"liveActions","actions":[{"type":"queue","label":"main",
+      "text":"从出生点出发，在自然地形采集 1 个小型垂滴叶（minecraft:small_dripleaf），带回主世界出生点并放进坐标 {{delivery}} 的箱子。按需查阅内置 Wiki、使用群系定位和 mine.prospect。允许使用随身的鞘翅、烟花和末影珍珠。遇到阻碍自行寻找可行路径或换搜索区，完成前核对箱内实际数量。"}],
+      "expect":{"current":"main","taskCount":1}},
+    {"id":"wait-for-model-delivery","op":"liveStatus","withinTicks":48000,
+      "expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"verify-exactly-one-small-dripleaf-in-spawn-chest","op":"deliveryChest","item":"minecraft:small_dripleaf",
+      "expect":{"count":1,"allItems":1,"nearby":true,"alive":true}}
+  ]
+}

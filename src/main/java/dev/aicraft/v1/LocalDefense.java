@@ -30,7 +30,7 @@ final class LocalDefense implements Work {
     private final UUID requested;
     private final Set<UUID> screened;
     private final Set<BlockPos> rejected=new HashSet<>();
-    private int ticks, quiet, strikes, hits, defeats, guardTicks, nextMove, coverTicks;
+    private int ticks, quiet, strikes, hits, defeats, guardTicks, nextMove, coverTicks, creeperRearmUntil;
     private boolean shielding, retreat, everRetreated;
     private float damage, observedHealth;
     private String threat="";
@@ -136,13 +136,24 @@ final class LocalDefense implements Work {
                 .filter(mob -> mob.getUUID().equals(target)).findFirst().orElse(closest);
         if (!opponent.getUUID().equals(target)) {
             target=opponent.getUUID();
+            creeperRearmUntil=0;
             targetPosition=null;
             rejected.clear();
             cancelMove();
         }
         threat=BuiltInRegistries.ENTITY_TYPE.getKey(opponent.getType()).toString();
         boolean detonate=opponent instanceof Creeper creeper && (creeper.isIgnited() || creeper.getSwellDir()>0);
-        boolean creeperDanger=opponent instanceof Creeper && (requested==null || !requested.equals(opponent.getUUID()) || detonate);
+        boolean visible=actor.hasLineOfSight(opponent);
+        boolean inReach=visible && actor.canAttack(opponent) && actor.isWithinEntityInteractionRange(opponent,0);
+        boolean creeperDanger=false;
+        if (opponent instanceof Creeper creeper) {
+            boolean armed=selectWeapon() || usableWeapon(actor.getMainHandItem());
+            boolean charged=actor.getAttackStrengthScale(.5f)>=.95f;
+            float fuse=creeper.getSwelling(1f);
+            boolean opening=inReach && charged && fuse<.35f && ticks>=creeperRearmUntil;
+            creeperDanger=creeper.isIgnited() || !armed || actor.getHealth()<14
+                    || detonate && !opening || ticks<creeperRearmUntil && actor.distanceToSqr(opponent)<25;
+        }
         boolean needsRetreat=creeperDanger || actor.getHealth()<=9 || threats.size()>2;
         if (needsRetreat!=retreat) {
             retreat=needsRetreat;
@@ -165,8 +176,7 @@ final class LocalDefense implements Work {
             } else guard(opponent,detonate);
             return null;
         }
-        boolean visible=actor.hasLineOfSight(opponent);
-        if (visible && actor.canAttack(opponent) && actor.isWithinEntityInteractionRange(opponent,0)) {
+        if (inReach) {
             cancelMove();
             body.lookAt(opponent.getBoundingBox().getCenter());
             if (selectWeapon() || actor.getAttackStrengthScale(.5f)<.95f) {
@@ -175,6 +185,7 @@ final class LocalDefense implements Work {
             }
             phase="strike";
             strike(opponent);
+            if (opponent instanceof Creeper && opponent.isAlive()) creeperRearmUntil=ticks+12;
             return null;
         }
         if (visible && origin.distSqr(opponent.blockPosition())<=144 && origin.distSqr(actor.blockPosition())<=144) {
@@ -285,15 +296,12 @@ final class LocalDefense implements Work {
     }
     private boolean selectWeapon() {
         var inventory=body.player().getInventory();
-        var held=inventory.getSelectedItem();
-        if (usableWeapon(held)) return false;
         for (var tag : List.of(ItemTags.SWORDS,ItemTags.AXES)) {
-            for (int i=0;i<9;i++) {
+            var held=inventory.getSelectedItem();
+            if (held.is(tag) && usableWeapon(held)) return false;
+            for (int i=0;i<36;i++) {
                 var stack=inventory.getItem(i);
-                if (stack.is(tag) && usableWeapon(stack)) {
-                    inventory.setSelectedSlot(i);
-                    return true;
-                }
+                if (stack.is(tag) && usableWeapon(stack) && HandInventory.hold(body.player(),i)>=0) return true;
             }
         }
         return false;

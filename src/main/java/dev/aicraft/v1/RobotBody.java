@@ -50,7 +50,7 @@ final class RobotBody implements Baritone.Actuator {
     private final PortableStorage portableStorage;
     private final IntPredicate cargoSlot;
     private final FlightGear flightGear=new FlightGear();
-    private final ExcavationPassages excavationPassages=new ExcavationPassages();
+    private final ExcavationPassages excavationPassages;
     private ServerPlayer player;
     private PortalTransit.Arrival latestPortal;
     private float forward, strafe;
@@ -65,7 +65,7 @@ final class RobotBody implements Baritone.Actuator {
     private long blockBreaks;
     private BlockPos lastBroken;
 
-    static RobotBody spawn(ServerPlayer owner,PortableStorage portableStorage,IntPredicate cargoSlot) {
+    static RobotBody spawn(ServerPlayer owner,PortableStorage portableStorage,IntPredicate cargoSlot,RouteBook routes) {
         var server = owner.level().getServer();
         var id = UUID.nameUUIDFromBytes(("aicraft:v1:" + owner.getUUID()).getBytes(StandardCharsets.UTF_8));
         if (server.getPlayerList().getPlayerByName(NAME) != null || server.getPlayerList().getPlayer(id) != null) {
@@ -111,7 +111,7 @@ final class RobotBody implements Baritone.Actuator {
             actor.teleportTo(level, position.x, position.y, position.z, Set.of(), yaw, pitch, true);
             wire.acknowledge(actor);
             actor.setOnGround(WorldAccess.standable(level, actor, actor.blockPosition()));
-            return new RobotBody(server, actor, wire, portableStorage,cargoSlot);
+            return new RobotBody(server, actor, wire, portableStorage,cargoSlot,routes);
         } catch (RuntimeException error) {
             if (server.getPlayerList().getPlayer(id) == actor) server.getPlayerList().remove(actor);
             wire.close();
@@ -120,13 +120,14 @@ final class RobotBody implements Baritone.Actuator {
     }
 
     private RobotBody(MinecraftServer server, ServerPlayer player, MemoryConnection wire,PortableStorage portableStorage,
-                      IntPredicate cargoSlot) {
+                      IntPredicate cargoSlot,RouteBook routes) {
         this.server = server;
         this.id = player.getUUID();
         this.player = player;
         this.wire = wire;
         this.portableStorage = portableStorage;
         this.cargoSlot=cargoSlot;
+        excavationPassages=new ExcavationPassages(routes);
         ((PortableCarrier)player.getInventory()).aicraft$portableStorage(portableStorage);
         PortalTransit.track(player);
     }

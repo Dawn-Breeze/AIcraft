@@ -29,6 +29,10 @@ final class ElytraJourney implements Work {
     private String directStatus="";
     private RollingElytra rolling;
     private ElytraTakeoff takeoff;
+    private PrecisionElytra precision;
+    private Object precisionEvidence;
+    private boolean precisionTried;
+    private int precisionWait;
 
     ElytraJourney(RobotBody body,BlockPos goal,int radius,int rockets) {
         this.body=body;
@@ -41,10 +45,30 @@ final class ElytraJourney implements Work {
         rolling=new RollingElytra(body,goal,rockets);
         return this;
     }
-    int rocketsRemaining() { return rolling==null?rockets-(active==null?0:active.rocketsUsed()):rolling.rocketsRemaining(); }
+    int rocketsRemaining() {
+        if (precision!=null) return rockets-precision.rocketsUsed();
+        return rolling==null?rockets-(active==null?0:active.rocketsUsed()):rolling.rocketsRemaining();
+    }
 
     @Override public Receipt tick() {
         var actor=body.player();
+        if (!precisionTried && rolling==null) {
+            if (PrecisionElytra.inRange(body,goal,rockets) && ++precisionWait<=12
+                    && (PrecisionElytra.awaitingFooting(actor) || WorldAccess.state(actor.level(),goal)==null)) return null;
+            precisionTried=true;
+            precision=PrecisionElytra.local(body,goal,radius,rockets,true);
+        }
+        if (precision!=null) {
+            var result=precision.tick();
+            if (result==null) return null;
+            boolean launched=precision.launched();
+            precisionEvidence=result.evidence();
+            rockets-=precision.rocketsUsed();
+            precision.cancel();
+            precision=null;
+            if (result.state().equals("verified")) return Receipt.verified(progress());
+            if (launched || !actor.onGround()) return Receipt.partial(result.code(),progress());
+        }
         if (rolling==null && steps==0 && active==null) {
             double distance=actor.position().distanceTo(Vec3.atBottomCenterOf(goal));
             if (distance<12 && takeoff==null) return finish("OUTSIDE_OPEN_FLIGHT_RANGE");
@@ -179,6 +203,8 @@ final class ElytraJourney implements Work {
         result.put("rocketsRemaining",rocketsRemaining());
         FlightRockets.report(result,actor,rocketBudget,rocketsRemaining());
         result.put("legs",List.copyOf(legs));
+        if (precision!=null) result.put("precisionFlight",precision.progress());
+        else if (precisionEvidence!=null) result.put("precisionFlight",precisionEvidence);
         if (takeoff!=null) result.put("takeoff",takeoff.progress());
         if (corridor!=null) {
             result.put("preparation",corridorReady?"ready":"loading");
@@ -188,11 +214,13 @@ final class ElytraJourney implements Work {
         return result;
     }
     @Override public boolean yieldForDefense() {
+        if (precision!=null) return precision.yieldForDefense();
         if (rolling!=null) return rolling.yieldForDefense();
         if (active!=null) return active.yieldForDefense();
         return takeoff==null || takeoff.yieldForDefense();
     }
     @Override public void cancel() {
+        if (precision!=null) precision.cancel();
         if (active!=null) active.cancel();
         if (corridor!=null) corridor.release();
         if (rolling!=null) rolling.cancel();

@@ -1,0 +1,16 @@
+{
+  "id":"creeper-delivery","fixture":"saved","start":[5,251,8],"observer":[4,251,14],
+  "platforms":[{"from":[1,250,2],"to":[20,250,16]}],
+  "blocks":[{"pos":[12,251,8],"block":"minecraft:barrel"}],
+  "inventory":[{"slot":9,"item":"minecraft:netherite_sword","count":1,"enchantments":{"minecraft:sharpness":5}},
+    {"slot":12,"item":"minecraft:small_dripleaf","count":1}],
+  "steps":[
+    {"id":"creeper-between-robot-and-chest","op":"spawnCreeper","pos":[9,251,8]},
+    {"id":"local-defense-clears-the-threat","op":"defenseAudit","withinTicks":580,
+      "expect":{"starts":1,"interruptions":0,"results":[{"state":"verified","code":"OK","evidence":{"threat":"minecraft:creeper","defeats":1,"healthLost":0}}]}},
+    {"id":"complete-delivery","op":"call","tool":"inventory.put","timeoutTicks":220,
+      "args":{"pos":[12,251,8],"item":"minecraft:small_dripleaf","amount":1},
+      "expect":{"state":"verified","evidence":{"moved":1}}},
+    {"id":"verify-delivery","op":"itemCount","pos":[12,251,8],"item":"minecraft:small_dripleaf","expect":{"count":1}}
+  ]
+}

@@ -28,7 +28,7 @@ final class MachineFiles {
             Files.createDirectories(file.getParent());
             Path pending = Files.createTempFile(file.getParent(), ".machine-", ".pending");
             try {
-                Files.writeString(pending, AICraft.JSON.toJson(value));
+                Files.writeString(pending, value.toString());
                 Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(pending);

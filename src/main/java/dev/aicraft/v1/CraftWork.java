@@ -29,6 +29,8 @@ public final class CraftWork implements Work {
     private final int amount, waitLimit;
     private final boolean pickup;
     private Choice choice;
+    private List<String> exactInputs;
+    CraftWork exactInputs(List<String> items) { exactInputs=List.copyOf(items); return this; }
     private AbstractCraftingMenu menu;
     private ItemEntity accepting;
     private int waiting, crafted, kept, dropped, pickedUp;
@@ -41,7 +43,12 @@ public final class CraftWork implements Work {
         String options="pos recipe components pickup";
         tools.register("craft.plan","按当前存档工作台配方查询。output 为物品 ID，amount 为要生产的件数。pos 是工作台坐标，省略使用随身 2x2；pickup=true 把脚边掉落物样本计入材料估算。","output amount",options,
                 (body,args) -> Work.immediate(() -> new CraftWork(body,args).plan()));
-        tools.register("craft.execute","使用原版网格配方生产至少 amount 件 output。delivery=inventory 入包或 drop 向前抛出新产物。需要工作台请传 pos。pickup=true 按需拾取脚边原料，idleTicks 指定断料时等补给的上限。返回实际合成、入包与抛出数量。","output amount delivery",options+" idleTicks",CraftWork::new);
+        tools.register("craft.execute","单件传 output,amount,delivery 或批量传 targets={物品ID:最终数量} 或木材 family,amount。批量只入背包，可指定工作台 pos，按需在身边放置工作台和原木去皮。单件使用原版网格配方生产至少 amount 件 output。delivery=inventory 入包或 drop 向前抛出新产物。需要工作台请传 pos。pickup=true 按需拾取脚边原料，idleTicks 指定断料时等补给的上限。返回实际合成、入包与抛出数量。","",options+" output amount delivery targets family idleTicks",(body,args) -> {
+                    if (args.has("targets") || args.has("family")) return new CraftBatch(body,args);
+                    for (String key:List.of("output","amount","delivery"))
+                        if (!args.has(key)) throw new IllegalArgumentException("MISSING "+key);
+                    return new CraftWork(body,args);
+                });
     }
 
     CraftWork(RobotBody body,JsonObject args) {
@@ -187,7 +194,8 @@ public final class CraftWork implements Work {
                 if (!stock.canCraft(choice.recipe,null)) return waiting++<waitLimit ? null : stop("MATERIAL_FEED_EXHAUSTED");
             }
             waiting=0;
-            menu.handlePlacement(false,false,choice.holder,world,actor.getInventory());
+            if (exactInputs==null) menu.handlePlacement(false,false,choice.holder,world,actor.getInventory());
+            else if (!placeExact()) return stop("BATCH_INGREDIENT_CHANGED");
             var result=menu.getResultSlot();
             var stack=result.getItem().copy();
             if (stack.isEmpty() || !output.equals(WorldAccess.item(stack)) || !ItemFacts.matches(world,stack,components))
@@ -224,6 +232,31 @@ public final class CraftWork implements Work {
         }
         return crafted>=amount ? Receipt.verified(progress()) : null;
     }
+    // Recipe-book autofill may consume a reserved member of a tag (e.g. stripped logs).
+    // Use ordinary menu clicks and still verify the live recipe and result slot above.
+    private boolean placeExact() {
+        var placement=choice.recipe.placementInfo();
+        var grid=menu.getInputGridSlots();
+        if (placement.ingredients().size()!=exactInputs.size() || grid.stream().anyMatch(Slot::hasItem)) return false;
+        int width=choice.recipe instanceof ShapedRecipe r?r.getWidth():menu.getGridWidth();
+        var indices=placement.slotsToIngredientIndex();
+        for (int i=0;i<indices.size();i++) {
+            int index=indices.getInt(i);
+            if (index<0) continue;
+            String item=exactInputs.get(index);
+            var dest=grid.get(i/width*menu.getGridWidth()+i%width);
+            var source=menu.slots.stream().filter(s->s.container==actor.getInventory() && s.getContainerSlot()<36
+                    && CraftBatch.usable(s.getItem()) && item.equals(WorldAccess.item(s.getItem()))
+                    && placement.ingredients().get(index).test(s.getItem()) && s.mayPickup(actor)).findFirst().orElse(null);
+            if (source==null || !dest.mayPlace(source.getItem())) return false;
+            menu.clicked(source.index,0,ContainerInput.PICKUP,actor);
+            menu.clicked(dest.index,1,ContainerInput.PICKUP,actor);
+            if (!menu.getCarried().isEmpty()) menu.clicked(source.index,0,ContainerInput.PICKUP,actor);
+            if (!menu.getCarried().isEmpty() || !dest.hasItem() || !item.equals(WorldAccess.item(dest.getItem()))) return false;
+        }
+        return true;
+    }
+
     private Receipt stop(String reason) {
         return crafted>0 || pickedUp>0 ? Receipt.partial(reason,progress()) : Receipt.blocked(reason,progress());
     }

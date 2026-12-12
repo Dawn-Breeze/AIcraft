@@ -24,8 +24,12 @@ final class RouteTravel implements Work {
     private RouteChunkWindow destinationWindow;
     private Set<net.minecraft.world.level.ChunkPos> destinationChunks;
     private SegmentedElytra flight;
+    private PrecisionElytra precision;
+    private boolean precisionTried;
+    private int precisionWait;
     private PassageExit passageExit;
     private Object flightEvidence, passageEvidence;
+    private String passageFailure;
     private int rockets, rocketBudget, destinationWait;
     private boolean destinationChecked, discoveryReady, passageChecked;
     private int passageTicks;
@@ -66,7 +70,7 @@ final class RouteTravel implements Work {
 
     private RouteBook.Point point(String id) { return book.point(id,discovery); }
 
-    private boolean readyForPlanning() {
+    private boolean prepareDestination() {
         var actor=body.player();
         if (!destinationChecked) {
             var level=MachineFiles.level(actor.level().getServer(),goal.dimension());
@@ -80,15 +84,59 @@ final class RouteTravel implements Work {
             }
             destinationChecked=true;
         }
+        return true;
+    }
+
+    private boolean readyForPlanning() {
+        if (!prepareDestination()) return false;
         if (containerGoal || discoveryReady) return true;
-        if (discovery==null) discovery=new PortalDiscovery(actor,goal);
+        if (discovery==null) discovery=book.discover(body,goal);
         return discoveryReady=discovery.tick();
     }
     @Override public Receipt tick() {
         var actor=body.player();
         if (actor.containerMenu!=actor.inventoryMenu) return failed("MENU_BUSY");
+        if (!precisionTried && edge==null && !containerGoal && goal.dimension().equals(WorldAccess.dimension(actor.level()))) {
+            var landing=walkingGoal(goal);
+            // Compare longer indoor flights against the door network before committing to takeoff.
+            if (actor.blockPosition().distSqr(landing)>96*96 && PrecisionElytra.inRange(body,landing,rockets)) {
+                if (!readyForPlanning()) return null;
+                var alternative=plan(null);
+                if (alternative!=null && alternative.edges().stream().anyMatch(e->!e.mode().equals("walk") && !e.mode().equals("elytra")))
+                    precisionTried=true;
+            }
+            if (!precisionTried && PrecisionElytra.inRange(body,landing,rockets)) {
+                if (++precisionWait<=12 && PrecisionElytra.awaitingFooting(actor)) return null;
+                if (WorldAccess.state(actor.level(),landing)==null && !prepareDestination()) return null;
+            }
+            if (!precisionTried) precision=PrecisionElytra.local(body,landing,1,rockets,false);
+            precisionTried=true;
+        }
+        if (precision!=null) {
+            elapsed++;
+            var result=precision.tick();
+            if (result==null) return null;
+            var touchdown=precision.touchdown();
+            flightEvidence=result.evidence();
+            rockets-=precision.rocketsUsed();
+            precision.cancel();
+            precision=null;
+            if (result.state().equals("verified") && reachedDestination(actor)) {
+                var actual=RouteBook.location(actor);
+                var start=new RouteBook.Location(origin.dimension(),origin.feet());
+                legs.add(new RouteBook.Leg("@here",goal.id(),"elytra",elapsed,start,actual,
+                        List.of(touchdown==null?actual.feet():WorldAccess.coords(touchdown))));
+                checkpoints.add(goal.id());
+                recordTrip("complete","OK");
+                settled=true;
+                return Receipt.verified(progress());
+            }
+            if (!actor.onGround()) return failed(result.code());
+            elapsed=0;
+        }
         if (edge==null) {
-            if (actor.onGround() && goal.dimension().equals(WorldAccess.dimension(actor.level()))
+            if (passageFailure!=null) return failed(passageFailure);
+            if (passageExit==null && actor.onGround() && goal.dimension().equals(WorldAccess.dimension(actor.level()))
                     && reachedDestination(actor) && PortalCrossing.safe(actor,actor.blockPosition())) {
                 book.verifiedLegacyFeet(goal,actor);
                 recordTrip("complete","OK");
@@ -125,7 +173,8 @@ final class RouteTravel implements Work {
             flightEvidence=result.evidence();
             rockets=flight.rocketsRemaining();
             for (var landing : flight.landings()) legVia.add(WorldAccess.coords(landing));
-            if (result.state().equals("verified") && reachedDestination(actor)) return finishLeg();
+            var end=edge.to().equals(goal.id())?goal:point(edge.to());
+            if (result.state().equals("verified") && actor.blockPosition().equals(walkingGoal(end))) return finishLeg();
             if (!actor.onGround()) return failed(result.code());
             return rejectLeg(result.code(),result.evidence());
         }
@@ -147,6 +196,7 @@ final class RouteTravel implements Work {
                     recordTrip("in_progress","PORTAL_OUTLET_CHANGED");
                 }
                 reached=null;
+                refreshDiscovery();
                 return rejectLeg("PORTAL_OUTLET_CHANGED",result.evidence());
             }
             return rejectLeg(result.code(),result.evidence());
@@ -163,7 +213,21 @@ final class RouteTravel implements Work {
         var start=point(edge.from());
         if (crossing && (!fromDimension.equals(WorldAccess.dimension(actor.level())) ||
                 actor.position().distanceToSqr(beforePortal)>64)) {
-            if (matches(book.point(edge.to()),8)) return finishLeg();
+            var expected=point(edge.to());
+            var actual=body.latestPortal();
+            boolean witnessed=actual!=null && actual!=priorPortal && actual.departure().world()==MachineFiles.level(actor.level().getServer(),fromDimension)
+                    && actual.departure().mode().equals(edge.mode())
+                    && actual.departure().entry().distSqr(start.portal())<=8;
+            if (witnessed) {
+                if (matches(expected,12)) return finishTransit();
+                // An unvisited gateway or changed respawn point can lead to a different landing.
+                legs.add(new RouteBook.Leg(edge.from(),"",edge.mode(),elapsed,legStart,RouteBook.location(actor),List.of()));
+                recordTrip("in_progress","PORTAL_OUTLET_CHANGED");
+                reached=null;
+                rejectLeg("PORTAL_OUTLET_CHANGED",Map.of("feet",WorldAccess.coords(actor.blockPosition())));
+                refreshDiscovery();
+                return null;
+            }
             book.outletChanged(edge);
             reached=null;
             return rejectLeg("PORTAL_OUTLET_CHANGED",Map.of("dimension",WorldAccess.dimension(actor.level()),
@@ -180,26 +244,24 @@ final class RouteTravel implements Work {
             if(result==null) return null;
             if(!result.state().equals("verified")) return rejectLeg(result.code(),result.evidence());
             crossing=true;
+            priorPortal=body.latestPortal();
+            navigation.cancel();
+            navigation=null;
             fromDimension=WorldAccess.dimension(actor.level());
             beforePortal=actor.position();
-            navigation=new Navigation(body,start.portal(),Navigation.Mode.FEET,null);
+            if (edge.mode().equals("end") && actor.level().dimension()==net.minecraft.world.level.Level.END)
+                actor.seenCredits=true; // The embedded player has no client to dismiss the credits screen.
         }
         if (edge.mode().equals("gateway_pearl")) {
+            if (!fired && actor.level().getBlockEntity(start.portal()) instanceof net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity gate
+                    && gate.isCoolingDown()) return elapsed>2400?failed("GATEWAY_COOLDOWN_TIMEOUT"):null;
             if (!fired && !throwPearl(start.portal())) return rejectLeg("GATEWAY_PEARL_UNAVAILABLE",Map.of("portal",start.entrance()));
         } else {
-            if (edge.mode().equals("end")) {
-                // Ground pathfinding treats an end portal as a hazard. Cross from a registered nearby foothold.
-                var aim=Vec3.atCenterOf(start.portal());
-                if (actor.position().distanceToSqr(aim)>16) return rejectLeg("END_PORTAL_OUT_OF_RANGE",Map.of("portal",start.entrance()));
-                if (actor.blockPosition().getX()==start.portal().getX() && actor.blockPosition().getZ()==start.portal().getZ()) body.stop();
-                else {
-                    body.lookAt(aim);
-                    body.input(.6f,0,false,false,false,false,false);
-                }
-            } else {
-                var result=navigation.tick();
-                if (result!=null && !result.state().equals("verified")) return rejectLeg(result.code(),result.evidence());
-            }
+            var aim=Vec3.atCenterOf(start.portal());
+            if (actor.position().distanceToSqr(aim)>25) return rejectLeg("PORTAL_OUT_OF_RANGE",Map.of("portal",start.entrance()));
+            body.lookAt(aim);
+            boolean centered=actor.position().subtract(aim).horizontalDistance()<.22;
+            body.input(centered?0:.6f,0,false,false,actor.onGround() && start.portal().getY()>actor.blockPosition().getY(),false,false);
         }
         return elapsed>2400 || fired && elapsed>shotDeadline ? failed("EFFECT_UNCONFIRMED") : null;
     }
@@ -234,9 +296,23 @@ final class RouteTravel implements Work {
         }
         passageExit.cancel();
         passageExit=null;
+        if (!result.state().equals("verified")) passageFailure=result.code();
+        initialPlan=null;
+        if (discovery!=null) refreshDiscovery();
         passageChecked=true;
         reached=null;
         return true;
+    }
+    private void refreshDiscovery() {
+        if (discovery!=null) discovery.close();
+        discovery=null;
+        discoveryReady=false;
+    }
+    private Receipt finishTransit() {
+        finishLeg();
+        reached=null;
+        refreshDiscovery();
+        return null;
     }
     private int shotDeadline;
     private boolean expectedOutlet(RouteBook.Point expected) {
@@ -306,10 +382,7 @@ final class RouteTravel implements Work {
         var actor=body.player();
         var aim=Vec3.atCenterOf(gate);
         var eye=actor.getEyePosition();
-        if(pearls<1 || eye.distanceTo(aim)>4 || !WorldAccess.loadedRay(actor.level(),eye,aim) ||
-                actor.level().clip(new net.minecraft.world.level.ClipContext(eye,aim,
-                    net.minecraft.world.level.ClipContext.Block.COLLIDER,net.minecraft.world.level.ClipContext.Fluid.NONE,actor))
-                    .getType()!=net.minecraft.world.phys.HitResult.Type.MISS) return false;
+        if (pearls<1 || actor.getHealth()<=6 || eye.distanceTo(aim)>4 || !EndPortals.clear(actor.level(),actor,eye,aim)) return false;
         var hand=InteractionHand.OFF_HAND;
         int selected=actor.getInventory().getSelectedSlot();
         if(!actor.getOffhandItem().is(Items.ENDER_PEARL)) {
@@ -360,13 +433,14 @@ final class RouteTravel implements Work {
     }
     @Override public boolean allowsTransit(String dimension) {
         if (netherCrossing!=null) return netherCrossing.allowsTransit(dimension);
-        return crossing && !edge.mode().equals("gateway") && !edge.mode().equals("gateway_pearl") && !dimension.equals(fromDimension);
+        if (!crossing) return false;
+        var arrival=body.latestPortal();
+        return arrival!=null && arrival!=priorPortal && arrival.departure().mode().equals(edge.mode())
+                && WorldAccess.dimension(arrival.world()).equals(dimension);
     }
     @Override public boolean yieldForDefense() {
-        if (passageExit!=null) {
-            passageExit.cancel();
-            passageExit=null;
-        }
+        if (precision!=null) return precision.yieldForDefense();
+        if (passageExit!=null) return passageExit.yieldForDefense();
         if (netherCrossing!=null) return netherCrossing.yieldForDefense();
         if (flight!=null) return false;
         if(crossing) return false;
@@ -386,20 +460,25 @@ final class RouteTravel implements Work {
     }
     private void recordTrip(String status,String code) {
         if (advanced()) book.rememberTrip(new RouteBook.Trip(origin,goal,List.copyOf(checkpoints),tripId,status,code,
-                List.copyOf(legs),RouteBook.location(body.player()),pearls));
+                List.copyOf(legs),RouteBook.location(body.player()),pearls,remainingRockets()));
     }
+    private int remainingRockets() {
+        return precision!=null?rockets-precision.rocketsUsed():flight==null?rockets:flight.rocketsRemaining();
+    }
+
     @Override public Object progress() {
         var actor=body.player();
         var result=new LinkedHashMap<String,Object>(Map.of("target",goal.id(),"trip",tripId,"dimension",WorldAccess.dimension(actor.level()),"feet",WorldAccess.coords(actor.blockPosition()),
             "checkpoints",List.copyOf(checkpoints),"next",edge==null?"":edge.to(),"pearlsRemaining",pearls,"crossing",crossing,
                 "rejectedLegs",List.copyOf(rejected)));
-        int remaining=flight==null?rockets:flight.rocketsRemaining();
+        int remaining=remainingRockets();
         result.put("rocketsRemaining",remaining);
         FlightRockets.report(result,actor,rocketBudget,remaining);
         result.put("legs",List.copyOf(legs));
         if (discovery!=null) result.put("predictedPortalEdges",discovery.edges().size());
-        if (flightEvidence!=null) result.put("flight",flightEvidence);
+        if (precision!=null) result.put("flight",precision.progress());
         else if (flight!=null) result.put("flight",flight.progress());
+        else if (flightEvidence!=null) result.put("flight",flightEvidence);
         if (passageEvidence!=null) result.put("passageExit",passageEvidence);
         else if (passageExit!=null) result.put("passageExit",passageExit.progress());
         return result;
@@ -410,6 +489,7 @@ final class RouteTravel implements Work {
             settled=true;
         }
         stopLeg();
+        if (precision!=null) precision.cancel();
         if(passageExit!=null) passageExit.cancel();
         if(discovery!=null) discovery.close();
         if(destinationWindow!=null) destinationWindow.close();

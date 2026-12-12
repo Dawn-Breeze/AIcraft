@@ -1,0 +1,21 @@
+{
+  "id":"shallow-water-gathering","fixture":"saved","start":[6,252,8],"observer":[3,251,4],
+  "platforms":[
+    {"from":[2,250,3],"to":[17,250,13],"block":"minecraft:clay"},
+    {"from":[6,251,5],"to":[6,251,11]},
+    {"from":[14,251,5],"to":[14,251,11]},
+    {"from":[7,251,5],"to":[13,251,5]},
+    {"from":[7,251,11],"to":[13,251,11]},
+    {"from":[7,251,6],"to":[13,251,10],"block":"minecraft:water"}
+  ],
+  "blocks":[{"pos":[11,251,8],"block":"minecraft:small_dripleaf","doublePlant":true}],
+  "inventory":[{"slot":0,"item":"minecraft:shears","count":1}],
+  "steps":[
+    {"id":"spawn-sunken-shallow-drop","op":"drop","pos":[11,251,8],"item":"minecraft:lapis_lazuli","count":1},
+    {"id":"pick-up-wading-and-return-to-shore","op":"call","tool":"world.collect","timeoutTicks":850,
+      "args":{"item":"minecraft:lapis_lazuli"},"expect":{"state":"verified","evidence":{"collected":1,"water":{"returned":true,"submerged":false}}}},
+    {"id":"collect-waterlogged-plant","op":"call","tool":"mine.prospect","timeoutTicks":850,
+      "args":{"center":[11,251,8],"block":"minecraft:small_dripleaf","minY":251,"maxY":252,"chunkRadius":0,"amount":1,"maxDig":0},
+      "expect":{"state":"verified","evidence":{"collected":1,"excavated":0,"harvestWater":{"returned":true,"submerged":false}}}}
+  ]
+}

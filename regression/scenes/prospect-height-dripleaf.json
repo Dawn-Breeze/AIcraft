@@ -1,0 +1,29 @@
+{
+  "id":"prospect-height-dripleaf",
+  "fixture":"saved",
+  "start":[6,249,6],
+  "observer":[4,249,6],
+  "platforms":[{"from":[2,248,2],"to":[13,248,12]}],
+  "blocks":[
+    {"pos":[9,248,6],"block":"minecraft:moss_block"},
+    {"pos":[9,249,6],"block":"minecraft:big_dripleaf_stem"},
+    {"pos":[9,250,6],"block":"minecraft:big_dripleaf_stem"},
+    {"pos":[9,251,6],"block":"minecraft:big_dripleaf"}
+  ],
+  "inventory":[
+    {"slot":0,"item":"minecraft:firework_rocket","count":64},
+    {"slot":10,"item":"minecraft:firework_rocket","count":32}
+  ],
+  "steps":[
+    {"id":"permit-all-held-rockets-by-default","op":"call","tool":"travel.assess","args":{"pos":[100,249,6]},
+      "expect":{"state":"verified","evidence":{"rocketBudget":96,"rocketInventory":{"availableTotal":96}}}},
+    {"id":"respect-explicit-zero-budget","op":"call","tool":"travel.assess","args":{"pos":[100,249,6],"maxRockets":0},
+      "expect":{"state":"verified","evidence":{"rocketBudget":0,"rocketInventory":{"availableTotal":96}}}},
+    {"id":"accept-the-negative-band-through-zero","op":"call","tool":"mine.prospect","timeoutTicks":250,
+      "args":{"center":[6,0,6],"minY":-64,"maxY":0,"block":"minecraft:light_blue_wool","amount":1,"chunkRadius":0},
+      "expect":{"state":"partial","code":"PROSPECT_REGION_EXHAUSTED","evidence":{"minY":-64,"maxY":0,"scannedChunks":1}}},
+    {"id":"find-the-plant-at-the-inclusive-upper-bound-and-harvest-the-stem","op":"call","tool":"mine.prospect","timeoutTicks":700,
+      "args":{"center":[9,251,6],"minY":187,"maxY":251,"block":"minecraft:big_dripleaf","amount":1,"chunkRadius":0,"maxDig":0},
+      "expect":{"state":"verified","evidence":{"minY":187,"maxY":251,"collected":1,"harvested":[[9,249,6]]}}}
+  ]
+}

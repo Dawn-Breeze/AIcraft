@@ -430,6 +430,14 @@ final class ContainerWork implements Work {
         evidence.put("dimension", WorldAccess.dimension(world));
         if (target.anchor != null) evidence.put("position", WorldAccess.coords(target.anchor));
         if (target.doubled) evidence.put("doubleChest", true);
+        if (!move.toPack() && move.fromPack()) {
+            int existing=0;
+            for (int slot=0;slot<target.container.getContainerSize();slot++) {
+                var stack=target.container.getItem(slot);
+                if (stack.is(source.getItem())) existing+=stack.getCount();
+            }
+            evidence.put("itemCountBefore",existing);
+        }
         return shift(actor,sourceSlot,destinationSlot,move.amount(),evidence);
     }
 

@@ -52,7 +52,8 @@ final class BreakWork implements Work {
     private int miningTicks;
     private float progress;
     private Predicate<BlockPos> guard;
-    private final Map<UUID,String> guardedDrops=new HashMap<>();
+    private boolean trackDropIds, wading;
+    private final Map<UUID,String> observedDrops=new HashMap<>();
 
     BreakWork(RobotBody body, List<BlockPos> targets, String tool, String expected, HandInventory.Mining miningMode) {
         this.body = body;
@@ -66,6 +67,13 @@ final class BreakWork implements Work {
         this.guard=guard;
         return this;
     }
+
+    BreakWork trackDrops() {
+        trackDropIds=true;
+        return this;
+    }
+
+    BreakWork wading() { wading=true; return this; }
 
     @Override public Receipt tick() {
         var actor = body.player();
@@ -99,7 +107,8 @@ final class BreakWork implements Work {
             if (contact == null) { fail(actor, "CONTACT_LOST", null); continue; }
             if (guard!=null) {
                 contact=WorldAccess.contact(actor,actor.getEyePosition(),target);
-                if (contact==null || !actor.onGround() || !WorldAccess.standable(world,actor,actor.blockPosition())) {
+                if (contact==null || !actor.onGround() && !wading || !WorldAccess.standable(world,actor,actor.blockPosition())
+                        && !(wading && WaterWork.wading(actor,actor.blockPosition()))) {
                     fail(actor,"UNSAFE_OR_LOST_MINING_STANCE",null);
                     continue;
                 }
@@ -230,7 +239,7 @@ final class BreakWork implements Work {
             record.put("item", id);
             record.put("count", item.getItem().getCount());
             record.put("position", WorldAccess.coords(item.blockPosition()));
-            if (guard!=null) guardedDrops.put(item.getUUID(),id);
+            if (guard!=null || trackDropIds) observedDrops.put(item.getUUID(),id);
             drops.add(record);
         }
         return drops;
@@ -238,7 +247,7 @@ final class BreakWork implements Work {
 
     Set<UUID> matchingDrops(String item) {
         var matches=new HashSet<UUID>();
-        guardedDrops.forEach((id, kind) -> { if (kind.equals(item)) matches.add(id); });
+        observedDrops.forEach((id, kind) -> { if (kind.equals(item)) matches.add(id); });
         return matches;
     }
 

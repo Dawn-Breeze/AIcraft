@@ -33,6 +33,58 @@ final class LocalSurvival {
     private int recoveryDeadline, nextAttempt;
     private Meal meal;
     private boolean holding;
+    private WaterWork rescue;
+    private int retrySwim, rescueTicks, shoreRetries;
+    private boolean catchingBreath;
+
+    boolean rescueTick(RobotBody body,int tick,Runnable suspend,BiConsumer<String,Map<String,Object>> report) {
+        if (body==null || !body.online() || !body.player().isAlive()) {
+            reset();
+            return false;
+        }
+        var actor=body.player();
+        if (rescue==null && catchingBreath) {
+            if (actor.isInWater() && !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)
+                    && actor.getAirSupply()<260 && tick<retrySwim+55) {
+                body.input(0,0,false,false,!actor.onGround(),false,false);
+                return true;
+            }
+            catchingBreath=false;
+            body.stop();
+            if (actor.isInWater() && actor.getAirSupply()>=220 && shoreRetries++<1) {
+                rescue=WaterWork.rescue(body);
+                rescueTicks=0;
+            }
+        }
+        if (rescue==null) {
+            if (!WaterWork.danger(actor) || safeToStop(actor)) return false;
+            if (tick<retrySwim) {
+                // Keep floating while waiting for the next local search, including in deep shafts.
+                if (!actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)) return false;
+                body.input(0,0,false,false,true,false,false);
+                return true;
+            }
+            shoreRetries=0;
+            suspend.run();
+            yieldToDefense();
+            rescue=WaterWork.rescue(body);
+            rescueTicks=0;
+            report.accept("survival/water_escape",state(actor));
+        }
+        var result=rescue.tick();
+        if (result==null && ++rescueTicks<240) return true;
+        rescue.cancel();
+        rescue=null;
+        retrySwim=tick+12;
+        catchingBreath=actor.isInWater() && !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER);
+        String code=result==null?"WATER_ESCAPE_TIMEOUT":result.code();
+        var evidence=result!=null && result.evidence() instanceof Map<?,?> m?m:Map.of();
+        report.accept("survival/water_result",Map.of("code",code,"body",state(actor),"dry",!actor.isInWater(),
+                "seal",evidence.containsKey("sealed")?evidence.get("sealed"):evidence.containsKey("inlet")?evidence.get("inlet"):""));
+        return true;
+    }
+
+    boolean rescuing() { return rescue!=null || catchingBreath; }
 
     boolean tick(RobotBody body,int tick,BooleanSupplier yieldWork,BiConsumer<String,Map<String,Object>> report) {
         if (body==null || !body.online() || !body.player().isAlive()) {
@@ -122,14 +174,20 @@ final class LocalSurvival {
     }
 
     void reset() {
+        if (rescue!=null) rescue.cancel();
+        rescue=null;
+        retrySwim=0;
+        catchingBreath=false;
         yieldToDefense();
         recovering=null;
         nextAttempt=0;
     }
 
     private static boolean safeToStop(ServerPlayer actor) {
-        return actor.onGround() && !actor.isFallFlying() && !actor.isOnFire() && !actor.isInWater()
-                && !actor.isInLava() && SafeExcavation.safeStanding(actor.level(),actor,actor.blockPosition());
+        return actor.onGround() && !actor.isFallFlying() && !actor.isOnFire() && !actor.isInLava()
+                && (actor.isInWater()? !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)
+                    && WaterWork.wading(actor,actor.blockPosition())
+                    :SafeExcavation.safeStanding(actor.level(),actor,actor.blockPosition()));
     }
 
     private static int uses(ServerPlayer actor) {
@@ -137,7 +195,7 @@ final class LocalSurvival {
     }
 
     private static Map<String,Object> state(ServerPlayer actor) {
-        return Map.of("health",actor.getHealth(),"food",actor.getFoodData().getFoodLevel(),
+        return Map.of("health",actor.getHealth(),"air",actor.getAirSupply(),"food",actor.getFoodData().getFoodLevel(),
                 "feet",WorldAccess.coords(actor.blockPosition()));
     }
 }

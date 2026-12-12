@@ -1,0 +1,31 @@
+{
+  "id":"travel-auto-cave",
+  "fixture":"saved",
+  "start":[6,250,8],
+  "observer":[3,250,4],
+  "wearElytra":true,
+  "platforms":[{"from":[2,249,4],"to":[11,249,12]},{"from":[23,248,4],"to":[54,248,12]},{"from":[2,253,4],"to":[54,253,12]}],
+  "blocks":[],
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":8}],
+  "steps":[
+    {
+      "id":"assess-low-roof",
+      "op":"call",
+      "tool":"travel.assess",
+      "args":{"pos":[34,249,8],"maxRockets":8},
+      "timeoutTicks":50,
+      "expect":{"state":"verified","evidence":{"elytra":"PRECISION_CORRIDOR_CANDIDATE"}}
+    },
+    {
+      "id":"auto-cross-low-roof",
+      "op":"call",
+      "tool":"travel.go",
+      "args":{"pos":[34,249,8],"method":"auto","maxRockets":8},
+      "timeoutTicks":800,
+      "expect":{
+        "state":"verified",
+        "evidence":{"feet":[34,249,8],"transfers":[{"method":"elytra","result":{"state":"verified","evidence":{"mode":"precision","grounded":true}}}]}
+      }
+    }
+  ]
+}

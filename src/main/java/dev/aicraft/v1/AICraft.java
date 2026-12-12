@@ -30,6 +30,7 @@ public final class AICraft implements ModInitializer {
     static final Gson JSON = new Gson();
     private final Map<MinecraftServer, Partner> partners = new IdentityHashMap<>();
 
+    static AICraft instance;
     Partner localPartner(ServerPlayer owner) {
         if (!allowed(owner)) throw new IllegalArgumentException("LOCAL_WORLD_OWNER_REQUIRED");
         var partner = partners.get(owner.level().getServer());
@@ -38,6 +39,7 @@ public final class AICraft implements ModInitializer {
     }
 
     @Override public void onInitialize() {
+        instance=this;
         WikiArchive.preload();
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, player, type) -> {
             String text = message.signedContent();
@@ -79,6 +81,8 @@ public final class AICraft implements ModInitializer {
             dispatcher.register(Commands.literal("aicraft")
                 .requires(AICraft::commandVisible)
                 .executes(ctx -> command(ctx.getSource(), Partner::status))
+                .then(Commands.literal("ui").executes(ctx -> command(ctx.getSource(), (partner,player) -> ControlScreen.open())))
+                .then(Commands.literal("projects").executes(ctx -> command(ctx.getSource(), (partner,player) -> ProjectScreen.open())))
                 .then(Commands.literal("spawn").executes(ctx -> command(ctx.getSource(), Partner::spawn)))
                 .then(Commands.literal("status").executes(ctx -> command(ctx.getSource(), Partner::status)))
                 .then(Commands.literal("quickshulker").executes(ctx -> command(ctx.getSource(),Partner::portableStatus))

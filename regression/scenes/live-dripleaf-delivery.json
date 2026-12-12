@@ -1,0 +1,22 @@
+{
+  "id":"live-dripleaf-delivery",
+  "fixture":"natural",
+  "naturalDelivery":true,
+  "observerNightVision":true,
+  "liveModelTest":true,
+  "liveExpect":{"main":{"terminal":"goal/completed","minRequests":1,"minDecisions":1,
+    "verifiedTools":["mine.prospect","inventory.put"]}},
+  "steps":[
+    {"id":"spawn-chest-starts-empty","op":"deliveryChest","item":"minecraft:small_dripleaf",
+      "expect":{"count":0,"allItems":0,"nearby":true,"alive":true}},
+    {"id":"request-one-of-each-dripleaf","op":"liveActions","actions":[{"type":"queue","label":"main",
+      "text":"从出生点出发，在自然地形分别采集 1 个小型垂滴叶（minecraft:small_dripleaf）和 1 个大型垂滴叶（minecraft:big_dripleaf），带回主世界出生点，放进坐标 {{delivery}} 的同一个箱子。按需查阅内置 Wiki，定位群系并用 mine.prospect 搜采。你可自行选择鞘翅、随身烟花、末影珍珠和补给，无需询问。采齐两种再返程，箱子里每种只放 1 个。其他多捡的物品留在背包里。完成前核对箱内两种的实际数量。"}],
+      "expect":{"current":"main","taskCount":1}},
+    {"id":"wait-for-delivery","op":"liveStatus","withinTicks":60000,
+      "expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"verify-small-dripleaf","op":"deliveryChest","item":"minecraft:small_dripleaf",
+      "expect":{"count":1,"allItems":2,"nearby":true,"alive":true}},
+    {"id":"verify-big-dripleaf","op":"deliveryChest","item":"minecraft:big_dripleaf",
+      "expect":{"count":1,"allItems":2,"nearby":true,"alive":true}}
+  ]
+}

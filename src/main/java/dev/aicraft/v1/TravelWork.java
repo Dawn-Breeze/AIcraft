@@ -28,7 +28,7 @@ final class TravelWork implements Work {
     private final float health;
     private Shot shot;
     private ThrownEnderpearl pearl;
-    private int ticks, rockets, lastBoost=-60, shulkerRestocked;
+    private int ticks, rockets, shulkerRestocked;
     private boolean launched, airborne, finishOnFoot, flightGearHeld, groundDeparture;
     private BlockPos touchdown;
     private int landingSettleTicks;
@@ -38,12 +38,12 @@ final class TravelWork implements Work {
     private RollingElytra rolling;
 
     static void register(Tools tools) {
-        tools.register("travel.assess","评估到 pos（站立脚位）的步行、末影珍珠和鞘翅。radius 为 1..8（默认3），maxRockets 是本段预算 0..16。回执分别报告飞行预算、背包库存和随身潜影盒库存。","pos","radius maxRockets",
+        tools.register("travel.assess","评估到 pos（站立脚位）的步行、末影珍珠和鞘翅。radius 为 1..8（默认3），maxRockets 可限制本段烟花用量。回执分别报告飞行预算、背包库存和随身潜影盒库存。","pos","radius maxRockets",
                 (body,args) -> {
                     var assessment=new TravelWork(body,args,"assess");
                     return Work.immediate(assessment::assess);
                 });
-        tools.register("travel.go","前往 pos（站立脚位），method=auto|walk|pearl|elytra。显式 elytra 可滚动加载航道并连续飞行，核验落点。maxPearls 0..4，显式 elytra 的 maxRockets 0..64，radius 1..8 验收落点。已授权任务可自动分配预算，并按需从常驻潜影盒补烟花。","pos method","radius maxRockets maxPearls allowElytra",TravelWork::create);
+        tools.register("travel.go","前往 pos（站立脚位），method=auto|walk|pearl|elytra。显式 elytra 可滚动加载航道并连续飞行，核验落点。maxPearls 为 0..4，radius 为 1..8。默认按需使用随身烟花并从常驻潜影盒补充，只有要限制用量时才传 maxRockets。","pos method","radius maxRockets maxPearls allowElytra",TravelWork::create);
     }
     private static Work create(RobotBody body,JsonObject args) {
         String method=Tools.string(args,"method",12);
@@ -56,7 +56,7 @@ final class TravelWork implements Work {
     private TravelWork(RobotBody body,JsonObject args,String method) {
         this(body,Tools.position(args,"pos"),method,
                 args.has("radius") ? Tools.integer(args.get("radius"),"radius",1,8) : 3,
-                args.has("maxRockets") ? Tools.integer(args.get("maxRockets"),"maxRockets",0,method.equals("elytra")?64:16) : 0);
+                FlightRockets.budget(body.player(),args));
     }
     TravelWork(RobotBody body,BlockPos target,String method,int radius,int maxRockets) {
         this.body=body;
@@ -76,8 +76,12 @@ final class TravelWork implements Work {
         result.put("target",WorldAccess.coords(target));
         result.put("distance",Math.sqrt(origin.distanceToSqr(destination)));
         result.put("walk","PATH_SEARCH_ON_EXECUTION");
+        result.put("estimatedRockets",SegmentedElytra.expected(origin.distanceTo(destination),destination.y-origin.y));
+        result.put("reservedRockets",SegmentedElytra.reserve(origin.distanceTo(destination),destination.y-origin.y));
         result.put("pearl",pearlStatus);
         if (shot!=null) result.put("predictedPearlLanding",xyz(shot.landing));
+        if (!flightStatus.equals("OPEN_CORRIDOR_AVAILABLE") && precisionCandidate())
+            flightStatus="PRECISION_CORRIDOR_CANDIDATE";
         result.put("elytra",flightStatus);
         if (!flightCourse.isEmpty()) result.put("flightCourse",flightCourse.stream().map(TravelWork::xyz).toList());
         result.put("usablePearls",quantity(Items.ENDER_PEARL));
@@ -85,6 +89,11 @@ final class TravelWork implements Work {
         FlightRockets.report(result,actor,maxRockets,maxRockets);
         return Receipt.verified(result);
     }
+    boolean precisionCandidate() {
+        return PrecisionElytra.eligible(body,target,maxRockets,false)
+                && FlightRockets.stock(actor).availableTotal()>0;
+    }
+
     private String pearlStatus() {
         if (!actor.onGround() || actor.getHealth()<=6) return "NEED_STABLE_FOOTING_AND_HEALTH";
         if (quantity(Items.ENDER_PEARL)==0) return "NEED_PEARL";
@@ -168,7 +177,9 @@ final class TravelWork implements Work {
     TravelWork finishOnFoot() { finishOnFoot=true; return this; }
     TravelWork rolling(RollingElytra value) { rolling=value; return this; }
     static int rocketReserve(double distance,double ascent) {
-        return (int)Math.ceil(Math.max(0,distance-120)/52+Math.max(0,ascent)/50);
+        // Keep short hops possible. Longer legs include a recovery allowance and periodic climbs.
+        int level=distance<=160?1:distance<=220?2:2+(int)Math.ceil((distance-120)/300);
+        return level+(int)Math.ceil(Math.max(0,ascent-12)/25);
     }
     private Shot findShot(Vec3 start,Vec3 motion) {
         var delta=destination.subtract(start);
@@ -282,13 +293,10 @@ final class TravelWork implements Work {
         launched=true;
         if (ticks>=flightDeadline()) pilot.recover("FLIGHT_TIMEOUT");
         if (rolling!=null && rolling.holdTicks()>100) pilot.recover("FLIGHT_WINDOW_LOAD_TIMEOUT");
-        int rocketTicks=Math.max(0,22-(ticks-lastBoost));
-        boolean hasFuel=rockets<maxRockets && supplyRockets();
-        boolean boost=pilot.steer(rocketTicks,hasFuel && ticks-lastBoost>=30,hasFuel);
-        if (boost && use(Items.FIREWORK_ROCKET)) {
-            rockets++;
-            lastBoost=ticks;
-        }
+        int rocketTicks=FlightRockets.attachedTicks(actor);
+        var rocket=rockets<maxRockets && supplyRockets()?FlightRockets.shortestPlain(actor):null;
+        boolean boost=pilot.steer(rocketTicks,rocket==null?0:rocket.longestBoost());
+        if (boost && rocket!=null && rocket.fire(actor)) rockets++;
         return ticks>=flightDeadline()+240 ? failure("EFFECT_UNCONFIRMED") : null;
     }
     private boolean supplyRockets() {
@@ -326,6 +334,8 @@ final class TravelWork implements Work {
         result.put("rocketsUsed",rockets);
         if (method.equals("elytra") || method.equals("assess")) {
             FlightRockets.report(result,actor,maxRockets,maxRockets-rockets);
+            result.put("estimatedRockets",SegmentedElytra.expected(origin.distanceTo(destination),destination.y-origin.y));
+            result.put("reservedRockets",rocketReserve(origin.distanceTo(destination),destination.y-origin.y));
             result.put("rocketsRestockedFromShulker",shulkerRestocked);
         }
         result.put("grounded",actor.onGround());

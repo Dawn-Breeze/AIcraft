@@ -8,21 +8,36 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.ChatScreen;
 
-final class TraceHud implements HudElement {
+public final class TraceHud implements HudElement {
     static final int ACCENT = 0xFF93E4CC;
     static final int TEXT = 0xFFF1F1F1;
     static final int MUTED = 0xFFB4BEC9;
 
-    private static boolean visible = true;
     private SessionFeed.Snapshot feed;
 
-    static void toggle() { visible = !visible; }
-    static boolean visible() { return visible; }
+    static void toggle() { dev.aicraft.v1.DisplaySettings.toggle("hud"); }
+    static boolean visible() { return dev.aicraft.v1.DisplaySettings.enabled("hud"); }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker delta) {
         var client = Minecraft.getInstance();
-        if (!visible || client.player == null || client.gui.screen() instanceof ChatScreen) return;
+        if (!visible() || client.player == null || client.gui.screen() instanceof ChatScreen) return;
+        var project=dev.aicraft.v1.ProjectOverlay.frame();
+        if(dev.aicraft.v1.DisplaySettings.enabled("project")&&project!=null&&client.hasSingleplayerServer()&&client.gui.screen()==null){
+            int w=Math.min(210,graphics.guiWidth()/2-12),x=8,y=8;
+            graphics.fill(x,y,x+w,y+44,0xe6112028);
+            graphics.fill(x,y,x+2,y+44,project.warning()?0xffffc466:ACCENT);
+            line(graphics,client.font,"AICraft / "+project.title(),x+7,y+5,w-57,project.warning()?0xffffc466:ACCENT);
+            if(project.rate()>0)line(graphics,client.font,project.rate()+" 格/秒",x+w-50,y+5,48,TEXT);
+            line(graphics,client.font,project.line(),x+7,y+17,w-13,TEXT);
+            if(project.total()>0){
+                int width=w-103;
+                graphics.fill(x+7,y+33,x+7+width,y+36,0xff3b5159);
+                graphics.fill(x+7,y+33,x+7+(int)((long)width*project.done()/project.total()),y+36,ACCENT);
+                line(graphics,client.font,project.counter(),x+w-90,y+29,88,MUTED);
+            }
+        }
+        if (!dev.aicraft.v1.DisplaySettings.enabled("activity")) return;
         if (feed == null || feed.revision() != SessionFeed.revision()) feed = SessionFeed.snapshot();
         if (!feed.available() || feed.tasks().isEmpty() && feed.events().isEmpty() && feed.machines().isEmpty() && feed.checkpoints().isEmpty()) return;
 

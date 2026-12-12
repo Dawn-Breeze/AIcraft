@@ -3,6 +3,8 @@ package dev.aicraft.v1;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -17,17 +19,26 @@ final class PlanningFixture implements Model.Planner {
 
     private final Partner partner;
     private final ServerPlayer owner;
+    private final GoalLedger ledger;
     private String task;
+    private String urgent;
     private Call call;
+    private Path ledgerBackup;
+    private long blockedAt;
+    private int excavatedBeforeFault, coveredBeforeFault;
+    private String faultedJob;
 
-    PlanningFixture(Partner partner,ServerPlayer owner) {
+    PlanningFixture(Partner partner,ServerPlayer owner,GoalLedger ledger) {
         this.partner=partner;
         this.owner=owner;
+        this.ledger=ledger;
     }
 
     @Override public boolean available() { return true; }
 
     @Override public Model.Request request(List<Map<String,String>> messages,String task,String complexity,boolean shorterRetry) {
+        if (task.equals(urgent)) return new Model.Request(CompletableFuture.completedFuture(
+                new Model.Reply("{\"done\":\"收到。\",\"dialogue\":true}",Map.of())),Map.of("provider","scripted","model","regression"));
         if (!task.equals(this.task) || call!=null) throw new IllegalStateException("UNEXPECTED_PLANNING_REQUEST");
         var context=JsonParser.parseString(messages.getLast().get("content")).getAsJsonObject();
         var response=new CompletableFuture<Model.Reply>() {
@@ -39,6 +50,9 @@ final class PlanningFixture implements Model.Planner {
     }
 
     JsonElement step(String op,JsonObject step) {
+        if (op.equals("planBlockSave")) return blockCheckpoint();
+        if (op.equals("planUnblockSave")) return restoreCheckpoint();
+        if (op.equals("planCheckSave")) return persistedCheckpoint();
         if (op.equals("planStart")) {
             if (task!=null || !Model.key().isBlank()) throw new IllegalStateException("PLANNING_FIXTURE_REQUIRES_EMPTY_SESSION");
             install(this);
@@ -53,6 +67,15 @@ final class PlanningFixture implements Model.Planner {
         if (op.equals("planUpdate")) {
             partner.replyTask(owner,task,step.get("update").getAsString());
             return AICraft.JSON.toJsonTree(Map.of("updated",true));
+        }
+        if (op.equals("planInterrupt")) {
+            var action=ledger.goal.getAsJsonObject("action");
+            if (action==null || !action.get("tool").getAsString().equals("mine.prospect")) return null;
+            var progress=action.getAsJsonObject("progress");
+            if (progress==null || progress.get("scannedChunks").getAsInt()==0) return null;
+            partner.enqueue(owner,"请简单回复收到。",true);
+            urgent=partner.taskSuggestions(false).keySet().stream().filter(id -> !id.equals(task)).findFirst().orElseThrow();
+            return AICraft.JSON.toJsonTree(Map.of("queued",true));
         }
         if (call==null) return null;
         if (step.has("expectComplexity") && !step.get("expectComplexity").getAsString().equals(call.complexity()))
@@ -75,6 +98,11 @@ final class PlanningFixture implements Model.Planner {
             for (var id : step.getAsJsonArray("expectHiddenTools"))
                 if (catalog.has(id.getAsString())) throw new IllegalStateException("UNEXPECTED_DEFAULT_TOOL " + id.getAsString());
         }
+        if (step.has("minReusedChunks")) {
+            var evidence=call.goal().getAsJsonObject("lastResult").getAsJsonObject("receipt").getAsJsonObject("evidence");
+            if (evidence.get("reusedChunks").getAsInt()<step.get("minReusedChunks").getAsInt())
+                throw new IllegalStateException("PROSPECT_COVERAGE_WAS_NOT_REUSED");
+        }
         if (op.equals("planContext")) return call.context();
         if (!op.equals("planPending")) {
             var current=call;
@@ -90,13 +118,84 @@ final class PlanningFixture implements Model.Planner {
         return call.goal();
     }
 
+    private JsonElement blockCheckpoint() {
+        var prospect=ledger.goal.getAsJsonObject(Prospecting.DEFERRED);
+        if (prospect==null) return null;
+        int excavated=prospect.getAsJsonObject("checkpoint").get("excavated").getAsInt();
+        if (excavated==0 || !hasProspectTarget(ledger.goal)) return null;
+        try {
+            var backup=ledger.file.resolveSibling("regression-goal-backup.json");
+            Files.move(ledger.file,backup);
+            ledgerBackup=backup;
+            Files.createDirectory(ledger.file);
+        } catch (IOException error) { throw new IllegalStateException("CHECKPOINT_FAULT_SETUP_FAILED",error); }
+        faultedJob=prospect.get("job").getAsString();
+        excavatedBeforeFault=excavated;
+        coveredBeforeFault=coveredChunks(ledger.goal);
+        blockedAt=owner.level().getGameTime();
+        return AICraft.JSON.toJsonTree(Map.of("blocked",true));
+    }
+
+    private JsonElement restoreCheckpoint() {
+        if (owner.level().getGameTime()-blockedAt<45) return null;
+        var prospect=ledger.goal.getAsJsonObject(Prospecting.DEFERRED);
+        boolean advanced=prospect!=null && prospect.getAsJsonObject("checkpoint").get("excavated").getAsInt()>excavatedBeforeFault;
+        boolean sameJob=prospect!=null && faultedJob.equals(prospect.get("job").getAsString());
+        restoreGoalFile();
+        return AICraft.JSON.toJsonTree(Map.of("active",ledger.state().equals("active"),"advanced",advanced,
+                "sameJob",sameJob,"targetsRetained",hasProspectTarget(ledger.goal),
+                "coverageRetained",coveredChunks(ledger.goal)>=coveredBeforeFault));
+    }
+
+    private JsonElement persistedCheckpoint() {
+        try {
+            var saved=JsonParser.parseString(Files.readString(ledger.file)).getAsJsonObject();
+            var prospect=saved.getAsJsonObject(Prospecting.DEFERRED);
+            if (prospect==null || !faultedJob.equals(prospect.get("job").getAsString())
+                    || prospect.getAsJsonObject("checkpoint").get("excavated").getAsInt()<=excavatedBeforeFault) return null;
+            return AICraft.JSON.toJsonTree(Map.of("saved",true,"targetsRetained",hasProspectTarget(saved),
+                    "coverageRetained",coveredChunks(saved)>=coveredBeforeFault));
+        } catch (IOException error) { throw new IllegalStateException("CHECKPOINT_TEST_READ_FAILED",error); }
+    }
+
+    private static boolean hasProspectTarget(JsonObject goal) {
+        var bands=goal.getAsJsonObject(ProspectSearch.FIELD);
+        if (bands==null) return false;
+        for (var band : bands.asMap().values())
+            for (var chunk : band.getAsJsonObject().asMap().values())
+                if (!chunk.getAsJsonObject().getAsJsonArray("targets").isEmpty()) return true;
+        return false;
+    }
+
+    private static int coveredChunks(JsonObject goal) {
+        var bands=goal.getAsJsonObject(ProspectSearch.FIELD);
+        if (bands==null) return 0;
+        int scanned=0;
+        for (var band : bands.asMap().values())
+            for (var chunk : band.getAsJsonObject().asMap().values())
+                if (chunk.getAsJsonObject().get("hits").getAsInt()>=0) scanned++;
+        return scanned;
+    }
+
+    private void restoreGoalFile() {
+        if (ledgerBackup==null) return;
+        try {
+            if (Files.isDirectory(ledger.file)) Files.delete(ledger.file);
+            Files.move(ledgerBackup,ledger.file);
+            ledgerBackup=null;
+        } catch (IOException error) { throw new IllegalStateException("CHECKPOINT_FAULT_RESTORE_FAILED",error); }
+    }
+
     private static String repeatedUpdate(JsonObject update) {
         String prefix=update.get("prefix").getAsString();
         int length=Tools.integer(update.get("length"),"length",prefix.length(),4000);
         return prefix+"甲".repeat(length-prefix.length());
     }
 
-    void reset() { if (task!=null) install(Model.LIVE_PLANNER); }
+    void reset() {
+        restoreGoalFile();
+        if (task!=null) install(Model.LIVE_PLANNER);
+    }
 
     private void install(Model.Planner planner) {
         try {

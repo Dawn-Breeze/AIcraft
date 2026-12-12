@@ -1,0 +1,23 @@
+{
+  "id":"precision-elytra-detour",
+  "fixture":"saved",
+  "start":[6,250,8],"observer":[3,250,3],"wearElytra":true,
+  "platforms":[
+    {"from":[2,249,2],"to":[11,249,16]},
+    {"from":[24,248,2],"to":[57,248,16]},
+    {"from":[2,253,2],"to":[57,253,16]},
+    {"from":[16,248,6],"to":[20,248,10]},
+    {"from":[16,249,6],"to":[20,249,10]},
+    {"from":[16,250,6],"to":[20,250,10]},
+    {"from":[16,251,6],"to":[20,251,10]},
+    {"from":[16,252,6],"to":[20,252,10]}
+  ],
+  "blocks":[],
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":8}],
+  "steps":[
+    {"id":"fly-around-an-obstruction-under-a-low-roof","op":"call","tool":"travel.go","timeoutTicks":650,
+      "traceEveryTicks":2,"args":{"method":"elytra","pos":[38,249,8],"radius":2,"maxRockets":8},
+      "expect":{"state":"verified","evidence":{"precisionFlight":{"mode":"precision","grounded":true,
+        "healthLost":0.0,"collisionTicks":0}}}}
+  ]
+}

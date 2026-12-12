@@ -32,7 +32,7 @@ public final class ChatTaskPanel extends AbstractWidget {
     private final List<Button> buttons;
     private SessionFeed.Snapshot feed;
     private int page;
-    private boolean expanded;
+    private boolean expanded=dev.aicraft.v1.DisplaySettings.enabled("expanded");
 
     static void attach(Minecraft client, ChatScreen screen) {
         var panel = new ChatTaskPanel(client, screen);

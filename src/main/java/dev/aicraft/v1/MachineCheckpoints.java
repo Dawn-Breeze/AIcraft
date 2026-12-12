@@ -106,6 +106,23 @@ final class MachineCheckpoints {
         };
     }
 
+    void edit(String id,String dimension,String rule,boolean pinned,String original) {
+        MachineFiles.id(id);
+        if(!original.equals(definitions.has(id)?definitions.get(id).toString():""))
+            throw new IllegalArgumentException("检查点已存在或已被修改，请重新打开");
+        if(!definitions.has(id)&&definitions.size()>=64)throw new IllegalArgumentException("检查点数量已达上限");
+        var definition=new JsonObject();
+        definition.addProperty("dimension",dimension);
+        definition.addProperty("rule",rule.strip());
+        definition.addProperty("pinned",pinned);
+        var instance=watch(definition);
+        var next=definitions.deepCopy();
+        next.add(id,definition);
+        MachineFiles.write(file,next);
+        definitions.add(id,definition);
+        watches.put(id,instance);
+    }
+
     Watch live(String id) { return watches.get(id); }
 
     Map<String,String> suggestions() {

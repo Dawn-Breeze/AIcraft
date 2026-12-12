@@ -1,0 +1,24 @@
+{
+  "id":"precision-elytra-narrow",
+  "fixture":"saved",
+  "start":[6,250,8],"observer":[3,250,4],"wearElytra":true,
+  "platforms":[
+    {"from":[2,249,4],"to":[10,249,12]},
+    {"from":[25,248,4],"to":[55,248,12]},
+    {"from":[2,253,4],"to":[55,253,12]},
+    {"from":[15,248,4],"to":[20,248,7]},{"from":[15,248,9],"to":[20,248,12]},
+    {"from":[15,249,4],"to":[20,249,7]},{"from":[15,249,9],"to":[20,249,12]},
+    {"from":[15,250,4],"to":[20,250,7]},{"from":[15,250,9],"to":[20,250,12]},
+    {"from":[15,251,4],"to":[20,251,7]},{"from":[15,251,9],"to":[20,251,12]},
+    {"from":[15,252,4],"to":[20,252,7]},{"from":[15,252,9],"to":[20,252,12]},
+    {"from":[15,249,8],"to":[20,249,8]},{"from":[15,251,8],"to":[20,251,8]}
+  ],
+  "blocks":[],
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":8}],
+  "steps":[
+    {"id":"fly-through-one-by-one-opening","op":"call","tool":"travel.go","timeoutTicks":650,
+      "traceEveryTicks":2,"args":{"method":"elytra","pos":[35,249,8],"radius":2,"maxRockets":8},
+      "expect":{"state":"verified","evidence":{"precisionFlight":{"mode":"precision","grounded":true,
+        "healthLost":0.0,"collisionTicks":0,"rocketsUsed":1}}}}
+  ]
+}

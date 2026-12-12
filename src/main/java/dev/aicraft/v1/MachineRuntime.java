@@ -155,6 +155,99 @@ final class MachineRuntime {
 
     Map<String,String> checkpointSuggestions() { return checkpoints.suggestions(); }
 
+    JsonObject checkpointEditor() {
+        var rows=new JsonObject();
+        for(String id:checkpoints.suggestions().keySet())rows.add(id,checkpoints.definition(id));
+        return rows;
+    }
+
+    void editCheckpoint(JsonObject form){
+        checkpoints.edit(Tools.string(form,"id",48),Tools.string(form,"dimension",96),Tools.string(form,"rule",4096),
+                Tools.bool(form,"pinned"),form.get("original").getAsString());
+    }
+
+    // Commit all validated fields for this part of the editor together. Live runs retain their startup snapshot.
+    void editMachine(ServerPlayer player,JsonObject form) {
+        String id=MachineFiles.id(Tools.string(form,"id",48));
+        var existing=machines.get(id);
+        int revision=form.get("revision").getAsInt();
+        if((existing==null?0:existing.data.get("revision").getAsInt())!=revision)
+            throw new IllegalArgumentException("机器已存在或档案版本改变，请重新打开");
+        var machine=existing==null?fresh(player,id):existing;
+        var next=machine.data.deepCopy();
+        String part=Tools.string(form,"part",24);
+        switch(part){
+            case "profile" -> {
+                var name=machineName(Tools.string(form,"name",80));
+                var other=match("",name);
+                if(other!=null&&other!=machine)throw new IllegalArgumentException("该名称已被 "+other.id+" 使用");
+                String dim=Tools.string(form,"dimension",96);
+                var level=MachineFiles.level(server,dim);
+                if(level==null)throw new IllegalArgumentException("找不到该维度");
+                next.addProperty("name",name);
+                next.addProperty("nameConfirmed",true);
+                next.addProperty("dimension",WorldAccess.dimension(level));
+                var anchor=form.get("anchor").getAsString().strip();
+                if(anchor.isBlank())next.remove("anchorConfirmed");
+                else{
+                    var pos=position(anchor);
+                    if(level.isOutsideBuildHeight(pos)||!level.getWorldBorder().isWithinBounds(pos))
+                        throw new IllegalArgumentException("锚点超出世界范围");
+                    next.add("anchor",AICraft.JSON.toJsonTree(WorldAccess.coords(pos)));
+                    next.addProperty("anchorConfirmed",true);
+                }
+                next.addProperty("warmup",ticks(form.get("warmup").getAsString(),true));
+                next.addProperty("normalTimeout",ticks(form.get("normalTimeout").getAsString(),true));
+            }
+            case "on","off" -> {
+                var saved=new JsonArray();
+                for(String line:form.get("steps").getAsString().lines().toList()){
+                    if(!line.isBlank())saved.add(step(line.strip()).text());
+                }
+                if(saved.size()>MAX_STEPS)throw new IllegalArgumentException("每个流程最多 24 步");
+                next.add(part,saved);
+            }
+            case "supplies","products" -> {
+                String mode=Tools.string(form,"mode",16);
+                if(mode.equals("none"))next.add(part,com.google.gson.JsonNull.INSTANCE);
+                else if(mode.equals("unset"))next.remove(part);
+                else{
+                    var level=MachineFiles.level(server,Tools.string(form,"dimension",96));
+                    if(level==null)throw new IllegalArgumentException("找不到库存维度");
+                    String items=form.get("items").getAsString().strip().replace('\n',';');
+                    next.add(part,MachineInventory.command(level,knowledge,Tools.string(form,"min",96)+" "+
+                            Tools.string(form,"max",96)+(items.isEmpty()?"":" "+items),part.equals("supplies")));
+                }
+            }
+            case "bindings" -> {
+                var bindings=SkillBook.object(form,"bindings");
+                if(bindings.size()>16)throw new IllegalArgumentException("每台机器最多绑定 16 个检查点");
+                for(String checkpoint:bindings.keySet()){
+                    checkpoints.definition(checkpoint);
+                    if(!Set.of("running","normal","error").contains(bindings.get(checkpoint).getAsString()))
+                        throw new IllegalArgumentException("检查点用途无效");
+                }
+                next.add("checkpoints",bindings.deepCopy());
+            }
+            default -> throw new IllegalArgumentException("未知机器设置");
+        }
+        if(existing==null&&!part.equals("profile"))throw new IllegalArgumentException("请先建立机器档案");
+        update(machine,next);
+        if(existing==null)machines.put(id,machine);
+        resolveDetail(machine,Set.of(part));
+    }
+
+    Map<String,JsonObject> projectMachines() {
+        var result=new LinkedHashMap<String,JsonObject>();
+        machines.forEach((id,m)->{
+            var data=m.data.deepCopy();
+            data.addProperty("availableToStart",m.state().equals("stopped") && !m.externalRunning
+                    && !data.has("alert") && missing(m).isEmpty());
+            result.put(id,data);
+        });
+        return result;
+    }
+
     Map<String,String> boundCheckpointSuggestions(String machineId) {
         var machine=match(machineId,machineId);
         if (machine==null) return Map.of();

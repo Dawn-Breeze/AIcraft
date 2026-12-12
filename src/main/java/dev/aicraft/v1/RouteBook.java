@@ -29,15 +29,16 @@ final class RouteBook {
     record MarkContext(JsonObject messageScene,JsonObject arrived,String job,boolean agent) {}
     record Edge(String from,String to,String mode,int ticks,boolean verified) {}
     record Plan(List<Edge> edges,long ticks) {}
-    private record State(String node,int pearls) {}
+    private record State(String node,int pearls,int rockets) {}
     private record Visit(State state,long cost,List<Edge> path) {}
     record Location(String dimension,List<Integer> feet) {
         BlockPos pos() { return at(feet); }
     }
+    record MineEntrance(Location exit,Location lastWorked) {}
     record Passage(Location from,Location to,String mode,int ticks,String job,List<List<Integer>> via) {}
     record Leg(String from,String to,String mode,int ticks,Location start,Location end,List<List<Integer>> via) {}
     record Trip(Point origin,Point destination,List<String> passed,String id,String status,String code,
-                List<Leg> legs,Location actual,int pearlsRemaining) {
+                List<Leg> legs,Location actual,int pearlsRemaining,Integer rocketsRemaining) {
         Trip {
             if (status==null) status="complete";
             if (passed==null) passed=List.of();
@@ -45,11 +46,12 @@ final class RouteBook {
         }
         Trip afterWorldReopen() {
             if (!status.equals("in_progress")) return this;
-            return new Trip(origin,destination,passed,id,"interrupted","WORLD_REOPENED",legs,actual,pearlsRemaining);
+            return new Trip(origin,destination,passed,id,"interrupted","WORLD_REOPENED",legs,actual,pearlsRemaining,rocketsRemaining);
         }
     }
     private record Saved(Map<String,Point> points,List<Edge> edges,Trip lastTrip,
-                         List<Trip> trips,List<Passage> passages,Map<String,List<List<Integer>>> portalStands) {}
+                         List<Trip> trips,List<Passage> passages,Map<String,List<List<Integer>>> portalStands,
+                         List<MineEntrance> mineEntrances) {}
     private final Path file;
     private final Map<String,Point> points=new LinkedHashMap<>();
     private final List<Edge> edges=new ArrayList<>();
@@ -57,6 +59,7 @@ final class RouteBook {
     private final ArrayList<Trip> trips=new ArrayList<>();
     private final ArrayList<Passage> passages=new ArrayList<>();
     private final Map<String,List<List<Integer>>> portalStands=new LinkedHashMap<>();
+    private final List<MineEntrance> mineEntrances=new ArrayList<>();
 
     RouteBook(Path dir) {
         file=dir.resolve("routes-v1.json");
@@ -69,14 +72,43 @@ final class RouteBook {
             else if (lastTrip!=null) trips.add(lastTrip);
             if (saved.passages()!=null) passages.addAll(saved.passages());
             if (saved.portalStands()!=null) portalStands.putAll(saved.portalStands());
+            if (saved.mineEntrances()!=null) mineEntrances.addAll(saved.mineEntrances());
         } catch (IOException | RuntimeException e) { throw new IllegalStateException("ROUTE_BOOK_UNREADABLE",e); }
     }
     private static BlockPos at(List<Integer> p) { return new BlockPos(p.get(0),p.get(1),p.get(2)); }
+
+    void rememberMine(Location exit,Location lastWorked) {
+        var entry=new MineEntrance(exit,lastWorked);
+        if (!mineEntrances.isEmpty() && mineEntrances.getLast().equals(entry)) return;
+        mineEntrances.removeIf(old -> old.exit().equals(exit));
+        mineEntrances.add(entry);
+        while (mineEntrances.size()>24) mineEntrances.removeFirst();
+        save();
+    }
+
+    List<Location> mineEntrancesNear(net.minecraft.server.level.ServerPlayer actor) {
+        var feet=actor.blockPosition();
+        String dimension=WorldAccess.dimension(actor.level());
+        return mineEntrances.reversed().stream().filter(mine -> mine.exit().dimension().equals(dimension)
+                        && actor.level().getWorldBorder().isWithinBounds(mine.exit().pos())
+                        && !actor.level().isOutsideBuildHeight(mine.exit().pos()))
+                .filter(mine -> mine.lastWorked().pos().distSqr(feet)<=96*96 || mine.exit().pos().distSqr(feet)<=96*96)
+                .sorted(Comparator.comparingDouble(mine -> Math.min(mine.lastWorked().pos().distSqr(feet),
+                        mine.exit().pos().distSqr(feet))))
+                .map(MineEntrance::exit).limit(4).toList();
+    }
     private static String nameKey(String value) { return Normalizer.normalize(value.strip(),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT); }
+    Point uniqueLandmark(String name) {
+        var found=points.values().stream().filter(p->p.landmark()!=null && p.named(name)).limit(2).toList();
+        return found.size()==1?found.getFirst():null;
+    }
     Point resolve(String name) {
         if (points.containsKey(name)) return points.get(name);
         return points.values().stream().filter(point->point.named(name)).findFirst()
                 .orElseThrow(()->new IllegalArgumentException("UNKNOWN_ROUTE_POINT "+name));
+    }
+    PortalDiscovery discover(RobotBody body,Point goal) {
+        return new PortalDiscovery(body.player(),goal,points.values());
     }
     Point point(String id) {
         var p=points.get(id);
@@ -98,18 +130,25 @@ final class RouteBook {
         tools.register("route.link","登记一条有向交通连接，from/to 为地标，mode=walk|nether|end|gateway|gateway_pearl。穿门起点须登记 entrance；ticks 可填预计游戏刻。去程和回程分别登记。","from to mode","ticks",
                 (body,args)->Work.immediate(()->link(args)));
         tools.register("route.list","分页查地标；query 匹配 ID、显示名、别名，dimension 可筛选维度。","", "query offset dimension",(body,args)->Work.immediate(()->list(args)));
-        tools.register("route.plan","评估长途或跨维度路线，地标名传 to，坐标传 pos。比较下界中转和地面路线，pos 可附 dimension。maxPearls 默认0。","","to pos dimension maxPearls",
+        tools.register("route.plan","评估长途或跨维度路线，地标名传 to，坐标传 pos。比较步行、鞘翅、下界门、末地出入口和折跃门；maxPearls 默认0。","","to pos dimension maxPearls maxRockets",
                 (body,args)->{
                     var target=destination(body,args);
                     int pearls=budget(body,args);
-                    return Work.immediate(()->{
-                        var plan=plan(body,target,pearls,Set.of(),null);
-                        return plan==null ? Work.Receipt.blocked("NO_KNOWN_CONNECTION") : Work.Receipt.verified(plan);
-                    });
+                    int rockets=FlightRockets.budget(body.player(),args);
+                    return new Work() {
+                        final PortalDiscovery probe=discover(body,target);
+                        public Receipt tick() {
+                            if (!probe.tick()) return null;
+                            var plan=plan(body,target,pearls,Set.of(),null,false,probe,rockets);
+                            probe.close();
+                            return plan==null?Receipt.blocked("NO_KNOWN_CONNECTION"):Receipt.verified(plan);
+                        }
+                        public void cancel() { probe.close(); }
+                    };
                 });
-        tools.register("route.go","执行长途或跨维度路线，地标名传 to，坐标传 pos。可沿已挖矿道撤出地表，自动发现下界门并按实际出口续走，长途鞘翅自动选择落地接驳点。pos 可附 dimension，maxPearls 默认0；maxRockets（0..64）限制整趟行程的烟花消耗。","","to pos dimension maxPearls maxRockets",
+        tools.register("route.go","执行长途或跨维度路线，地标名传 to，坐标传 pos。可沿已挖矿道撤出地表，核验下界门、末地出入口和折跃门的实际落点并续走，长途鞘翅自动选择落地接驳点。pos 可附 dimension，maxPearls 默认0。默认按需使用随身烟花，maxRockets 可限制整趟用量。","","to pos dimension maxPearls maxRockets",
                 (body,args)->new RouteTravel(this,body,destination(body,args),budget(body,args))
-                        .withRockets(args.has("maxRockets")?Tools.integer(args.get("maxRockets"),"maxRockets",0,64):0));
+                        .withRockets(FlightRockets.budget(body.player(),args)));
         tools.register("route.cross","穿过当前维度的下界门。pos 省略则在当前脚位周围自动找最近的已加载门；传 pos 时可给 dimension 验证入口维度。记录实测方向。","","pos dimension",
                 (body,args)->{
                     String dimension=Tools.optionalId(args,"dimension");
@@ -120,9 +159,9 @@ final class RouteBook {
                 });
         tools.register("route.history","查询最近行程、已经走完的路段及普通移动记录。可传 trip 查指定行程。包含部分完成和中断。","","trip",
                 (body,args)->Work.immediate(()->history(args)));
-        tools.register("route.back","从当前脚位安全返回最近一次实走路线的起点。可给 trip 选指定行程。","","trip maxPearls",
+        tools.register("route.back","从当前脚位安全返回最近一次实走路线的起点。可给 trip 选指定行程。","","trip maxPearls maxRockets",
                 (body,args)->continueTrip(body,args,true));
-        tools.register("route.resume","从当前脚位重新规划到最近一次未完成行程的目的地。预算沿用行程剩余值，可传 trip。","","trip maxPearls",
+        tools.register("route.resume","从当前脚位重新规划到最近一次未完成行程的目的地。预算沿用行程剩余值，可传 trip。","","trip maxPearls maxRockets",
                 (body,args)->continueTrip(body,args,false));
     }
     private Trip trip(JsonObject args) {
@@ -153,7 +192,9 @@ final class RouteBook {
             return noTrip(selected==null?"NO_RECORDED_TRIP":"TRIP_ALREADY_COMPLETE");
         int pearls=args.has("maxPearls")?budget(body,args):returning?0:selected.pearlsRemaining();
         var target=returning?selected.origin():selected.destination();
-        return new RouteTravel(this,body,points.getOrDefault(target.id(),target),pearls,returning?null:selected);
+        int rockets=args.has("maxRockets") || returning ? FlightRockets.budget(body.player(),args)
+                : selected.rocketsRemaining()==null?0:selected.rocketsRemaining();
+        return new RouteTravel(this,body,points.getOrDefault(target.id(),target),pearls,returning?null:selected).withRockets(rockets);
     }
     private static Work noTrip(String reason) {
         return Work.immediate(()->Work.Receipt.blocked(reason));
@@ -377,7 +418,7 @@ final class RouteBook {
         boolean valid=switch(mode) {
             case "walk" -> same;
             case "nether" -> !same && Set.of(from.dimension(),to.dimension()).equals(Set.of("minecraft:overworld","minecraft:the_nether"));
-            case "end" -> !same && Set.of(from.dimension(),to.dimension()).equals(Set.of("minecraft:overworld","minecraft:the_end"));
+            case "end" -> !same && (from.dimension().equals("minecraft:the_end") || to.dimension().equals("minecraft:the_end"));
             case "gateway","gateway_pearl" -> same && from.dimension().equals("minecraft:the_end") && from.pos().distSqr(to.pos())>16;
             default -> false;
         };
@@ -402,7 +443,20 @@ final class RouteBook {
         data.put("dimension",WorldAccess.dimension(arrival.world()));
         data.put("feet",WorldAccess.coords(arrival.feet()));
         data.put("gameTime",departure.gameTime());
-        if (!departure.mode().equals("nether")) return data;
+        if (!departure.mode().equals("nether")) {
+            boolean pearl=departure.mode().equals("gateway_pearl");
+            var stand=EndPortals.stand(departure.world(),body.player(),departure.entry(),pearl);
+            if (stand!=null) {
+                var from=endpoint(departure.world(),departure.entry(),stand);
+                var to=EndPortals.arrival(WorldAccess.dimension(arrival.world()),arrival.feet());
+                points.putIfAbsent(to.id(),to);
+                edges.removeIf(e->e.from().equals(from.id()) && e.mode().equals(departure.mode()) && !e.to().equals(to.id()));
+                replace(new Edge(from.id(),to.id(),departure.mode(),60,true));
+                data.put("from",from.id());
+                data.put("to",to.id());
+            }
+            return data;
+        }
         var approach=PortalCrossing.approachStand(departure.world(),body.player(),departure.entry());
         var from=endpoint(departure.world(),departure.entry(),approach==null?departure.entry():approach);
         var outlet=PortalCrossing.nearbyPortal(arrival.world(),arrival.feet());
@@ -532,41 +586,53 @@ final class RouteBook {
         save();
     }
     private static int walkTicks(BlockPos a,BlockPos b) { return Math.max(1,(int)(Math.sqrt(a.distSqr(b))*5+Math.abs(a.getY()-b.getY())*3)); }
-    Plan plan(RobotBody body,Point target,int pearls,Set<Edge> excluded,Point arrived) {
-        return plan(body,target,pearls,excluded,arrived,false,null,0);
-    }
     Plan transferPlan(RobotBody body,Point target,Set<Edge> excluded,Point arrived) {
         return plan(body,target,0,excluded,arrived,true,null,0);
     }
     Plan plan(RobotBody body,Point target,int pearls,Set<Edge> excluded,Point arrived,boolean transfer,
-              PortalDiscovery discovery,int rockets) {
+              PortalDiscovery discovery,int rocketBudget) {
         var actor=body.player();
         String dim=WorldAccess.dimension(actor.level());
         BlockPos feet=actor.blockPosition();
+        int rockets=rocketBudget<=0?0:Math.min(rocketBudget,FlightRockets.stock(actor).availableTotal());
         var queue=new PriorityQueue<>(Comparator.comparingLong(Visit::cost));
         var best=new HashMap<State,Long>();
+        var labels=new HashMap<String,List<State>>();
         var outgoing=new HashMap<String,List<Edge>>();
-        for(var e:edges) outgoing.computeIfAbsent(e.from(),k->new ArrayList<>()).add(e);
+        for(var e:edges) {
+            // The End exit follows this player's current spawn, including changes since the last trip.
+            if (e.mode().equals("end") && points.get(e.from())!=null
+                    && points.get(e.from()).dimension().equals("minecraft:the_end")) {
+                var spawn=actor.getRespawnConfig()==null?actor.level().getRespawnData():actor.getRespawnConfig().respawnData();
+                var old=points.get(e.to());
+                if (old==null || !old.dimension().equals(spawn.dimension().identifier().toString())
+                        || old.pos().distSqr(spawn.pos())>36) continue;
+            }
+            outgoing.computeIfAbsent(e.from(),k->new ArrayList<>()).add(e);
+        }
         var nodes = new LinkedHashMap<>(points);
         if (discovery != null) {
             discovery.points().forEach(nodes::putIfAbsent);
             for (var edge : discovery.edges()) {
                 var local = outgoing.computeIfAbsent(edge.from(), ignored -> new ArrayList<>());
-                if (local.stream().noneMatch(known -> known.mode().equals("nether") && known.verified())) local.add(edge);
+                if (local.stream().noneMatch(known -> known.mode().equals(edge.mode()) && known.verified())) local.add(edge);
             }
         }
-        boolean canFly = rockets > 0 && target.portal() == null && body.flightGear().available(body,8);
-        // Portal stations can be joined locally as needed, then a successful leg records the edge.
-        for (var station:nodes.values()) {
-            if (station.portal()==null) continue;
-            var local=outgoing.computeIfAbsent(station.id(),ignored->new ArrayList<>());
-            int range = discovery != null && station.dimension().equals("minecraft:the_nether") ? 336 : 96;
-            nodes.values().stream().filter(next->next.portal()!=null && !station.id().equals(next.id())
-                            && station.dimension().equals(next.dimension()) && station.pos().distSqr(next.pos())<=range*range
-                            && Math.abs(station.pos().getY()-next.pos().getY())<=12)
-                    .sorted(Comparator.comparingDouble(next->station.pos().distSqr(next.pos()))).limit(6)
-                    .filter(next->local.stream().noneMatch(edge->edge.to().equals(next.id()) && edge.mode().equals("walk")))
-                    .forEach(next->local.add(new Edge(station.id(),next.id(),"walk",walkTicks(station.pos(),next.pos()),false)));
+        boolean canFly = !transfer && rockets > 0 && body.flightGear().available(body,8);
+        // Expand only stations reached by the queue. Multiple fuel/pearl labels share the same adjacency.
+        var expanded=new HashSet<String>();
+        var exits=new HashMap<String,List<Point>>();
+        for (var group:outgoing.entrySet()) {
+            var station=nodes.get(group.getKey());
+            if (station==null || station.portal()==null) continue;
+            for (var e:group.getValue()) {
+                var exit=nodes.get(e.to());
+                if (exit!=null && !e.mode().equals("walk") && exit.dimension().equals(target.dimension())
+                        && exit.pos().distSqr(target.pos())<=224*224) {
+                    exits.computeIfAbsent(station.dimension(),ignored->new ArrayList<>()).add(station);
+                    break;
+                }
+            }
         }
         for(var p:nodes.values()) {
             if(!p.id().equals(target.id()) && p.dimension().equals(target.dimension()) && p.pos().distSqr(target.pos())<=224*224
@@ -574,7 +640,7 @@ final class RouteBook {
                     && outgoing.getOrDefault(p.id(),List.of()).stream().noneMatch(e->e.to().equals(target.id())&&e.mode().equals("walk")))
                 outgoing.computeIfAbsent(p.id(),k->new ArrayList<>()).add(
                         new Edge(p.id(),target.id(),"walk",walkTicks(p.pos(),target.pos()),false));
-            if (canFly && p.dimension().equals(target.dimension()) && p.portal()!=null)
+            if (canFly && p.dimension().equals(target.dimension()) && (p.portal()!=null || p.id().startsWith("@arrival/")))
                 addFlight(outgoing.computeIfAbsent(p.id(),ignored->new ArrayList<>()),p.id(),p.pos(),target,rockets);
         }
         var nearby=nodes.values().stream().filter(p->p.dimension().equals(dim) && p.pos().distSqr(feet)<=224*224
@@ -586,26 +652,61 @@ final class RouteBook {
                 && Math.abs(p.pos().getY()-feet.getY())<=20 && p.pos().distSqr(feet)<=224*224 && !nearby.contains(p))
                 .sorted(Comparator.comparingDouble(p->p.pos().distSqr(feet))).limit(8)
                 .forEach(p->entry.add(new Edge("@here",p.id(),"walk",walkTicks(feet,p.pos()),false)));
+        if (canFly) {
+            nodes.values().stream().filter(p->p.portal()!=null && p.dimension().equals(dim) && !p.id().equals(target.id()))
+                    .sorted(Comparator.comparingDouble(p->p.pos().distSqr(feet))).limit(24)
+                    .forEach(p->addFlight(entry,"@here",feet,p,rockets));
+        }
         if(dim.equals(target.dimension())) {
-            if (feet.distSqr(target.pos())<=224*224 || rockets>0)
+            if (!transfer || feet.distSqr(target.pos())<=224*224)
                 entry.add(new Edge("@here",target.id(),"walk",walkTicks(feet,target.pos()),false));
             if (canFly) addFlight(entry,"@here",feet,target,rockets);
         }
+        if (canFly) connectExits(entry,"@here",feet,exits.get(dim),rockets);
         outgoing.put("@here",entry);
-        var start=new State(arrived!=null?arrived.id():"@here",0);
+        var start=new State(arrived!=null?arrived.id():"@here",0,0);
         best.put(start,0L); queue.add(new Visit(start,0,List.of()));
         while(!queue.isEmpty()) {
             var v=queue.remove();
-            if(v.cost()!=best.get(v.state())) continue;
+            if(v.cost()!=best.getOrDefault(v.state(),Long.MAX_VALUE)) continue;
             if(v.state().node().equals(target.id())) return new Plan(v.path(),v.cost());
+            var station=nodes.get(v.state().node());
+            if (station!=null && (station.portal()!=null || station.id().startsWith("@arrival/"))
+                    && expanded.add(station.id())) {
+                connectStation(station,nodes,outgoing,canFly,rockets,discovery!=null,exits);
+            }
             for(var e:outgoing.getOrDefault(v.state().node(),List.of())) {
                 if (transfer && !e.mode().equals("walk") && !e.mode().equals("nether")) continue;
                 if(excluded.stream().anyMatch(x->x.from().equals(e.from())&&x.to().equals(e.to())&&x.mode().equals(e.mode()))) continue;
                 int used=v.state().pearls()+(e.mode().equals("gateway_pearl")?1:0);
                 if(used>pearls) continue;
-                var next=new State(e.to(),used);
-                long cost=v.cost()+e.ticks()+(e.verified()?0:e.mode().equals("walk")?90:180);
-                if(cost>=best.getOrDefault(next,Long.MAX_VALUE)) continue;
+                int fuel=v.state().rockets();
+                int expectedFuel=0;
+                if (e.mode().equals("elytra")) {
+                    var from=e.from().equals("@here")?feet:nodes.get(e.from()).pos();
+                    var to=e.to().equals(target.id())?target.pos():nodes.get(e.to()).pos();
+                    double distance=Math.sqrt(from.distSqr(to));
+                    int reserve=SegmentedElytra.reserve(distance,to.getY()-from.getY());
+                    expectedFuel=SegmentedElytra.expected(distance,to.getY()-from.getY());
+                    if (reserve>rockets-fuel) continue;
+                    fuel+=reserve;
+                }
+                // A positive-cost loop cannot add fuel, pearls, or another reachable station.
+                if (e.to().equals(start.node()) || v.path().stream().anyMatch(step->step.to().equals(e.to()))) continue;
+                var next=new State(e.to(),used,fuel);
+                long cooldown=e.mode().equals("nether")?Math.max(0L,actor.getPortalCooldown()-v.cost()):0;
+                // Prefer the cheaper flight for close alternatives without spending emergency reserves.
+                long cost=v.cost()+cooldown+e.ticks()+10L*expectedFuel+(e.verified()?0:e.mode().equals("walk")?90:180);
+                // All costs are positive. Only keep non-dominated time/fuel/pearl labels at each station.
+                var at=labels.computeIfAbsent(next.node(),ignored->new ArrayList<>());
+                if (at.stream().anyMatch(s->s.pearls()<=next.pearls() && s.rockets()<=next.rockets()
+                        && best.get(s)<=cost)) continue;
+                at.removeIf(s->{
+                    if (s.pearls()<next.pearls() || s.rockets()<next.rockets() || best.get(s)<cost) return false;
+                    best.remove(s);
+                    return true;
+                });
+                at.add(next);
                 best.put(next,cost);
                 var path=new ArrayList<>(v.path()); path.add(e);
                 queue.add(new Visit(next,cost,List.copyOf(path)));
@@ -613,6 +714,34 @@ final class RouteBook {
         }
         return null;
     }
+    private static void connectStation(Point station,Map<String,Point> nodes,Map<String,List<Edge>> outgoing,
+                                       boolean canFly,int rockets,boolean discovering,Map<String,List<Point>> exits) {
+        var local=outgoing.computeIfAbsent(station.id(),ignored->new ArrayList<>());
+        if (canFly) {
+            nodes.values().stream().filter(p->p.portal()!=null && !p.id().equals(station.id())
+                    && p.dimension().equals(station.dimension()))
+                    .sorted(Comparator.comparingDouble(p->p.pos().distSqr(station.pos()))).limit(24)
+                    .forEach(p->addFlight(local,station.id(),station.pos(),p,rockets));
+        }
+        int range = station.id().startsWith("@arrival/") ? 224 : discovering && station.dimension().equals("minecraft:the_nether") ? 512 : 96;
+        nodes.values().stream().filter(next->next.portal()!=null && !station.id().equals(next.id())
+                        && station.dimension().equals(next.dimension()) && station.pos().distSqr(next.pos())<=range*range
+                        && Math.abs(station.pos().getY()-next.pos().getY())<=(station.id().startsWith("@arrival/")?96:24))
+                .sorted(Comparator.comparingDouble(next->station.pos().distSqr(next.pos()))).limit(12)
+                .filter(next->local.stream().noneMatch(edge->edge.to().equals(next.id()) && edge.mode().equals("walk")))
+                .forEach(next->local.add(new Edge(station.id(),next.id(),"walk",walkTicks(station.pos(),next.pos()),false)));
+        // Dense hubs can fill every nearest-neighbour slot. Keep the destination-side doors in contention.
+        if (canFly) connectExits(local,station.id(),station.pos(),exits.get(station.dimension()),rockets);
+    }
+
+    private static void connectExits(List<Edge> choices,String from,BlockPos pos,List<Point> exits,int rockets) {
+        if (exits==null) return;
+        exits.stream().filter(p->!p.id().equals(from))
+                .sorted(Comparator.comparingDouble(p->pos.distSqr(p.pos()))).limit(8)
+                .filter(p->choices.stream().noneMatch(e->e.mode().equals("elytra") && e.to().equals(p.id())))
+                .forEach(p->addFlight(choices,from,pos,p,rockets));
+    }
+
     private static void addFlight(List<Edge> choices,String from,BlockPos feet,Point target,int rockets) {
         double distance=Math.sqrt(feet.distSqr(target.pos()));
         if (distance>=96 && rockets>=SegmentedElytra.reserve(distance,target.pos().getY()-feet.getY()))
@@ -621,7 +750,7 @@ final class RouteBook {
     private void save() {
         try {
             var temp=file.resolveSibling("routes-v1.pending");
-            Files.writeString(temp,AICraft.JSON.toJson(new Saved(points,edges,lastTrip,trips,passages,portalStands)));
+            Files.writeString(temp,AICraft.JSON.toJson(new Saved(points,edges,lastTrip,trips,passages,portalStands,mineEntrances)));
             try { Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING); }
         } catch(IOException e) { throw new IllegalStateException("ROUTE_SAVE_FAILED",e); }

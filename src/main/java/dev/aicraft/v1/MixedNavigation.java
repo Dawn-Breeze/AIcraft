@@ -21,6 +21,7 @@ final class MixedNavigation implements Work {
     private Navigation walking;
     private Navigation approach;
     private TravelWork transfer;
+    private PrecisionElytra precision;
     private Crossing selected;
     private int pearls, rockets, replans, approachAttempts;
     private boolean preferFlight;
@@ -30,7 +31,7 @@ final class MixedNavigation implements Work {
 
     static MixedNavigation create(RobotBody body,JsonObject args,Navigation.Mode mode,String expected,int radius,int vertical) {
         int pearls=args.has("maxPearls")?Tools.integer(args.get("maxPearls"),"maxPearls",0,4):0;
-        int rockets=args.has("maxRockets")?Tools.integer(args.get("maxRockets"),"maxRockets",0,16):0;
+        int rockets=FlightRockets.budget(body.player(),args);
         boolean elytra=args.has("allowElytra")?Tools.bool(args,"allowElytra"):rockets>0;
         return new MixedNavigation(body,Tools.position(args,"pos"),mode,expected,radius,vertical,pearls,rockets,elytra);
     }
@@ -78,6 +79,20 @@ final class MixedNavigation implements Work {
                     || replans++>=4) return failure(result.code(),result.evidence());
             queueCrossings(walking);
             walking=null;
+            return null;
+        }
+        if (precision!=null) {
+            var result=precision.tick();
+            if (result==null) return null;
+            rockets-=precision.rocketsUsed();
+            boolean moved=precision.launched();
+            if (moved) transfers.add(Map.of("method","elytra","from",WorldAccess.coords(selected.from()),
+                    "aimedAt",WorldAccess.coords(selected.to()),"result",result));
+            precision.cancel();
+            precision=null;
+            selected=null;
+            if (!body.player().onGround()) return failure("LANDING_NOT_CONFIRMED",result.evidence());
+            if (moved) { candidates.clear(); walking=ground(); }
             return null;
         }
         if(approach!=null) {
@@ -142,7 +157,16 @@ final class MixedNavigation implements Work {
         boolean pearl=crossing.method().equals("pearl");
         boolean permitted=pearl ? pearls>0 : allowElytra;
         int previewRockets=permitted?rockets:Math.max(1,rockets);
-        String status=pilot(crossing,previewRockets).preview(crossing.from());
+        var probe=pilot(crossing,previewRockets);
+        String status=probe.preview(crossing.from());
+        if (!pearl && permitted && crossing.from().equals(body.player().blockPosition())
+                && !status.equals("OPEN_CORRIDOR_AVAILABLE") && probe.precisionCandidate()) {
+            selected=crossing;
+            tried.add(crossing);
+            precision=PrecisionElytra.local(body,crossing.to(),2,rockets,false);
+            assessment.put("elytra",Map.of("status","PRECISION_CORRIDOR_CANDIDATE","permitted",true));
+            return null;
+        }
         boolean viable=pearl ? status.equals("PREDICTED_LANDING_AVAILABLE") : status.equals("OPEN_CORRIDOR_AVAILABLE");
         String method=crossing.method();
         if(!assessment.containsKey(method) || viable)
@@ -167,7 +191,7 @@ final class MixedNavigation implements Work {
                 "fromFeet",WorldAccess.coords(origin),"blocksMoved",Math.sqrt(actor.blockPosition().distSqr(origin)),
                 "dimension",WorldAccess.dimension(actor.level()),"groundResult",groundResult,"detail",detail,
                 "transfers",List.copyOf(transfers),"alternatives",Map.copyOf(assessment)));
-        FlightRockets.report(result,actor,rocketBudget,rockets-(transfer==null?0:transfer.rocketsUsed()));
+        FlightRockets.report(result,actor,rocketBudget,rockets-(precision!=null?precision.rocketsUsed():transfer==null?0:transfer.rocketsUsed()));
         return result;
     }
     private Receipt failure(String code,Object detail) {
@@ -175,16 +199,17 @@ final class MixedNavigation implements Work {
                 : Receipt.partial(code,report(detail));
     }
     @Override public Object progress() {
-        return report(transfer==null?Map.of():transfer.progress());
+        return report(precision!=null?precision.progress():transfer==null?Map.of():transfer.progress());
     }
     @Override public boolean yieldForDefense() {
-        if(transfer!=null) return false;
+        if(precision!=null || transfer!=null) return false;
         cancel();
         candidates.clear();
         approach=null; selected=null; walking=ground();
         return true;
     }
     @Override public void cancel() {
+        if(precision!=null) precision.cancel();
         if(walking!=null) walking.cancel();
         if(approach!=null) approach.cancel();
         if(transfer!=null) transfer.cancel();

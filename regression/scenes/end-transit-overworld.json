@@ -1,0 +1,26 @@
+{
+  "id":"end-transit-overworld",
+  "fixture":"saved",
+  "start":[5,246,4],
+  "observer":[3,246,9],
+  "respawnFeet":[2600,246,4],
+  "platforms":[
+    {"from":[0,245,0],"to":[16,245,12]},
+    {"from":[2592,245,0],"to":[2616,245,12]},
+    {"dimension":"minecraft:the_end","from":[95,48,-6],"to":[119,48,8]},
+    {"dimension":"minecraft:the_end","from":[95,49,-6],"to":[119,49,8],"block":"minecraft:air"},
+    {"dimension":"minecraft:the_end","from":[95,50,-6],"to":[119,50,8],"block":"minecraft:air"},
+    {"dimension":"minecraft:the_end","from":[95,51,-6],"to":[119,51,8],"block":"minecraft:air"}
+  ],
+  "blocks":[
+    {"dimension":"minecraft:overworld","pos":[12,246,4],"block":"minecraft:end_portal"},
+    {"dimension":"minecraft:the_end","pos":[111,49,1],"block":"minecraft:end_portal"}
+  ],
+  "inventory":[],
+  "steps":[
+    {"id":"same-dimension-via-end","op":"call","tool":"route.go",
+      "args":{"pos":[2606,246,4],"maxRockets":0,"maxPearls":0},"timeoutTicks":2400,
+      "expect":{"state":"verified","evidence":{"dimension":"minecraft:overworld","feet":[2606,246,4],
+        "legs":[{"mode":"walk"},{"mode":"end"},{"mode":"walk"},{"mode":"end"},{"mode":"walk"}]}}}
+  ]
+}

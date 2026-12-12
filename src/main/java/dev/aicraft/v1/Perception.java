@@ -21,6 +21,7 @@ final class Perception {
         data.addProperty("tick", actor.level().getGameTime());
         data.add("feet", AICraft.JSON.toJsonTree(WorldAccess.coords(actor.blockPosition())));
         data.addProperty("grounded",actor.onGround());
+        data.add("environment",AICraft.JSON.toJsonTree(TerrainEnvironment.sample(actor.level(),actor.blockPosition())));
         if (actor.onGround()) {
             var pos = actor.getOnPos();
             var support = WorldAccess.state(actor.level(),pos);
@@ -28,6 +29,9 @@ final class Perception {
                     "position",WorldAccess.coords(pos),"block",WorldAccess.id(support))));
         }
         data.addProperty("health", actor.getHealth());
+        data.addProperty("air",actor.getAirSupply());
+        data.addProperty("inWater",actor.isInWater());
+        data.addProperty("submerged",actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER));
         data.addProperty("food", actor.getFoodData().getFoodLevel());
         data.addProperty("held", WorldAccess.item(actor.getMainHandItem()));
         return data;

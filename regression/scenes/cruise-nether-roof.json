@@ -1,0 +1,22 @@
+{
+  "id":"cruise-nether-roof",
+  "fixture":"saved",
+  "startDimension":"minecraft:the_nether",
+  "start":[400,129,405],
+  "observer":[4,240,4],
+  "wearElytra":true,
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":6}],
+  "platforms":[
+    {"from":[0,239,0],"to":[9,239,9]},
+    {"dimension":"minecraft:the_nether","from":[390,128,395],"to":[412,128,415]},
+    {"dimension":"minecraft:the_nether","from":[1374,128,395],"to":[1416,128,415]}
+  ],
+  "blocks":[],
+  "steps":[
+    {"id":"roof-thousand","op":"call","tool":"travel.go","args":{"method":"elytra","pos":[1400,129,405],"maxRockets":6},
+      "traceEveryTicks":8,"timeoutTicks":3500,
+      "expect":{"state":"verified","evidence":{"mode":"rolling","glideStarts":1}}},
+    {"id":"rockets-after-roof-thousand","op":"itemCount","item":"minecraft:firework_rocket","expect":{}},
+    {"id":"grounded","op":"feet","expect":{"dimension":"minecraft:the_nether","feet":[1400,129,405],"grounded":true}}
+  ]
+}

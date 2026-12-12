@@ -1,0 +1,26 @@
+{
+  "id":"dive-water-pickup","fixture":"saved","start":[6,252,8],"observer":[3,252,6],
+  "platforms":[
+    {"from":[2,251,5],"to":[6,251,11]},
+    {"from":[6,246,5],"to":[14,246,11]},
+    {"from":[6,247,5],"to":[14,247,5]},{"from":[6,247,11],"to":[14,247,11]},{"from":[6,247,6],"to":[6,247,10]},{"from":[14,247,6],"to":[14,247,10]},
+    {"from":[6,248,5],"to":[14,248,5]},{"from":[6,248,11],"to":[14,248,11]},{"from":[6,248,6],"to":[6,248,10]},{"from":[14,248,6],"to":[14,248,10]},
+    {"from":[6,249,5],"to":[14,249,5]},{"from":[6,249,11],"to":[14,249,11]},{"from":[6,249,6],"to":[6,249,10]},{"from":[14,249,6],"to":[14,249,10]},
+    {"from":[6,250,5],"to":[14,250,5]},{"from":[6,250,11],"to":[14,250,11]},{"from":[6,250,6],"to":[6,250,10]},{"from":[14,250,6],"to":[14,250,10]},
+    {"from":[6,251,5],"to":[14,251,5]},{"from":[6,251,11],"to":[14,251,11]},{"from":[6,251,6],"to":[6,251,10]},{"from":[14,251,6],"to":[14,251,10]},
+    {"from":[7,247,6],"to":[13,247,10],"block":"minecraft:water"},
+    {"from":[7,248,6],"to":[13,248,10],"block":"minecraft:water"},
+    {"from":[7,249,6],"to":[13,249,10],"block":"minecraft:water"},
+    {"from":[7,250,6],"to":[13,250,10],"block":"minecraft:water"},
+    {"from":[7,251,6],"to":[13,251,10],"block":"minecraft:water"},
+    {"from":[8,250,7],"to":[12,250,9]}
+  ],
+  "blocks":[],
+  "inventory":[],
+  "steps":[
+    {"id":"drop-below-the-surface","op":"drop","pos":[10,248,8],"item":"minecraft:diamond","count":1},
+    {"id":"dive-for-item-and-return-to-air","op":"call","tool":"world.collect","timeoutTicks":850,"traceEveryTicks":10,
+      "args":{"item":"minecraft:diamond"},"expect":{"state":"verified","evidence":{"collected":1,"water":{"returned":true,"submerged":true}}}},
+    {"id":"return-to-a-supported-cell","op":"feet","expect":{"feet":[6,252,8],"grounded":true}}
+  ]
+}

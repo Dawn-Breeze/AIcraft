@@ -1,0 +1,26 @@
+{
+  "id":"precision-elytra-long",
+  "fixture":"saved",
+  "start":[6,282,8],
+  "observer":[3,282,3],
+  "wearElytra":true,
+  "platforms":[
+    {"from":[2,281,2],"to":[11,281,16]},
+    {"from":[118,280,2],"to":[157,280,17]},
+    {"from":[2,285,2],"to":[79,285,17]},
+    {"from":[80,285,2],"to":[157,285,17]},
+    {"from":[16,280,6],"to":[20,280,10]},
+    {"from":[16,281,6],"to":[20,281,10]},
+    {"from":[16,282,6],"to":[20,282,10]},
+    {"from":[16,283,6],"to":[20,283,10]},
+    {"from":[16,284,6],"to":[20,284,10]}
+  ],
+  "blocks":[],
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":24}],
+  "steps":[
+    {"id":"fly-the-entire-low-roof-corridor","op":"call","tool":"travel.go","timeoutTicks":1200,
+      "traceEveryTicks":3,"args":{"method":"elytra","pos":[146,281,8],"radius":2,"maxRockets":24},
+      "expect":{"state":"verified","evidence":{"precisionFlight":{"mode":"precision","grounded":true,
+        "healthLost":0.0,"collisionTicks":0,"intermediateGroundContacts":0}}}}
+  ]
+}

@@ -1,12 +1,16 @@
 package dev.aicraft.v1;
 
+import com.google.gson.JsonObject;
+import dev.aicraft.v1.mixin.FlightRocketState;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.item.component.Fireworks;
 
 /** A flight budget limits consumption. The stock belongs to the robot and is counted independently. */
 final class FlightRockets {
@@ -33,12 +37,49 @@ final class FlightRockets {
         return count;
     }
 
-    static int automaticBudget(ServerPlayer actor,BlockPos target,int cap) {
-        var start=actor.position();
-        double distance=start.distanceTo(Vec3.atBottomCenterOf(target));
-        if (distance<12) return 0;
-        int reserve=Math.min(cap,Math.max(1,TravelWork.rocketReserve(distance,target.getY()-start.y)));
-        return Math.min(cap,Math.max(reserve,Math.min(reserve+4,stock(actor).availableTotal())));
+    static int budget(ServerPlayer actor,JsonObject args) {
+        return args.has("maxRockets")?Tools.integer(args.get("maxRockets"),"maxRockets",0,Integer.MAX_VALUE)
+                :stock(actor).availableTotal();
+    }
+
+    record PlainRocket(InteractionHand hand,int slot,int longestBoost) {
+        boolean fire(ServerPlayer actor) {
+            var inventory=actor.getInventory();
+            int selected=inventory.getSelectedSlot();
+            if (hand==InteractionHand.MAIN_HAND) inventory.setSelectedSlot(slot);
+            try { return actor.gameMode.useItem(actor,actor.level(),actor.getItemInHand(hand),hand).consumesAction(); }
+            finally { if (hand==InteractionHand.MAIN_HAND) inventory.setSelectedSlot(selected); }
+        }
+    }
+
+    static PlainRocket shortestPlain(ServerPlayer actor) {
+        var best=plain(actor.getOffhandItem(),InteractionHand.OFF_HAND,-1);
+        for (int slot=0;slot<9;slot++) {
+            var candidate=plain(actor.getInventory().getItem(slot),InteractionHand.MAIN_HAND,slot);
+            if (candidate!=null && (best==null || candidate.longestBoost()<best.longestBoost())) best=candidate;
+        }
+        return best;
+    }
+
+    static int attachedTicks(ServerPlayer actor) {
+        int remaining=0;
+        for (var rocket : actor.level().getEntitiesOfClass(FireworkRocketEntity.class,actor.getBoundingBox().inflate(8),
+                entity -> ((FlightRocketState)entity).aicraft$attachedTo()==actor)) {
+            var state=(FlightRocketState)rocket;
+            remaining=Math.max(remaining,state.aicraft$lifetime()-state.aicraft$life()+1);
+        }
+        return remaining;
+    }
+
+    private static PlainRocket plain(ItemStack stack,InteractionHand hand,int slot) {
+        var fireworks=boostSpec(stack);
+        return fireworks==null?null:new PlainRocket(hand,slot,10*(1+fireworks.flightDuration())+11);
+    }
+
+    private static Fireworks boostSpec(ItemStack stack) {
+        if (!stack.is(Items.FIREWORK_ROCKET) || PortableStorage.reserved(stack)) return null;
+        var fireworks=stack.get(DataComponents.FIREWORKS);
+        return fireworks!=null && fireworks.explosions().isEmpty()?fireworks:null;
     }
 
     static String shortfall(Stock stock,int budget,int minimum) {
@@ -89,5 +130,5 @@ final class FlightRockets {
     }
 
     private static int rocketCount(ItemStack stack) { return isRocket(stack)?stack.getCount():0; }
-    private static boolean isRocket(ItemStack stack) { return stack.is(Items.FIREWORK_ROCKET) && !PortableStorage.reserved(stack); }
+    private static boolean isRocket(ItemStack stack) { return boostSpec(stack)!=null; }
 }

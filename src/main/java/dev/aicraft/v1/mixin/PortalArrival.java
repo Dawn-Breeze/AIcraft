@@ -2,7 +2,7 @@ package dev.aicraft.v1.mixin;
 
 import dev.aicraft.v1.PortalTransit;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.portal.TeleportTransition;
 import org.spongepowered.asm.mixin.Mixin;
@@ -17,12 +17,12 @@ abstract class PortalArrival {
 
     @Inject(method="teleportToPortalDestination",at=@At("HEAD"))
     private void aicraft$beforePortal(ServerLevel source, TeleportTransition transition, CallbackInfo callback) {
-        if ((Object)this instanceof ServerPlayer actor) aicraft$departure = PortalTransit.departing(actor, source);
+        aicraft$departure = PortalTransit.departing((Entity)(Object)this, source);
     }
 
     @Inject(method="teleportToPortalDestination",at=@At("RETURN"))
     private void aicraft$afterPortal(ServerLevel source, TeleportTransition transition, CallbackInfo callback) {
-        if ((Object)this instanceof ServerPlayer actor) PortalTransit.arrived(actor, aicraft$departure);
+        PortalTransit.arrived((Entity)(Object)this, aicraft$departure);
         aicraft$departure = null;
     }
 }

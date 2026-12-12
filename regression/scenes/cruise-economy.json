@@ -1,0 +1,30 @@
+{
+  "id":"cruise-economy",
+  "fixture":"saved",
+  "start":[5,246,4],
+  "observer":[3,246,9],
+  "wearElytra":true,
+  "inventory":[{"slot":0,"item":"minecraft:firework_rocket","count":14}],
+  "platforms":[
+    {"from":[0,245,-4],"to":[16,245,12]},
+    {"from":[80,245,-4],"to":[120,245,12]},
+    {"from":[580,245,-4],"to":[620,245,12]},
+    {"from":[1580,245,-4],"to":[1620,245,12]}
+  ],
+  "blocks":[],
+  "steps":[
+    {"id":"hundred","op":"call","tool":"route.go","args":{"pos":[105,246,4],"maxRockets":3},
+      "traceEveryTicks":8,"timeoutTicks":1400,
+      "expect":{"state":"verified","evidence":{"feet":[105,246,4],"legs":[{"mode":"elytra"}],"flight":{"mode":"rolling","glideStarts":1}}}},
+    {"id":"rockets-after-hundred","op":"itemCount","item":"minecraft:firework_rocket","expect":{}},
+    {"id":"five-hundred","op":"call","tool":"route.go","args":{"pos":[605,246,4],"maxRockets":5},
+      "traceEveryTicks":8,"timeoutTicks":2200,
+      "expect":{"state":"verified","evidence":{"feet":[605,246,4],"legs":[{"mode":"elytra"}],"flight":{"mode":"rolling","glideStarts":1}}}},
+    {"id":"rockets-after-five-hundred","op":"itemCount","item":"minecraft:firework_rocket","expect":{}},
+    {"id":"thousand","op":"call","tool":"route.go","args":{"pos":[1605,246,4],"maxRockets":6},
+      "traceEveryTicks":8,"timeoutTicks":3500,
+      "expect":{"state":"verified","evidence":{"feet":[1605,246,4],"legs":[{"mode":"elytra"}],"flight":{"mode":"rolling","glideStarts":1}}}},
+    {"id":"rockets-after-thousand","op":"itemCount","item":"minecraft:firework_rocket","expect":{}},
+    {"id":"grounded","op":"feet","expect":{"feet":[1605,246,4],"grounded":true}}
+  ]
+}

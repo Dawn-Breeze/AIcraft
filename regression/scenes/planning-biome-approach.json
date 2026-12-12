@@ -1,0 +1,33 @@
+{
+  "id":"planning-biome-approach",
+  "fixture":"saved",
+  "planningTest":true,
+  "start":[6,223,8],
+  "observer":[46,223,6],
+  "platforms":[
+    {"from":[3,222,3],"to":[96,222,13]},
+    {"from":[77,214,3],"to":[96,214,13]},
+    {"from":[77,215,3],"to":[96,215,13]},
+    {"from":[77,216,3],"to":[96,216,13]},
+    {"from":[77,217,3],"to":[96,217,13]},
+    {"from":[77,218,3],"to":[96,218,13]},
+    {"from":[77,219,3],"to":[96,219,13]},
+    {"from":[77,220,3],"to":[96,220,13]},
+    {"from":[77,221,3],"to":[96,221,13]}
+  ],
+  "blocks":[{"pos":[86,214,8],"block":"minecraft:clay"},
+    {"pos":[86,215,8],"block":"minecraft:small_dripleaf","doublePlant":true}],
+  "inventory":[{"slot":0,"item":"minecraft:netherite_pickaxe","count":1,"enchantments":{"minecraft:efficiency":5}},
+    {"slot":1,"item":"minecraft:shears","count":1}],
+  "steps":[
+    {"id":"verify-fixture-plant","op":"block","pos":[86,215,8],"expect":{"block":"minecraft:small_dripleaf"}},
+    {"id":"start-gathering-task","op":"planStart","instruction":"去前方区域采集 1 个小型垂滴叶。","updates":[]},
+    {"id":"send-underground-sample-to-one-tool","op":"planReply","reply":{"tool":"mine.prospect",
+      "args":{"center":[86,212,8],"block":"minecraft:small_dripleaf","minY":212,"maxY":217,"chunkRadius":0,"amount":1}}},
+    {"id":"approach-surface-then-excavate-and-shear","op":"planPending","withinTicks":1500,
+      "expectCompletionTool":"mine.prospect","expect":{"lastResult":{"tool":"mine.prospect","receipt":{
+        "state":"verified","evidence":{"approach":[86,223,8],"approachRoute":{"feet":[86,223,8]},
+          "harvested":[[86,215,8]],"collected":1}}}}},
+    {"id":"confirm-one-dripleaf-in-inventory","op":"itemCount","item":"minecraft:small_dripleaf","expect":{"count":1}}
+  ]
+}

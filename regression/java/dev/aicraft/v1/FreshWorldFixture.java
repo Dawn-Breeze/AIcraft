@@ -10,16 +10,22 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.WorldDimensions;
 import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorPresets;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.level.storage.LevelResource;
 
@@ -36,11 +42,26 @@ final class FreshWorldFixture {
         return world.has("keepInventory") && world.get("keepInventory").getAsBoolean();
     }
 
+    private static boolean flatVoid(JsonObject world) {
+        return world.has("worldPreset") && world.get("worldPreset").getAsString().equals("flat_void");
+    }
+
+    private static WorldDimensions voidDimensions(HolderLookup.Provider registries) {
+        var preset = registries.lookupOrThrow(Registries.FLAT_LEVEL_GENERATOR_PRESET)
+                .getOrThrow(FlatLevelGeneratorPresets.THE_VOID).value();
+        return WorldPresets.createNormalWorldDimensions(registries)
+                .replaceOverworldGenerator(registries, new FlatLevelSource(preset.settings()));
+    }
+
     static void verifyRules(JsonObject world, MinecraftServer server) {
         if (monstersDisabled(world) && MONSTER_RULES.stream().anyMatch(server.getGlobalGameRules()::get))
             throw new IllegalStateException("MONSTER_SPAWN_RULES_STILL_ENABLED");
         if (keepInventory(world) && !server.getGlobalGameRules().get(GameRules.KEEP_INVENTORY))
             throw new IllegalStateException("KEEP_INVENTORY_NOT_ENABLED");
+        if (flatVoid(world) && (!(server.overworld().getChunkSource().getGenerator() instanceof FlatLevelSource flat)
+                || !flat.settings().getBiome().is(Biomes.THE_VOID)
+                || flat.settings().getLayersInfo().stream().anyMatch(layer -> !layer.getBlockState().isAir())))
+            throw new IllegalStateException("FLAT_VOID_GENERATOR_REQUIRED");
     }
 
     static BlockPos nearbySurface(ServerPlayer observer) {
@@ -96,9 +117,10 @@ final class FreshWorldFixture {
                         || Files.exists(root.resolve("level.dat"))) throw new IllegalStateException("FRESH_WORLD_MANIFEST_MISMATCH");
                 var difficulty = new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false);
                 var settings = new LevelSettings(name, GameType.SURVIVAL, difficulty, false, WorldDataConfiguration.DEFAULT);
-                var options = new WorldOptions(world.get("seed").getAsLong(), true, false);
-                client.createWorldOpenFlows().createFreshLevel(name, settings, options, WorldPresets::createNormalWorldDimensions,
-                        title);
+                boolean useVoid = flatVoid(world);
+                var options = new WorldOptions(world.get("seed").getAsLong(), !useVoid, false);
+                client.createWorldOpenFlows().createFreshLevel(name, settings, options,
+                        useVoid ? FreshWorldFixture::voidDimensions : WorldPresets::createNormalWorldDimensions, title);
             } catch (IOException | RuntimeException error) {
                 AICraft.LOG.error("event=regression_fresh_world_failed", error);
                 client.stop();

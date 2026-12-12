@@ -205,6 +205,9 @@ def prepare(template, saves, scene_file):
 def prepare_fresh(saves, scene, seed, no_monsters=False):
     if scene.get("fixture") != "natural" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", scene["id"]):
         raise ValueError("新世界需要 fixture 为 natural 且用例 ID 有效。")
+    preset = scene.get("worldPreset")
+    if preset not in (None, "flat_void"):
+        raise ValueError(f"未知的测试世界预设 · {preset}")
     step_ids = [step["id"] for step in scene["steps"]]
     if not step_ids or len(step_ids) != len(set(step_ids)):
         raise ValueError("用例需要至少一步且步骤 ID 唯一。")
@@ -214,9 +217,11 @@ def prepare_fresh(saves, scene, seed, no_monsters=False):
     world.mkdir()
     control.mkdir()
     write_json(control / "scene.json", scene)
-    write_json(control / "run.json", {"schema": 1, "run": run, "baseline": {},
-                                      "world": {"gameVersion": "26.3", "fresh": True, "seed": seed,
-                                                "noMonsters": no_monsters, "keepInventory": "starterKit" in scene},
+    world_config = {"gameVersion": "26.3", "fresh": True, "seed": seed,
+                    "noMonsters": no_monsters, "keepInventory": "starterKit" in scene}
+    if preset is not None:
+        world_config["worldPreset"] = preset
+    write_json(control / "run.json", {"schema": 1, "run": run, "baseline": {}, "world": world_config,
                                       "sceneSha256": fingerprint(control / "scene.json")})
     return world
 

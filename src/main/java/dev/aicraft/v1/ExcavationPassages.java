@@ -22,8 +22,43 @@ final class ExcavationPassages {
     private static final class Network {
         final LinkedHashMap<BlockPos,Set<BlockPos>> links=new LinkedHashMap<>();
         final Set<BlockPos> exits=new HashSet<>();
+        BlockPos lastMining;
     }
     private final Map<ServerLevel,Network> byWorld=new IdentityHashMap<>();
+    private final RouteBook routes;
+
+    ExcavationPassages(RouteBook routes) { this.routes=routes; }
+
+    RouteBook.Location beginMining(ServerPlayer actor) {
+        var feet=actor.blockPosition().immutable();
+        byWorld.computeIfAbsent(actor.level(),ignored->new Network()).lastMining=feet;
+        if (actor.onGround() && verifiedExit(actor,feet)) {
+            var entrance=RouteBook.location(actor);
+            routes.rememberMine(entrance,entrance);
+            return entrance;
+        }
+        return routes.mineEntrancesNear(actor).stream().findFirst().orElse(null);
+    }
+
+    void finishMining(ServerPlayer actor,RouteBook.Location entrance) {
+        byWorld.computeIfAbsent(actor.level(),ignored->new Network()).lastMining=actor.blockPosition().immutable();
+        if (entrance!=null && entrance.dimension().equals(WorldAccess.dimension(actor.level())))
+            routes.rememberMine(entrance,RouteBook.location(actor));
+    }
+
+    boolean nearMining(ServerPlayer actor) {
+        var network=byWorld.get(actor.level());
+        return network!=null && network.lastMining!=null && actor.blockPosition().distSqr(network.lastMining)<=96*96;
+    }
+
+    void rememberDugExit(ServerPlayer actor,BlockPos from) {
+        var entrance=RouteBook.location(actor);
+        routes.rememberMine(entrance,new RouteBook.Location(entrance.dimension(),WorldAccess.coords(from)));
+    }
+
+    List<BlockPos> nearbyEntrances(ServerPlayer actor) {
+        return routes.mineEntrancesNear(actor).stream().map(RouteBook.Location::pos).toList();
+    }
 
     boolean contains(ServerLevel world,BlockPos feet) {
         var network=byWorld.get(world);
@@ -31,18 +66,15 @@ final class ExcavationPassages {
     }
 
     static boolean surface(ServerLevel world,BlockPos feet) {
-        return WorldAccess.state(world,feet)!=null && world.canSeeSky(feet.above());
+        return TerrainEnvironment.exposed(world,feet);
     }
 
     static boolean openExit(ServerLevel world,BlockPos feet) {
-        if (!surface(world,feet)) return false;
-        int open=0;
-        for (var side : Direction.Plane.HORIZONTAL) {
-            // A mined stair can see sky through its opening several steps below the rim.
-            var nearby=feet.relative(side,3);
-            if (WorldAccess.state(world,nearby)!=null && world.canSeeSky(nearby) && ++open>=2) return true;
-        }
-        return false;
+        return TerrainEnvironment.openExit(world,feet);
+    }
+
+    static boolean verifiedExit(ServerPlayer actor,BlockPos feet) {
+        return openExit(actor.level(),feet) && SafeExcavation.safeStanding(actor.level(),actor,feet);
     }
 
     void confirm(ServerLevel world,BlockPos from,BlockPos to) {
@@ -79,7 +111,7 @@ final class ExcavationPassages {
         while (!queue.isEmpty()) {
             var cell=queue.removeFirst();
             boolean loaded=WorldAccess.state(world,cell)!=null;
-            if (!cell.equals(start) && (loaded ? openExit(world,cell) : network.exits.contains(cell))) {
+            if (!cell.equals(start) && (loaded ? verifiedExit(actor,cell) : network.exits.contains(cell))) {
                 var path=new ArrayList<BlockPos>();
                 for (var step=cell; !step.equals(start); step=parent.get(step)) path.add(step);
                 return List.copyOf(path.reversed());
@@ -103,5 +135,32 @@ final class ExcavationPassages {
             }
         }
         return List.of();
+    }
+
+    List<BlockPos> reconnectPoints(ServerPlayer actor,Set<Connection> blocked,Set<BlockPos> tried) {
+        var world=actor.level();
+        var network=byWorld.get(world);
+        if (network==null || network.exits.isEmpty()) return List.of();
+        var queue=new ArrayDeque<BlockPos>();
+        var connected=new HashSet<BlockPos>();
+        for (var exit : network.exits) {
+            if (WorldAccess.state(world,exit)!=null && !verifiedExit(actor,exit)) continue;
+            connected.add(exit);
+            queue.addLast(exit);
+        }
+        while (!queue.isEmpty()) {
+            var cell=queue.removeFirst();
+            for (var next : network.links.get(cell)) {
+                if (connected.contains(next) || blocked.contains(new Connection(cell,next))
+                        || blocked.contains(new Connection(next,cell))) continue;
+                if (WorldAccess.state(world,next)!=null && !SafeExcavation.safeStanding(world,actor,next)) continue;
+                connected.add(next);
+                queue.addLast(next);
+            }
+        }
+        var feet=actor.blockPosition();
+        return connected.stream().filter(pos -> !pos.equals(feet) && !tried.contains(pos) && feet.distSqr(pos)<=64*64
+                        && SafeExcavation.safeStanding(world,actor,pos))
+                .sorted(java.util.Comparator.comparingDouble(feet::distSqr)).limit(4).toList();
     }
 }

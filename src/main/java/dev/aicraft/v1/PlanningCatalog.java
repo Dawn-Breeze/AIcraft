@@ -24,7 +24,7 @@ final class PlanningCatalog {
             "mine.prospect","route.go","route.list","travel.go","memory.recall",
             "inventory.inspect","inventory.take","inventory.put","inventory.move","inventory.transfer",
             "knowledge.lookup","knowledge.consult","knowledge.read","knowledge.recipes",
-            "craft.plan","craft.execute","build.place_on");
+            "craft.plan","craft.execute","build.place_on","supply.plan","supply.status","schematic.inspect","schematic.verify");
 
     private static final Map<String,ManagementTool> MANAGEMENT=Map.ofEntries(
             Map.entry("catalog.search",new ManagementTool("按用途、工具 ID 或存档技能名称查找入口。可搜索教学、红石、箱子补货等主题。",List.of("query"),List.of("limit"))),

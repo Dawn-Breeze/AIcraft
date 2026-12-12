@@ -49,10 +49,10 @@ try {
     New-Item -ItemType Directory -Path $regressionSources -Force | Out-Null
     foreach ($entry in @('java', 'resources', 'scenes', 'kits', 'README.md', 'run.py', 'run_client.py', 'run_planner_suite.ps1',
             'run_transfer_defense.ps1', 'run_iron_pickaxe.ps1', 'run_portal_rolling_elytra.ps1', 'run_survival_kit.ps1',
-            'run_deepslate_emerald.ps1', 'benchmark.py')) {
+            'run_deepslate_emerald.ps1', 'run_oak_family_crafting.ps1', 'run_dripleaf_delivery.ps1', 'benchmark.py')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "regression/$entry") -Destination $regressionSources -Recurse
     }
-    $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'import-wiki.py', 'pack-wiki-markdown.py', 'wiki-pages-26.3.tsv', 'README.md') |
+    $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'import-wiki.py', 'pack-wiki-markdown.py', 'wiki-pages-26.3.tsv', 'README.md', 'engineering-ui.svg', 'control-center.svg') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $sourceInputs += $regressionSources
     Compress-Archive -LiteralPath $sourceInputs -DestinationPath (Join-Path $stage "$name-sources.zip")

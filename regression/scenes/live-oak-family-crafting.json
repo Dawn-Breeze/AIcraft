@@ -1,0 +1,40 @@
+{
+  "id": "live-oak-family-crafting",
+  "fixture": "natural",
+  "worldPreset": "flat_void",
+  "observerNightVision": true,
+  "liveModelTest": true,
+  "inventory": [
+    {"slot": 0, "item": "minecraft:oak_log", "count": 64},
+    {"slot": 1, "item": "minecraft:crafting_table", "count": 1},
+    {"slot": 2, "item": "minecraft:netherite_axe", "count": 1}
+  ],
+  "liveExpect": {"main": {"terminal": "goal/completed", "minRequests": 1, "minDecisions": 1,
+    "verifiedTools": ["craft.execute"]}},
+  "steps": [
+    {"id": "exact-starting-inventory", "op": "survivalPack", "expect": {"alive": true, "occupiedSlots": 3,
+      "items": {"minecraft:oak_log": 64, "minecraft:crafting_table": 1, "minecraft:netherite_axe": 1}}},
+    {"id": "request-oak-family", "op": "liveActions", "actions": [{"type": "queue", "label": "main",
+      "text": "在虚空平台上用开局的64块橡木原木、1个工作台和1把下界合金斧，制作以下16种橡木制品，每种最终在自己背包里至少保留3个：橡木木板、橡木、去皮橡木原木、去皮橡木、橡木楼梯、橡木台阶、橡木栅栏、橡木栅栏门、橡木门、橡木活板门、橡木压力板、橡木按钮、橡木告示牌、橡木展示架（minecraft:oak_shelf）、橡木船、橡木运输船。用斧头给原木去皮，按原版配方规划总用料和合成批次，木棍和箱子可以作为中间材料。成品留在背包，船也保持物品形态。完成前核对实际数量。"}],
+      "expect": {"current": "main", "taskCount": 1}},
+    {"id": "wait-for-crafting", "op": "liveStatus", "withinTicks": 60000,
+      "expect": {"current": "main", "currentState": "complete", "taskCount": 0, "modelPending": false}},
+    {"id": "oak-planks", "op": "itemCount", "item": "minecraft:oak_planks", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-wood", "op": "itemCount", "item": "minecraft:oak_wood", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "stripped-oak-log", "op": "itemCount", "item": "minecraft:stripped_oak_log", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "stripped-oak-wood", "op": "itemCount", "item": "minecraft:stripped_oak_wood", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-stairs", "op": "itemCount", "item": "minecraft:oak_stairs", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-slab", "op": "itemCount", "item": "minecraft:oak_slab", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-fence", "op": "itemCount", "item": "minecraft:oak_fence", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-fence-gate", "op": "itemCount", "item": "minecraft:oak_fence_gate", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-door", "op": "itemCount", "item": "minecraft:oak_door", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-trapdoor", "op": "itemCount", "item": "minecraft:oak_trapdoor", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-pressure-plate", "op": "itemCount", "item": "minecraft:oak_pressure_plate", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-button", "op": "itemCount", "item": "minecraft:oak_button", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-sign", "op": "itemCount", "item": "minecraft:oak_sign", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-shelf", "op": "itemCount", "item": "minecraft:oak_shelf", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-boat", "op": "itemCount", "item": "minecraft:oak_boat", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "oak-chest-boat", "op": "itemCount", "item": "minecraft:oak_chest_boat", "minimum": 3, "expect": {"minimumMet": true}},
+    {"id": "survived-crafting", "op": "survivalPack", "expect": {"alive": true, "deaths": 0}}
+  ]
+}

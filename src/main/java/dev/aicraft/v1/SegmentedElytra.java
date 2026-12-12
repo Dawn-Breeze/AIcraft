@@ -45,6 +45,14 @@ final class SegmentedElytra implements Work {
         return distance<=TravelWork.MAX_ROLLING_FLIGHT?1:(int)Math.ceil(distance/NOMINAL_LEG);
     }
 
+    /** Expected open-air expenditure only. Preflight and every relay still require reserve(). */
+    static int expected(double distance,double ascent) {
+        int legs=legs(distance);
+        int cruise=Math.max(1,(int)Math.ceil(distance/legs/350.0));
+        int climb=(int)Math.ceil(Math.max(0,ascent/legs-12)/25);
+        return Math.min(reserve(distance,ascent),legs*(cruise+climb));
+    }
+
     static int reserve(double distance,double ascent) {
         int legs=legs(distance);
         return legs*Math.max(1,TravelWork.rocketReserve(distance/legs,ascent/legs));

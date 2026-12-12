@@ -71,13 +71,16 @@ final class Navigation implements Work {
         this.target = target; this.mode = mode; this.expectedBlock = expectedBlock; this.face = face;
         this.radius = radius; this.vertical = vertical;
         origin = actor.blockPosition().immutable();
-        engine = new Baritone(actor, mode == Mode.FEET ? Set.of() : Set.of(target), body);
+        engine = new Baritone(actor, mode == Mode.FEET ? Set.of() : Set.of(target), body,
+                pos -> SafeExcavation.safeToOpen(world,actor,pos,WorldAccess.state(world,pos)));
     }
 
     static Mode mode(String name) { return Mode.valueOf(name.toUpperCase(Locale.ROOT)); }
     BlockHitResult contact() { return contact; }
     Navigation captureSamples() { captureSamples=true; return this; }
     Navigation exploreFrontier() { exploreFrontier=true; return this; }
+    private boolean dryPassage;
+    Navigation dryPassage() { dryPassage=true; return traversalOnly(); }
     Navigation traversalOnly() { traversalOnly=true; return this; }
     List<BlockPos> reachableSamples() { return samples; }
     void aimAt(Vec3 local) { localHit=local; }
@@ -200,6 +203,15 @@ final class Navigation implements Work {
                 return null;
             }
             return finish("NO_NEW_PREFIX");
+        }
+        if (dryPassage) {
+            for (var step:route.positions()) {
+                if (!SafeExcavation.dry(WorldAccess.state(world,step))
+                        || !SafeExcavation.dry(WorldAccess.state(world,step.above()))) {
+                    blocker=step;
+                    return finish("WET_PASSAGE_APPROACH");
+                }
+            }
         }
         lastPrefix = route.getDest();
         path = new PathExecutor(pathing, route);
