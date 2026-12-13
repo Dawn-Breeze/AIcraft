@@ -19,7 +19,7 @@ final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
     static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
         "world.act","world.goto","world.collect","mine.prospect","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
-        "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run");
+        "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run","machine.assemble","pack.service","pack.unbundle","machine.feed","pack.drop","pack.give","combat.clear","world.sweep","body.wait","companion.move");
     private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
     private final MinecraftServer server;
     private final Tools tools = new Tools();
@@ -95,7 +95,7 @@ final class Partner {
                         "results",journal.places.recall(selectedDimension,near,block,recordKind,limit))));
             });
         skills=new SkillBook(dir,tools);
-        engineering=new ProjectDesk(dir,server,machines,routes,tools,journal.places,skills);
+        engineering=new ProjectDesk(dir,server,machines,routes,tools,journal,skills);
         ledger=new GoalLedger(dir);
         portableStorage=new PortableStorage(dir);
         if (ledger.goal!=null) owner=UUID.fromString(ledger.goal.get("owner").getAsString());
@@ -221,6 +221,7 @@ final class Partner {
     private void enqueue(ServerPlayer p,String text,boolean urgent,boolean learning) {
         if(text.isBlank() || text.length()>4000) throw new IllegalArgumentException("请检查任务长度。");
         ensure(p);
+        if(!learning&&tryQuick(p,text.strip()))return;
         enqueueAt(p,text,urgent,learning,messageAnchor(p));
     }
 
@@ -296,7 +297,22 @@ final class Partner {
         boolean machineLesson=text.strip().matches("(?is)^(注册机器|登记机器|补充机器|教你(?:操作|使用)?机器).*");
         receive(p,machineLesson ? "玩家提供机器登记或补充资料，按 machine.teach 协议处理。玩家原话："+text : text,machineLesson);
     }
+    private boolean tryQuick(ServerPlayer p,String clean){
+        if(work==null&&request==null&&defense==null&&!cancellationPending()&&ledger.tasks().isEmpty()&&(ledger.goal==null||ledger.finished())
+                &&messageRouting==null&&inbox.isEmpty()&&!ledger.transferHoldsCargo()){
+            ensure(p);
+            var quick=CompanionActions.quick(clean,tools.knowledge,p,body);
+            if(quick!=null){
+                defensePaused=false;
+                var job=direct(p,quick.tool(),quick.args());
+                journal.append("message/quick",null,Map.of("text",clean,"tool",quick.tool(),"job",job));
+                AICraft.reply(p,"已开始 · "+clean);return true;
+            }
+        }
+        return false;
+    }
     void newGoal(ServerPlayer p,String text) {
+        if(text.length()<=4000&&!text.isBlank()&&!cancellationPending()&&tryQuick(p,text.strip()))return;
         if(text.isBlank() || text.length()>4000 || Model.key().isBlank()) throw new IllegalArgumentException("请检查目标长度和模型密钥。");
         if(cancellationPending()) throw new IllegalStateException("当前任务正在结束，请稍后建立新任务。");
         if(ledger.goal!=null && (ledger.goal.has("action") || work!=null || transfer()!=null && !ledger.finished()))
@@ -324,7 +340,7 @@ final class Partner {
             if (ledger.goal==null || ledger.finished()) { AICraft.reply(p,"当前没有任务。"); return; }
             removeTask(ledger.id()); return;
         }
-        if(Set.of("停止","停下","暂停").contains(text.strip())) { stop(p); return; }
+        if(Set.of("停止","停下","暂停","别跟了","停止跟随","不要跟了","原地待命").contains(text.strip().replaceAll("[。！!]+$",""))) { stop(p); return; }
         if (!learning && machines.respond(p,text)) return;
         String clean=text.strip();
         if (!learning && Set.of("继续","继续任务").contains(clean)) { resume(p); return; }
@@ -342,6 +358,7 @@ final class Partner {
             return;
         }
         ensure(p);
+        if(tryQuick(p,clean))return;
         var scene=messageAnchor(p);
         long sequence=journal.sequence()+1;
         var message=new PlayerMessage(p.getUUID(),clean,scene,sequence);
@@ -642,7 +659,7 @@ final class Partner {
             case "machine.run" -> {
                 tools.validateShape(tool,args.keySet());
                 boolean canStopFault=!agent || ledger.instruction().matches("(?is).*(关闭|关掉|停机|关机|停止|turn off|shut down).*");
-                yield machines.operation(Tools.string(args,"id",80),Tools.string(args,"operation",12),agent?ledger.id():null,canStopFault);
+                yield machines.operation(Tools.string(args,"id",80),Tools.string(args,"operation",12),agent?ledger.id():null,canStopFault,Warehouse.get(args,"plan",""));
             }
             default -> tools.create(body,tool,args);
         };
@@ -775,6 +792,9 @@ final class Partner {
         try {
             ledger.retryCheckpoint();
             machines.tick();
+            engineering.surveyTick();
+            try{engineering.stock.tick(engineering);}
+            catch(RuntimeException e){if(server.getTickCount()%100==0)AICraft.LOG.warn("库存索引刷新异常",e);}
             if(body!=null) {
                 body.tick();
                 int totemSlot = body.online() ? HandInventory.refillTotem(body.player(), ledger::transferReservesSlot) : -1;
@@ -882,6 +902,11 @@ final class Partner {
             }
             if(closed || request!=null) return;
             if (body!=null && body.online() && body.player().isFallFlying()) { startLanding("飞行结束 · 正在安全降落"); return; }
+            if(!defensePaused&&player()!=null&&body!=null&&body.online()&&body.player().isAlive()&&!ledger.transferHoldsCargo()
+                    &&(ledger.goal==null||ledger.finished())&&ledger.tasks().isEmpty()&&engineering.running==null&&!engineering.analyzing&&engineering.pending.isEmpty()
+                    &&engineering.logistics.needed(body.player())){
+                start("pack.service",new JsonObject(),false);return;
+            }
             boolean canAdvance=ledger.finished() || ledger.state().equals("waiting_input")
                     || ledger.state().equals("paused") && !defensePaused && !ledger.goal.has("manualPause");
             if (canAdvance && !ledger.queuePaused() && ledger.activate(null,false)) switched();
@@ -1202,7 +1227,14 @@ final class Partner {
                 ledger.goal.add("verifiedJob",call.get("job"));
             if (prospecting) ledger.saveCheckpoint();
             else ledger.save();
-        } else tell(AICraft.JSON.toJson(result));
+        } else {
+            String tool=call.get("tool").getAsString();
+            if(!tool.equals("pack.service")||!result.state().equals("verified")){
+                var evidence=call.getAsJsonObject("receipt").get("evidence");
+                String feedback=CompanionActions.summary(tool,result,evidence);
+                tell(feedback==null?AICraft.JSON.toJson(result):feedback);
+            }
+        }
         call=null;
         if (agent && result.code().equals("WATER_INLET_UNSEALED")) {
             pause("到达下方落脚点后未能确认入口封堵，已暂停采集。");
@@ -1590,7 +1622,7 @@ final class Partner {
     }
     static boolean worldAction(String tool) { return tool.startsWith("local.") || tool.equals("schematic.print")
             || tool.equals("supply.prepare") || RECOVERABLE_WRITES.contains(tool); }
-    private static boolean pureMotion(String tool) { return Set.of("world.goto","travel.go","route.go","route.back","route.resume","route.cross").contains(tool); }
+    private static boolean pureMotion(String tool) { return Set.of("world.goto","travel.go","route.go","route.back","route.resume","route.cross","companion.move","body.wait").contains(tool); }
     private void invalidateRequest() { var old=request; request=null; if(old!=null) old.cancel(true); }
     private void interrupt(String reason) {
         if(work==null) return;

@@ -1,0 +1,264 @@
+package dev.aicraft.v1;
+
+import com.google.gson.*;
+import java.util.*;
+import java.nio.file.*;
+import net.minecraft.core.*;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.server.level.*;
+import net.minecraft.world.Container;
+import net.minecraft.world.item.*;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+import static dev.aicraft.v1.ProjectStock.*;
+import static dev.aicraft.v1.Warehouse.*;
+
+/** Only the designated robot may consolidate empty boxes. All external writes use ordinary single boxes. */
+final class RobotSupplies {
+    static final String STACK="aicraft:empty_bundle";
+    static class Options {
+        boolean enabled=false,autoJunk=false;
+        int emptyLimit=4,stack=1;
+        String levels="golden_carrot 4 16 64\nfirework_rocket 8 32 192\ntotem_of_undying 1 2 3",names="",junk="",protect="";
+    }
+    record Level(String id,int min,int warn,int goal,String zone){}
+    record Entry(String id,Zone zone){}
+    final Path file;
+    final ProjectDesk d;
+    Options options;
+    final List<Level> levels=new ArrayList<>();
+    final Map<String,String> names=new LinkedHashMap<>();
+    final Set<String> junk=new HashSet<>(),protect=new HashSet<>();
+    String message="待命";
+    int next;
+    RobotSupplies(Path path,ProjectDesk desk){
+        file=path.resolve("robot-logistics.json");d=desk;
+        try{configure(AICraft.JSON.fromJson(MachineFiles.read(file),Options.class),false);}
+        catch(RuntimeException ex){configure(new Options(),false);message="配置错误，自动补给已关闭";}
+    }
+    void configure(Options o,boolean persist){
+        if(o.stack<1||o.stack>64||o.emptyLimit<2||o.emptyLimit>36)throw new IllegalArgumentException("空盒堆叠 1–64，清理阈值 2–36");
+        var parsed=new ArrayList<Level>();var map=new LinkedHashMap<String,String>();var trash=new HashSet<String>();var kept=new HashSet<String>();
+        for(String line:o.levels.lines().toList()){
+            if(line.isBlank())continue;
+            var a=line.strip().split("\\s+",5);
+            if(a.length<4)throw new IllegalArgumentException("补给每行填写物品 ID、最低、警告、目标和可选区域名");
+            int min=Integer.parseInt(a[1]),warn=Integer.parseInt(a[2]),goal=Integer.parseInt(a[3]);
+            String id=ProjectDesk.itemId(a[0]);
+            if(min<0||warn<min||goal<=warn||goal>2304||parsed.stream().anyMatch(v->v.id.equals(id)))
+                throw new IllegalArgumentException("补给项目重复或阈值不合法 "+id);
+            if(BoxedItems.shulker(AssemblyStation.stack(id))&&goal>o.stack*(o.emptyLimit/2))throw new IllegalArgumentException("空盒补给目标超过清理后保留量");
+            parsed.add(new Level(id,min,warn,goal,a.length>4?a[4]:""));kept.add(id);
+        }
+        for(String line:o.names.lines().toList()){
+            if(line.isBlank())continue;
+            var v=line.split("=>",2);
+            if(v.length!=2||v[0].isBlank()||v[1].isBlank())throw new IllegalArgumentException("请用 精确名称=>区域名 或 精确名称=>销毁");
+            map.put(v[0].strip(),v[1].strip());
+        }
+        for(String s:o.junk.split("[,，\\s]+"))if(!s.isBlank())trash.add(ProjectDesk.itemId(s));
+        for(String s:o.protect.split("[,，\\s]+"))if(!s.isBlank())kept.add(ProjectDesk.itemId(s));
+        if(persist)MachineFiles.write(file,AICraft.JSON.toJsonTree(o).getAsJsonObject());
+        levels.clear();levels.addAll(parsed);names.clear();names.putAll(map);protect.clear();protect.addAll(kept);junk.clear();junk.addAll(trash);options=o;next=0;
+    }
+    List<Entry> zones(){
+        var list=new ArrayList<Entry>();
+        for(var id:d.machines.projectMachines().keySet())for(var z:d.machines.zones(id))list.add(new Entry(id,z));
+        list.sort(Comparator.comparingInt(v->v.zone.priority));return list;
+    }
+    String coverage(){
+        var all=zones();var missing=new ArrayList<String>();
+        for(int i=0;i<BoxedItems.FORMS.length;i++){
+            boolean ok=false;
+            for(var e:all){
+                var z=e.zone;
+                if(!z.role.equals("存入")||z.priority<1||!z.item.isBlank())continue;
+                if(z.accept.equals("全部")||z.accept.equals(i==2||i==3?"仅标准满盒":"除标准满盒")
+                        ||Arrays.asList(z.accept.split("[,，\\s]+")).contains(BoxedItems.FORMS[i])){ok=true;break;}
+            }
+            if(!ok)missing.add(BoxedItems.FORMS[i]);
+        }
+        return missing.isEmpty()?"所有形式均有默认入口":"缺通用入口 · "+String.join("、",missing);
+    }
+    static boolean bundled(ItemStack s){
+        var tag=s.get(DataComponents.CUSTOM_DATA);
+        return tag!=null&&tag.copyTag().getBooleanOr(STACK,false);
+    }
+    static boolean empty(ItemStack s){return BoxedItems.empty(s)&&(bundled(s)||CraftBatch.usable(s));}
+    static void put(Container c,int i,ItemStack sample,int count){
+        if(count==0){c.setItem(i,ItemStack.EMPTY);return;}
+        var copy=sample.getItem().getDefaultInstance().copyWithCount(count);
+        if(count>1){
+            copy.set(DataComponents.MAX_STACK_SIZE,64);
+            CustomData.update(DataComponents.CUSTOM_DATA,copy,t->t.putBoolean(STACK,true));
+        }
+        c.setItem(i,copy);
+    }
+    static void merge(ServerPlayer actor,int limit){
+        if(limit<=1)return;
+        var c=actor.getInventory();
+        for(int i=0;i<36;i++){
+            var a=c.getItem(i);if(!empty(a)||a.getCount()>=limit)continue;
+            for(int j=i+1;j<36;j++){
+                var b=c.getItem(j);if(!empty(b)||b.getItem()!=a.getItem())continue;
+                int n=Math.min(limit-a.getCount(),b.getCount());
+                if(n>0){put(c,i,a,a.getCount()+n);put(c,j,b,b.getCount()-n);a=c.getItem(i);}
+                if(a.getCount()>=limit)break;
+            }
+        }
+    }
+    static boolean splitOne(ServerPlayer actor){
+        var c=actor.getInventory();
+        for(int i=0;i<36;i++){
+            var s=c.getItem(i);if(!bundled(s))continue;
+            int slot=c.getFreeSlot();if(slot<0)return false;
+            put(c,slot,s,1);put(c,i,s,s.getCount()-1);return true;
+        }
+        return false;
+    }
+    static int held(ServerPlayer p,String id){
+        int n=0;
+        for(int i=0;i<36;i++){
+            var v=p.getInventory().getItem(i);
+            if(!v.isEmpty()&&WorldAccess.item(v).equals(id)&&(CraftBatch.usable(v)||bundled(v)))n+=v.getCount();
+        }
+        if(p.getOffhandItem().is(Items.TOTEM_OF_UNDYING)&&id.equals("minecraft:totem_of_undying"))n++;
+        return n;
+    }
+    String rule(ItemStack s){
+        var name=s.get(DataComponents.CUSTOM_NAME);
+        return name==null?null:names.get(name.getString());
+    }
+    int empties(ServerPlayer p){
+        int count=0;for(int i=0;i<36;i++)if(empty(p.getInventory().getItem(i)))count++;return count;
+    }
+    boolean spare(ItemStack s){
+        if(s.isEmpty()||PortableStorage.reserved(s)||d.protectedKey(WorldAccess.item(s))||protect.contains(WorldAccess.item(s)))return false;
+        if(d.plan!=null&&d.plan.materials.containsKey(d.material(s))&&!d.order.stage.equals("done"))return false;
+        return rule(s)!=null||junk.contains(WorldAccess.item(s));
+    }
+    boolean critical(ServerPlayer p){
+        return options.enabled&&levels.stream().anyMatch(r->held(p,r.id)<r.min);
+    }
+    boolean needed(ServerPlayer p){
+        if(!options.enabled||d.server.getTickCount()<next)return false;
+        next=d.server.getTickCount()+100;
+        merge(p,options.stack);
+        for(var r:levels)if(held(p,r.id)<r.warn)return true;
+        if(empties(p)>=options.emptyLimit)return true;
+        if(options.autoJunk)for(int i=0;i<36;i++)if(spare(p.getInventory().getItem(i)))return true;
+        return false;
+    }
+    Work create(RobotBody body,boolean force){return new Service(body,force);}
+    final class Service implements Work {
+        final RobotBody body;final boolean force;
+        final List<Entry> entries=zones();
+        final Set<String> failed=new HashSet<>();
+        Work travel;String traveling="";
+        boolean clearing;int changes;
+        Service(RobotBody b,boolean f){body=b;force=f;}
+        ServerPlayer p(){return body.player();}
+        boolean approach(Zone z,BlockPos pos,boolean feet,boolean required){
+            var dest=MachineFiles.level(d.server,z.dimension);
+            if(p().level()==dest&&(feet?p().blockPosition().equals(pos):close(p(),pos)))return true;
+            if(!required&&(p().level()!=dest||p().blockPosition().distSqr(pos)>32*32))return false;
+            traveling=z.dimension+pos;if(failed.contains(traveling))return false;
+            if(p().level()==dest&&p().blockPosition().distSqr(pos)<128*128)
+                travel=new Navigation(body,pos,feet?Navigation.Mode.FEET:Navigation.Mode.TOUCH,null).traversalOnly();
+            else travel=RouteTravel.toContainer(d.routes,body,new RouteBook.Point("@service",z.dimension,WorldAccess.coords(pos),null,""),null);
+            message="前往 "+z.name;return false;
+        }
+        boolean serve(Level r,int remain,boolean required){
+            var item=AssemblyStation.stack(r.id);
+            for(var bag:PortableStorage.bags(p()))if(bag!=p().getInventory()&&moveItem(bag,p().getInventory(),item,remain,false,false)>0)return true;
+            for(var e:entries){
+                var z=e.zone;if(!z.role.equals("机器人补给")||!z.supports(r.id)||!r.zone.isBlank()&&!r.zone.equals(z.name))continue;
+                var level=MachineFiles.level(d.server,z.dimension);
+                if(level==null)continue;
+                if(WorldAccess.state(level,z.min())==null){
+                    if(!approach(z,z.min(),false,required)&&travel!=null)return true;
+                    continue;
+                }
+                for(var b:scan(level,z,false)){
+                    if(loose(b.c(),item)==0)continue;
+                    if(!approach(z,b.p(),false,required)){if(travel!=null)return true;continue;}
+                    if(moveItem(b.c(),p().getInventory(),item,remain,false,false)>0){changes++;return true;}
+                }
+            }
+            return false;
+        }
+        boolean store(int slot,ItemStack s,boolean box){
+            var inv=p().getInventory();var name=rule(s);
+            if("销毁".equals(name)){
+                if(BoxedItems.shulker(s)&&!BoxedItems.empty(s))return false;
+                d.log("gear.destroy",Map.of("item",WorldAccess.item(s),"count",s.getCount(),"name",s.getHoverName().getString()));
+                inv.setItem(slot,ItemStack.EMPTY);changes++;return true;
+            }
+            var plain=box?s.getItem().getDefaultInstance():s;
+            for(var e:entries){
+                var z=e.zone;
+                if(!z.role.equals("存入")||!(name==null?z.priority>0:z.name.equals(name))||!z.accepts(plain))continue;
+                var level=MachineFiles.level(d.server,z.dimension);
+                if(level==null)continue;
+                if(!z.method.equals("容器")){
+                    if(!approach(z,pos(z.stand),true,true)){if(travel!=null)return true;continue;}
+                    var target=pos(z.look);
+                    if(!z.has(target)||!close(p(),target)||z.method.equals("末地物流")&&!level.getBlockState(target).is(Blocks.END_PORTAL))continue;
+                    var v=Vec3.atCenterOf(target).subtract(p().getEyePosition());
+                    p().setYRot((float)Math.toDegrees(Math.atan2(-v.x,v.z)));p().setXRot((float)-Math.toDegrees(Math.atan2(v.y,v.horizontalDistance())));
+                    if(p().drop(plain.copy(),false,net.minecraft.util.Prediction.SERVER_ONLY)==null)continue;
+                    if(box)put(inv,slot,s,s.getCount()-1);else inv.setItem(slot,ItemStack.EMPTY);
+                    d.log("gear.dispatched",Map.of("zone",z.name,"item",WorldAccess.item(plain),"confirmed",false));changes++;return true;
+                }
+                if(WorldAccess.state(level,z.min())==null){
+                    if(!approach(z,z.min(),false,true)&&travel!=null)return true;continue;
+                }
+                for(var b:scan(level,z,false)){
+                    int to=spaceSlot(b.c(),plain);if(to<0)continue;
+                    if(!approach(z,b.p(),false,true)){if(travel!=null)return true;continue;}
+                    if(box){
+                        b.c().setItem(to,plain.copyWithCount(b.c().getItem(to).getCount()+1));b.c().setChanged();
+                        put(inv,slot,s,s.getCount()-1);
+                    }else if(move(inv,slot,b.c(),to,s.getCount())<=0)continue;
+                    changes++;return true;
+                }
+            }
+            return false;
+        }
+        @Override public Receipt tick(){
+            if(travel!=null){
+                var r=travel.tick();if(r==null)return null;travel.cancel();travel=null;
+                if(!r.state().equals("verified"))failed.add(traveling);
+                return null;
+            }
+            var actor=p();var pack=actor.getInventory();
+            if(actor.containerMenu!=actor.inventoryMenu)return Receipt.blocked("请先结束容器操作");
+            merge(actor,options.stack);
+            for(var r:levels){
+                int n=held(actor,r.id);
+                if(n>=r.goal||!force&&n>=r.warn&&!resuming.contains(r.id))continue;
+                boolean urgent=n<r.min||required.contains(r.id);
+                if(urgent)required.add(r.id);
+                if(serve(r,r.goal-n,force||urgent)){resuming.add(r.id);return null;}
+                if(urgent){message="必须补给但未找到货源或空间 "+r.id;next=d.server.getTickCount()+600;return Receipt.partial(message,progress());}
+            }
+            if(d.running!=null){message="工程随身补给完成";return Receipt.verified(progress());}
+            int slots=empties(actor);
+            if(slots>=options.emptyLimit)clearing=true;
+            for(int i=35;i>=0;i--){
+                var s=pack.getItem(i);
+                if(clearing&&slots>options.emptyLimit/2&&empty(s)){
+                    if(store(i,s,true))return null;
+                }else if((force||options.autoJunk)&&spare(s)&&store(i,s,false))return null;
+            }
+            next=d.server.getTickCount()+(changes==0?600:200);
+            message=clearing&&slots>options.emptyLimit/2?"没有可用的空盒入口":"补给整理结束 · "+changes+" 次转移";
+            return Receipt.verified(progress());
+        }
+        final Set<String> resuming=new HashSet<>(),required=new HashSet<>();
+        public void cancel(){if(travel!=null)travel.cancel();}
+        public boolean allowsTransit(String dim){return travel!=null&&travel.allowsTransit(dim);}
+        public Object progress(){return Map.of("status",message,"changes",changes);}
+    }
+}

@@ -17,7 +17,7 @@ final class ObservationReport {
             case "craft.plan" -> "recipe";
             case "travel.assess" -> "travel";
             case "route.plan","route.list","route.mark","route.alias","route.link","route.cross","route.go","route.history","route.back","route.resume" -> "route";
-            case "machine.list","machine.status","machine.stock","machine.run","machine.teach","machine.ask" -> "machine";
+            case "stock.query","machine.list","machine.status","machine.stock","machine.run","machine.teach","machine.ask" -> "machine";
             default -> tool.startsWith("knowledge.") || tool.equals("skills.read") ? "knowledge" : "operation";
         };
     }

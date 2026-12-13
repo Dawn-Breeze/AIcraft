@@ -53,7 +53,10 @@ final class LocalDefense implements Work {
         origin=body.player().blockPosition();
     }
 
+    static LocalDefense ordered(RobotBody body,UUID id){return new LocalDefense(body,id,null);}
+    boolean defeatedRequested(){return requested!=null&&defeats>0;}
     static void register(Tools tools) {
+        FieldActions.register(tools);
         tools.register("combat.engage","执行玩家明确要求的近战。entity 是 world.entities 返回的敌对生物 UUID；先到附近 12 格内，再调用。","entity","",
                 (body,args)->new LocalDefense(body,UUID.fromString(Tools.string(args,"entity",36)),null));
     }

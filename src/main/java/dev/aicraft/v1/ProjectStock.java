@@ -31,7 +31,7 @@ final class ProjectStock {
     }
     static int limit(Container c){return c instanceof net.minecraft.world.entity.player.Inventory?36:c.getContainerSize();}
     static int boxed(ItemStack box,ItemStack item){
-        if(PortableStorage.reserved(box)||!(box.getItem() instanceof BlockItem b)||!(b.getBlock() instanceof ShulkerBoxBlock))return 0;
+        if(BoxedItems.named(box)||PortableStorage.reserved(box)||!(box.getItem() instanceof BlockItem b)||!(b.getBlock() instanceof ShulkerBoxBlock))return 0;
         var payload=box.get(DataComponents.CONTAINER);
         if(payload==null)return 0;
         int count=0;
@@ -49,7 +49,7 @@ final class ProjectStock {
             if(same(s,item))loose+=s.getCount();
             else{
                 int n=boxed(s,item);
-                if(n==27*item.getMaxStackSize())full++;
+                if(n==27*item.getMaxStackSize()&&BoxedItems.standard(s))full++;
                 else partial+=n;
             }
         }
@@ -60,7 +60,15 @@ final class ProjectStock {
         var be=world.getBlockEntity(p);
         if(be instanceof RandomizableContainerBlockEntity r&&r.getLootTable()!=null)return null;
         if(be instanceof ChestBlockEntity)return ContainerWork.storage(world,p).container();
-        if(be instanceof BarrelBlockEntity||be instanceof ShulkerBoxBlockEntity||be instanceof AbstractFurnaceBlockEntity)
+        if(be instanceof BarrelBlockEntity barrel){
+            var q=Warehouse.partner(world,p);
+            if(q!=null){
+                var other=world.getBlockEntity(q);
+                return Warehouse.safe(other)&&Warehouse.safe(barrel)?new net.minecraft.world.CompoundContainer(barrel,(Container)other):null;
+            }
+            return barrel;
+        }
+        if(be instanceof ShulkerBoxBlockEntity||be instanceof AbstractFurnaceBlockEntity)
             return (Container)be;
         return null;
     }
@@ -127,7 +135,7 @@ final class ProjectStock {
             for(int i=0;i<limit(src);i++){
                 var s=src.getItem(i);
                 int n=boxed(s,item);
-                if(n>0&&n<=max&&(!onlyFull||n==capacity)&&move(src,i,dst,spaceSlot(dst,s),1)==1)return n;
+                if(n>0&&n<=max&&(!onlyFull||n==capacity&&BoxedItems.standard(s))&&move(src,i,dst,spaceSlot(dst,s),1)==1)return n;
             }
         }
         return onlyFull?0:move(src,find(src,item),dst,spaceSlot(dst,item),max);
@@ -152,8 +160,10 @@ final class ProjectStock {
         }
         return false;
     }
-    static Flow flow(ServerLevel world,Port port,ItemStack item,int floor){
-        var source=at(world,port.pos());
+    static Flow flow(ServerLevel world,Port port,ItemStack item,int floor,boolean trace){
+        return flow(world,port,item,floor,trace,at(world,port.pos()));
+    }
+    static Flow flow(ServerLevel world,Port port,ItemStack item,int floor,boolean trace,Container source){
         if(source==null)return new Flow(EMPTY,0,0,true);
         var now=count(source,item);
         int size=item.getMaxStackSize(),cap=size*27;
@@ -164,7 +174,7 @@ final class ProjectStock {
         q.add(port.pos());seen.add(port.pos());
         var storage=ContainerWork.storage(world,port.pos());
         if(storage.error()==null)for(var p:storage.blocks())if(seen.add(p))q.add(p);
-        while(!q.isEmpty()&&seen.size()<256){
+        while(trace&&!q.isEmpty()&&seen.size()<256){
             var dest=q.remove();
             for(Direction d:Direction.values()){
                 var p=dest.relative(d);

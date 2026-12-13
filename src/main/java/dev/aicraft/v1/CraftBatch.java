@@ -22,6 +22,15 @@ final class CraftBatch implements Work {
     private final Map<String,Integer> targets=new LinkedHashMap<>();
     private final Deque<BatchRecipes.Step> steps=new ArrayDeque<>();
     private final String family;
+    private BatchRecipes.Step fixed;
+    private int reservedTables;
+
+    // Project jobs already chose a validated recipe. Do not recursively re-plan using other finished goods.
+    CraftBatch(RobotBody body,BatchRecipes.Step step,int keepTables){
+        this.body=body;actor=body.player();world=actor.level();family="";
+        table=nearbyTable();fixed=step;reservedTables=keepTables;
+        targets.put(step.output(),stock().getOrDefault(step.output(),0)+step.count());
+    }
     private BlockPos table, pad;
     private boolean placeTable, started, changed;
     private String axe, missing;
@@ -111,6 +120,19 @@ final class CraftBatch implements Work {
         started=true;
         var initial=stock();
         if (deficits(initial).isEmpty()) return Receipt.verified(progress());
+        if(fixed!=null){
+            if(fixed.table()&&table==null){
+                if(initial.getOrDefault(TABLE,0)<=reservedTables+Collections.frequency(fixed.inputs(),TABLE)*fixed.runs())
+                    return stop("CRAFTING_TABLE_REQUIRED");
+                initial.merge(TABLE,-1,Integer::sum);
+                table=emptyPad();
+                if(table==null)return stop("NO_SAFE_TABLE_SPACE");
+                placeTable=true;
+            }
+            if(!fitsPlan(initial,List.of(fixed)))return stop("BATCH_NEEDS_INVENTORY_SPACE");
+            steps.add(fixed);
+            return null;
+        }
         var planner=new BatchRecipes(actor);
         var plan=planner.plan(initial,targets);
         if (planner.missing()!=null) { missing=planner.missing(); return stop("BATCH_PLAN_INCOMPLETE"); }

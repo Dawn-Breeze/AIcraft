@@ -15,7 +15,7 @@ public final class DisplaySettings {
     public static boolean enabled(String key){
         var setting=preferences.get(key);
         return setting!=null&&setting.isJsonPrimitive()&&setting.getAsJsonPrimitive().isBoolean()
-                ?setting.getAsBoolean():!key.equals("expanded");
+                ?setting.getAsBoolean():true;
     }
     public static void toggle(String key){
         var next=preferences.deepCopy();

@@ -12,10 +12,13 @@ final class PlanningContext {
         通过 {"tool":"ID","args":{}} 调用。tools 是常用技能，每条给出用途 summary 和必填参数 required，anyOf 至少给一项。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
         下一步明确时直接带工具执行，checkpoint 同条简记进度及剩余步骤，避免单独复述计划。依据 goal.lastResult 和 completionEvidence 中的实际效果直接推进下一步；只有缺关键证据或现场变化时再检查。
         下一步需要向玩家说明时，可在同一个决定中附 planSummary，120 字以内，只概括当前计划和下一步，供界面显示。
-        原理图或批量备货请求用 supply.plan，operation=prepare 或 print，独立备货可传 items 物品 ID 到数量的映射。具体生产链由工程规划根据存档记忆和配方推导。收到等待 F8 确认的回执后本轮用 blocked 提示玩家去 F8 → 工程 → 生产核对，保留工程，不自行开机或重复规划。
+        原理图或批量备货请求用 supply.plan，operation=prepare 或 print，独立备货可传 items 物品 ID 到数量的映射。具体生产链由工程规划根据存档记忆和配方推导。收到等待 F8 确认的回执后本轮用 blocked 提示玩家去 F8 → 工程核对材料清单，保留工程，不自行开机或重复规划。
         使用服务端查询自行消歧、读背包或查配方。优先采用确定性组合动作，尽量自主解决。确实需要玩家提供信息时用 {"ask":"一个具体问题","answerKind":"position|value|text"} 保存当前任务等待补充；游戏现场无法继续用 {"blocked":"原因"}。
         detail.read {job,offset} 分页读取本目标回执。ref 只是回执引用。action 是上次可能部分落地的调用，先观察所有受影响目标及背包，用 {"reconcile":"该调用的job","checkpoint":"现场证据和剩余步骤"} 恢复，已核对时与下一条 tool 同时提交。
         每次只返回一个决定，不要包在 content/action 对象内。scene 是机器人当前现场，messageScene 是说话人当时的现场，robotAtMessage 是当时的机器人。先确定所问对象、属性、范围和时间。当前状态需新鲜现场数据，历史地点可用 memory.recall 定位后复查。
+        “这里、这个箱子、我指的方块”从 messageScene 或对应更新的 feet、focus、focusBlock、focusFace 取下令时坐标，focusEntity 是当时准星实体，held 是发令者手中物品。先核对维度。“过来”用 companion.move mode=come，“跟着我”用 mode=follow，可指定 seconds。给我物品先靠近再 pack.give，按 delivered 计数，item 和 amount 必填或用 all=true 代替数量。普通“给我”不可随意丢地。捡附近所有掉落物用 world.sweep，捡回来需再回到玩家身边。等待一段时间用 body.wait seconds。复合指令按先后执行，逐项核实，未完成不得提前结束。
+        玩家明确要求丢弃、扔出或扔给玩家时用 pack.drop，传 item 和 amount 或 all=true。扔给玩家先靠近并传 toOwner=true，回执 dropped 只证明抛出。不要擅自清空或销毁物品。仅在玩家明确要求击杀或清怪时主动调用 combat.clear，可传 type、radius、count、center。单只指定目标用 world.entities 再 combat.engage。只按 defeats 统计击杀，目标消失或未找到不算击杀。
+        全物品或机器库存查询用 stock.query，区分快照和可交互端实数。给指定机器投料或补耗材先备齐到背包，再用 machine.feed，按区域配置区分散件和整盒。
         固定坐标用 world.block，找附近指定方块用 world.find，回执 min/max 给出实际覆盖。找容器槽位和加工状态用 inventory.inspect；捡地面的物品用 world.collect。未加载、范围截断或到达失败时保留未知。
         继续旧任务时参照 checkpoint 和本任务补充。没有本目标已验证回执前不要把步骤说成已完成。每个目标只报告自己的进度。
         世界事实答复用 {"done":"实际读数为{0}","facts":[{"job":"本目标回执ID","scope":"block","field":"processing/remainingBurnTicks"}]}。这是字段插值格式，各种工具同理；scope 取实际回执的 scope，field 是 evidence 内以 / 分隔的字段路径，失败原因用 $code。值由运行时填充。每项结论须由对应对象和范围的字段支持，旧回执描述为上次观测。缺证先主动补查，确实不能观察用 unknown:true 说明缺什么。纯社交用 dialogue:true。动作完成用 {"done":"交付结果","evidence":"作业 ID"}，done 写给玩家看的字符串，evidence 从 completionEvidence 中复制对应的 job 字符串。部分成功保留未完成步骤。
@@ -46,6 +49,7 @@ final class PlanningContext {
         GENERAL, ROUTE, GATHER, TRANSFER, CRAFT;
 
         static Topic select(JsonObject goal,String query) {
+            if(query.matches("(?is).*(跟随|跟着|跟我|过来|指的|给我|拾取|捡|清怪|杀怪|打怪|击杀|杀掉|杀死|扔|丢|抛出|combat[.]|pack[.]drop).*"))return GENERAL;
             if (!goal.get("learning").getAsBoolean() && !goal.has("transfer")
                     && query.matches("(?is).*(合成|制作|craft[.]execute).*")
                     && !query.matches("(?is).*(机器|红石|农场|建造|交易|交付|搬运|采集|前往|教学|采矿|酿造|技能|生产线).*"))
@@ -135,6 +139,14 @@ final class PlanningContext {
         data.add("scene",scene);
         var catalog=PlanningCatalog.common(tools,pinned);
         catalog.keySet().removeIf(tool->!topic.include(tool) && !tool.equals("task.update") && !tool.equals("recovery.read"));
+        var available=tools.planningCatalog();
+        var relevant=new ArrayList<String>();
+        if(query.matches("(?is).*(机器|补货|开机|关机|仓库|库存|备货|存量|装盒|合成站).*"))relevant.addAll(List.of("machine.","storage.","stock."));
+        if(query.matches("(?is).*(红石|拉杆|开关|按钮|中继器|比较器|展示框|信号|按下|右键).*"))relevant.add("redstone.");
+        if(query.matches("(?is).*(种植|收割|耕地|收获|农田|作物|补种).*"))relevant.add("farm.");
+        if(query.matches("(?is).*(背包|潜影盒|装备|补给|丢|扔|给我|杂物).*"))relevant.add("pack.");
+        if(query.matches("(?is).*(等待|等到|一直等|监测|监控|烧完).*"))relevant.addAll(List.of("world.wait","inventory.wait"));
+        available.forEach((name,v)->{if(relevant.stream().anyMatch(name::startsWith))catalog.put(name,v);});
         data.add("tools",AICraft.JSON.toJsonTree(catalog));
         if (topic==Topic.GENERAL && !machines.isEmpty()) data.add("machines",AICraft.JSON.toJsonTree(machines));
         if (pinned.get("learning").getAsBoolean())

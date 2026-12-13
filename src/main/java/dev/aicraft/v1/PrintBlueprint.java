@@ -60,10 +60,12 @@ final class PrintBlueprint {
     Cell cell(long k){int i=cells.get(k);return i<0?null:palette.get(i);}
     static String id(ItemStack s){return WorldAccess.item(s);}
     String material(ItemStack stack) {
-        String base=id(stack),name=base;
+        String base=id(stack);
+        boolean simple=ItemStack.isSameItemSameComponents(stack,stack.getItem().getDefaultInstance());
+        String name=simple?base:base+"#1";
         if(ItemStack.isSameItemSameComponents(stack,stack.getItem().getDefaultInstance())&&simpleKeys.containsKey(stack.getItem()))
             return simpleKeys.get(stack.getItem());
-        for(int i=1;materials.containsKey(name);i++){
+        for(int i=simple?1:2;materials.containsKey(name);i++){
             if(ItemStack.isSameItemSameComponents(materials.get(name),stack))return name;
             name=base+"#"+i;
         }
@@ -127,12 +129,12 @@ final class PrintBlueprint {
         var main=spec.main();
         long volume=0;
         for(String name:new TreeSet<>(regions.keySet())){
-            plan.regions.add(name);
             if(!spec.only().isBlank()&&!name.equals(spec.only()))continue;
             var region=regions.getCompoundOrEmpty(name);
             var origin=xyz(region.getCompoundOrEmpty("Position"));
             var sub=spec.regions().getOrDefault(name,new Transform(origin.getX(),origin.getY(),origin.getZ(),"NONE","NONE",true));
             if(!sub.enabled())continue;
+            plan.regions.add(name);
             var size=xyz(region.getCompoundOrEmpty("Size"));
             int w=Math.abs(size.getX()),h=Math.abs(size.getY()),d=Math.abs(size.getZ());
             if(w<1||h<1||d<1||w>60000000||d>60000000||h>4096||(volume+=(long)w*h*d)>128_000_000)
@@ -142,11 +144,11 @@ final class PrintBlueprint {
             var entries=region.getListOrEmpty("BlockStatePalette");
             int[] ids=new int[entries.size()];
             for(int i=0;i<ids.length;i++){
-                var s=decode((CompoundTag)entries.get(i)).mirror(main.flip()).rotate(main.rot());
+                var s=decode((CompoundTag)entries.get(i)).mirror(main.flip());
                 Mirror mirror=sub.flip();
                 if(mirror!=Mirror.NONE&&(main.rot()==Rotation.CLOCKWISE_90||main.rot()==Rotation.COUNTERCLOCKWISE_90))
                     mirror=mirror==Mirror.LEFT_RIGHT?Mirror.FRONT_BACK:Mirror.LEFT_RIGHT;
-                s=s.mirror(mirror).rotate(sub.rot());
+                s=s.mirror(mirror).rotate(main.rot().getRotated(sub.rot()));
                 if(s.isAir()||s.is(Blocks.STRUCTURE_VOID)){ids[i]=-1;continue;}
                 ids[i]=plan.ids.computeIfAbsent(s,k->{plan.palette.add(describe(k));return plan.palette.size()-1;});
             }
@@ -205,6 +207,7 @@ final class PrintBlueprint {
         }
         plan.order=plan.cells.keySet().toLongArray();
         if(plan.order.length==0)throw new IOException("所选范围没有可读取的投影方块");
+        plan.materials.keySet().removeIf(k->!plan.full.containsKey(k)&&!plan.stuffing.containsKey(k));
         Arrays.sort(plan.order);
         for(long k:plan.order)if(plan.cell(k).state().hasBlockEntity()&&!plan.fills.containsKey(k)
                 &&plan.cell(k).state().getBlock() instanceof BaseEntityBlock)plan.unknownInventories++;

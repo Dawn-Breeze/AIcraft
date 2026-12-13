@@ -8,6 +8,15 @@ final class Perception {
     static JsonObject anchor(ServerPlayer player) {
         var data = snapshot(player);
         var hit = RobotBody.hit(player);
+        var eye=player.getEyePosition();
+        var end=hit==null?eye.add(player.getViewVector(1f).scale(player.blockInteractionRange())):hit.getLocation();
+        var looked=player.level().getEntities(player,new net.minecraft.world.phys.AABB(eye,end).inflate(1),e->e.isAlive()&&e.isPickable())
+                .stream().filter(e->e.getBoundingBox().inflate(e.getPickRadius()).clip(eye,end).isPresent())
+                .min(Comparator.comparingDouble(player::distanceToSqr));
+        looked.ifPresent(e->data.add("focusEntity",AICraft.JSON.toJsonTree(Map.of("entity",e.getUUID().toString(),
+                "type",net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString(),"pos",WorldAccess.coords(e.blockPosition())))));
+        data.addProperty("facing",player.getDirection().getName());
+        if(hit!=null)data.addProperty("focusFace",hit.getDirection().getName());
         if (hit != null) data.add("focus", AICraft.JSON.toJsonTree(WorldAccess.coords(hit.getBlockPos())));
         if (hit != null) {
             var state = WorldAccess.state(player.level(), hit.getBlockPos());

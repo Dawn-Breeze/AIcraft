@@ -6,7 +6,6 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.screens.ChatScreen;
 
 public final class TraceHud implements HudElement {
     static final int ACCENT = 0xFF93E4CC;
@@ -21,49 +20,44 @@ public final class TraceHud implements HudElement {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker delta) {
         var client = Minecraft.getInstance();
-        if (!visible() || client.player == null || client.gui.screen() instanceof ChatScreen) return;
-        var project=dev.aicraft.v1.ProjectOverlay.frame();
-        if(dev.aicraft.v1.DisplaySettings.enabled("project")&&project!=null&&client.hasSingleplayerServer()&&client.gui.screen()==null){
-            int w=Math.min(210,graphics.guiWidth()/2-12),x=8,y=8;
-            graphics.fill(x,y,x+w,y+44,0xe6112028);
-            graphics.fill(x,y,x+2,y+44,project.warning()?0xffffc466:ACCENT);
-            line(graphics,client.font,"AICraft / "+project.title(),x+7,y+5,w-57,project.warning()?0xffffc466:ACCENT);
-            if(project.rate()>0)line(graphics,client.font,project.rate()+" 格/秒",x+w-50,y+5,48,TEXT);
-            line(graphics,client.font,project.line(),x+7,y+17,w-13,TEXT);
+        if(!visible()||client.player==null||client.gui.screen()!=null||!client.hasSingleplayerServer())return;
+        var project=dev.aicraft.v1.DisplaySettings.enabled("project")?dev.aicraft.v1.ProjectOverlay.frame():null;
+        if(feed==null||feed.revision()!=SessionFeed.revision())feed=SessionFeed.snapshot();
+        boolean activity=dev.aicraft.v1.DisplaySettings.enabled("activity")&&feed.available();
+        var tasks=activity?feed.tasks():java.util.List.<SessionFeed.Task>of();
+        var current=!tasks.isEmpty()&&tasks.getFirst().current()?tasks.getFirst():null;
+        var status=activity?statusLines(feed):java.util.List.<StatusLine>of();
+        var latest=activity&&!feed.events().isEmpty()?feed.events().getLast():null;
+        if(project==null&&tasks.isEmpty()&&status.isEmpty()&&latest==null)return;
+        int w=Math.clamp(graphics.guiWidth()/3,143,226),x=graphics.guiWidth()-w-7,y=7;
+        int h=17+(project==null?0:project.total()>0?31:22)+(current==null?0:11)+status.size()*11;
+        boolean event=latest!=null&&project==null&&status.isEmpty();
+        if(event)h+=11;
+        int accent=project!=null&&project.warning()?0xffffc779:ACCENT;
+        graphics.fill(x,y,x+w,y+h,0xe30d1c24);
+        graphics.fill(x,y,x+w,y+14,0xee19323c);
+        graphics.fill(x,y,x+2,y+h,accent);
+        line(graphics,client.font,"AICraft",x+7,y+3,50,accent);
+        String task=(current==null?"":state(current.state()))+(tasks.size()>(current==null?0:1)?" · 排队 "+(tasks.size()-(current==null?0:1)):"");
+        if(task.isEmpty())task=project==null?"动态":"工程";
+        line(graphics,client.font,task,x+Math.max(50,w-6-client.font.width(task)),y+3,w-55,MUTED);
+        y+=16;
+        if(project!=null){
+            String count=project.counter()+(project.rate()>0?"  "+project.rate()+" 格/s":"");
+            int n=Math.min(w/2,client.font.width(count));
+            line(graphics,client.font,project.title(),x+7,y,w-16-n,accent);
+            line(graphics,client.font,count,x+w-6-n,y,n,TEXT);y+=11;
+            line(graphics,client.font,project.line(),x+7,y,w-13,TEXT);y+=11;
             if(project.total()>0){
-                int width=w-103;
-                graphics.fill(x+7,y+33,x+7+width,y+36,0xff3b5159);
-                graphics.fill(x+7,y+33,x+7+(int)((long)width*project.done()/project.total()),y+36,ACCENT);
-                line(graphics,client.font,project.counter(),x+w-90,y+29,88,MUTED);
+                int size=(int)Math.clamp((long)(w-13)*project.done()/project.total(),0,w-13);
+                graphics.fill(x+7,y+1,x+w-6,y+4,0xff37535f);
+                if(size>0)graphics.fill(x+7,y+1,x+7+size,y+4,accent);
+                y+=9;
             }
         }
-        if (!dev.aicraft.v1.DisplaySettings.enabled("activity")) return;
-        if (feed == null || feed.revision() != SessionFeed.revision()) feed = SessionFeed.snapshot();
-        if (!feed.available() || feed.tasks().isEmpty() && feed.events().isEmpty() && feed.machines().isEmpty() && feed.checkpoints().isEmpty()) return;
-
-        var tasks = feed.tasks();
-        var current = !tasks.isEmpty() && tasks.getFirst().current() ? tasks.getFirst() : null;
-        int waiting = tasks.size() - (current == null ? 0 : 1);
-        var latest = feed.events().isEmpty() ? null : feed.events().getLast();
-        int width = Math.min(198, Math.max(110, graphics.guiWidth() / 3));
-        int x = graphics.guiWidth() - width - 6;
-        int y = 6;
-        var status = statusLines(feed);
-        int height = 14 + (current == null ? 0 : 10) + (status.isEmpty() && latest!=null ? 10 : status.size()*10);
-        graphics.fill(x, y, x + width, y + height, 0xBB101716);
-        graphics.fill(x, y, x + 2, y + height, 0xFF4FA58E);
-        line(graphics, client.font, "AICraft · " + (current == null ? "空闲" : state(current.state())) + " · 等候 " + waiting,
-                x + 6, y + 3, width - 11, ACCENT);
-        y += 13;
-        if (current != null) {
-            line(graphics, client.font, current.instruction(), x + 6, y, width - 11, TEXT);
-            y += 10;
-        }
-        if (status.isEmpty() && latest!=null) line(graphics, client.font, latest.text(), x + 6, y, width - 11, color(latest));
-        for (var row : status) {
-            line(graphics,client.font,row.text(),x+6,y,width-11,row.color());
-            y+=10;
-        }
+        if(current!=null){line(graphics,client.font,current.instruction(),x+7,y,w-13,TEXT);y+=11;}
+        if(event)line(graphics,client.font,latest.text(),x+7,y,w-13,color(latest));
+        for(var row:status){line(graphics,client.font,row.text(),x+7,y,w-13,row.color());y+=11;}
     }
 
     record StatusLine(String text,int color) {}

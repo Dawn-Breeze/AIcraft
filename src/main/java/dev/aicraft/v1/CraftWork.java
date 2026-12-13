@@ -29,6 +29,11 @@ public final class CraftWork implements Work {
     private final int amount, waitLimit;
     private final boolean pickup;
     private Choice choice;
+    private boolean station;
+    private int stationIdle;
+    CraftWork station(List<String> inputs){station=true;return exactInputs(inputs);}
+    int ejected(){return dropped;}
+    int idle(){return stationIdle;}
     private List<String> exactInputs;
     CraftWork exactInputs(List<String> items) { exactInputs=List.copyOf(items); return this; }
     private AbstractCraftingMenu menu;
@@ -119,10 +124,10 @@ public final class CraftWork implements Work {
         var available=new HashMap<net.minecraft.world.item.Item,Integer>();
         for (var s:actor.getInventory().getNonEquipmentItems())
             if (!s.isEmpty() && !PortableStorage.reserved(s)) available.merge(s.getItem(),s.getCount(),Integer::sum);
-        for (var entity:ground(e -> !e.hasPickUpDelay() && available.getOrDefault(e.getItem().getItem(),0)<ingredients.size()
+        for (var entity:ground(e -> !e.hasPickUpDelay() && (!station||CraftBatch.usable(e.getItem())&&exactInputs.contains(WorldAccess.item(e.getItem()))) && (station||available.getOrDefault(e.getItem().getItem(),0)<ingredients.size())
                 && ingredients.stream().anyMatch(i->i.test(e.getItem())),32)) {
             var stack=entity.getItem().copy();
-            if (available.getOrDefault(stack.getItem(),0)>=ingredients.size()) continue;
+            if (!station&&available.getOrDefault(stack.getItem(),0)>=ingredients.size()) continue;
             int before=count(stack);
             accepting=entity;
             try { entity.playerTouch(actor); }
@@ -161,7 +166,7 @@ public final class CraftWork implements Work {
         if (menu==null) {
             if (actor.containerMenu!=actor.inventoryMenu || !actor.inventoryMenu.getCarried().isEmpty()) return stop("MENU_BUSY");
             if (pickup || delivery.equals("drop")) collectors.put(actor,this);
-            if (walk==null && table!=null) walk=new Navigation(body,table,Navigation.Mode.TOUCH,"minecraft:crafting_table");
+            if (!station && walk==null && table!=null) walk=new Navigation(body,table,Navigation.Mode.TOUCH,"minecraft:crafting_table");
             if (walk!=null) {
                 var arrival=walk.tick();
                 if (arrival==null || !arrival.state().equals("verified")) return arrival;
@@ -179,19 +184,25 @@ public final class CraftWork implements Work {
             menu=crafting;
             if (menu.getInputGridSlots().stream().anyMatch(Slot::hasItem)) return stop("GRID_ALREADY_IN_USE");
             ownsGrid=true;
+            if(station)return null;
         }
         if (actor.containerMenu!=menu || !menu.stillValid(actor) || !menu.getCarried().isEmpty()) return stop("MENU_CHANGED");
         // Bound work per server tick, including continuous feed from dispensers.
-        for (int batch=0;batch<4 && crafted<amount;batch++) {
+        if(station){
+            int prior=pickedUp;collect();
+            if(prior==pickedUp)stationIdle++;else stationIdle=0;
+        }
+        long until=System.nanoTime()+3_000_000L;
+        for (int batch=0;(station?batch==0||System.nanoTime()<until:batch<4) && crafted<amount;batch++) {
             var stock=new StackedItemContents();
             actor.getInventory().fillStackedContents(stock);
             if (!stock.canCraft(choice.recipe,null)) {
                 if (waiting==0 || waiting%5==0) {
-                    if (pickup) collect();
+                    if (pickup&&!station) collect();
                     stock.clear();
                     actor.getInventory().fillStackedContents(stock);
                 }
-                if (!stock.canCraft(choice.recipe,null)) return waiting++<waitLimit ? null : stop("MATERIAL_FEED_EXHAUSTED");
+                if (!stock.canCraft(choice.recipe,null)) return station?stationIdle<300?null:stop("MATERIAL_FEED_EXHAUSTED"):waiting++<waitLimit ? null : stop("MATERIAL_FEED_EXHAUSTED");
             }
             waiting=0;
             if (exactInputs==null) menu.handlePlacement(false,false,choice.holder,world,actor.getInventory());
@@ -230,6 +241,7 @@ public final class CraftWork implements Work {
                 if (slot.hasItem()) return stop("REMAINDER_NEEDS_SPACE");
             }
         }
+        if(station&&stationIdle<300)return null;
         return crafted>=amount ? Receipt.verified(progress()) : null;
     }
     // Recipe-book autofill may consume a reserved member of a tag (e.g. stripped logs).

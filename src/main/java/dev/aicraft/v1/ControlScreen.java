@@ -16,10 +16,10 @@ import net.minecraft.world.phys.BlockHitResult;
 /** Owner's settings console. Edits stay client-side until submitted. Never transmit the model credential. */
 @Environment(EnvType.CLIENT)
 public final class ControlScreen extends Screen {
-    private static final String[] SECTIONS={"home","tasks","model","skills","machines","checks","projects","routes","body","tools","display"};
-    private static final String[] LABELS={"总览","任务","模型","本地技能","机器","检查点","工程","路线地标","机器人","工具","显示"};
+    private static final String[] SECTIONS={"home","tasks","model","skills","machines","inventory","checks","projects","routes","body","tools","display"};
+    private static final String[] LABELS={"总览","任务","模型","本地技能","机器","库存","检查点","工程","路线地标","机器人","工具","显示"};
     private static final Item[] ICONS={Items.COMPASS,Items.WRITABLE_BOOK,Items.AMETHYST_SHARD,Items.KNOWLEDGE_BOOK,
-            Items.PISTON,Items.COMPARATOR,Items.SCAFFOLDING,Items.MAP,Items.CHEST,Items.IRON_PICKAXE,Items.SPYGLASS};
+            Items.PISTON,Items.BARREL,Items.COMPARATOR,Items.SCAFFOLDING,Items.MAP,Items.CHEST,Items.IRON_PICKAXE,Items.SPYGLASS};
     private static final int MINT=0xff83e3cb,INK=0xffeff6fa,SUB=0xffa3b9c7,EDGE=0xff314953,
             DARK=0xff102029,GOLD=0xffffcb7b,RED=0xffffa992;
     private static final Gson PRETTY=new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
@@ -70,7 +70,7 @@ public final class ControlScreen extends Screen {
                 mc.execute(()->{
                     busy=false;
                     if(mc.gui.screen()!=this||!section.equals(group))return;
-                    boolean preview=action.equals("describe")||action.equals("skillCheck");
+                    boolean preview=action.equals("stationPreview")||action.equals("describe")||action.equals("skillCheck");
                     if(!preview&&(!dirty||!action.equals("stop")))data=snapshot;
                     run(()->{
                         if(!action.equals("read")&&!preview){
@@ -122,6 +122,7 @@ public final class ControlScreen extends Screen {
             if(editingStep)ask("放弃本步修改",this::stepList);else stepList();
         }
         else if(page.equals("stepList")){page="edit";rebuildWidgets();}
+        else if((page.equals("zones")||page.equals("plans"))&&entryIndex>=0)leave(()->goEntry(-1));
         else if(section.equals("machines")&&!id.isEmpty()&&!page.equals("machine"))leave(()->go("machine",id));
         else if(!page.isEmpty())leave(()->go("",""));
         else if(parent!=null)leave(this::closePanel);
@@ -133,7 +134,7 @@ public final class ControlScreen extends Screen {
     @Override public boolean isPauseScreen(){return false;}
     @Override public void tick(){
         super.tick();
-        if(++watch%40==0&&page.isEmpty()&&!busy&&!dirty&&Set.of("home","tasks").contains(section))load();
+        if(++watch%40==0&&page.isEmpty()&&!busy&&!dirty&&Set.of("home","tasks","inventory").contains(section))load();
     }
     private final class Tile extends Button {
         final String label;final int style,icon;
@@ -280,6 +281,7 @@ public final class ControlScreen extends Screen {
             case "home"->home();
             case "tasks"->tasks();
             case "machines"->machines();
+            case "inventory"->inventory();
             case "checks"->checks();
             case "model"->model();
             case "skills"->skills();
@@ -358,6 +360,7 @@ public final class ControlScreen extends Screen {
         link("模型   "+Model.label(),()->navigate("model"));
         row(action("技能 "+str("skillCount"),()->navigate("skills")),action("机器 "+obj("machineNames").size(),()->navigate("machines")),
             action("检查点 "+obj("checks").size(),()->navigate("checks")));
+        row(action("工程偏好与仓储",()->ProjectScreen.preferences(this)));
         line("最近动态",MINT);
         var log=SessionFeed.snapshot().events();
         if(log.isEmpty())hint("选择任务页下达指令，或从工程页导入原理图。");
@@ -372,6 +375,11 @@ public final class ControlScreen extends Screen {
             row(primary("加入队列",()->execute("queue",args("text",val("text")))),
                 action("紧急插队",()->execute("urgent",args("text",val("text")))),
                 danger("替换当前",()->execute("new",args("text",val("text")))));
+            line("常用口令 · 点选填入，编辑后提交",MINT);
+            for(String command:List.of("过来","跟着我","去我指的地方","原地等10秒","捡起附近的掉落物","给我16个火把",
+                    "丢弃20个圆石","清理附近12格内的僵尸","查一下全物品的圆石库存和出口数量","从我指的箱子取一组圆石，然后回来交给我"))
+                link(command,()->{change("text",command);rebuildWidgets();});
+            hint("持续跟随可用聊天口令 @别跟了 或暂停按钮结束。复杂指令需要模型。");
             return;
         }
         if(page.equals("transfer")){
@@ -570,6 +578,132 @@ public final class ControlScreen extends Screen {
         var other=list.get(next);list.set(next,list.get(n));list.set(n,other);
         change("steps",PRETTY.toJson(list));stepList();
     }
+    private int entryIndex;
+    private void selection(String from,String to){
+        var box=LiveSelection.read(false).getFirst();
+        change(from,Warehouse.xyz(box.a()));change(to,Warehouse.xyz(box.b()));
+        if(!page.equals("station"))change("dimension",dimension());
+        notice="已读取 "+box.name();rebuildWidgets();
+    }
+    private void inventory(){
+        var inv=obj("inventory");
+        var totals=inv.getAsJsonObject("totals");
+        if(page.equals("stockDetail")){
+            line(id,MINT);
+            var matches=inv.getAsJsonObject("locations").getAsJsonArray(id);
+            if(matches!=null)for(var loc:matches)hint(loc.getAsString());
+            else hint("当前无记录");
+            return;
+        }
+        row(primary("完整盘点",()->send("rescan",new JsonObject(),null)),action("刷新",this::load),action("管理机器区域",()->navigate("machines")));
+        line("区块 "+inv.get("chunks")+"    待更新 "+inv.get("pending")+"    未读 "+inv.get("unread")+"    物品 "+totals.size(),MINT);
+        searchBar();
+        hint("散货 / 标准满盒 / 其他盒内件数 · 出口仅显示实时物理库存，未扣保留量。点击查看位置与快照来源。");
+        for(var k:totals.keySet()){
+            String label=AssemblyStation.stack(k).getHoverName().getString();
+            if(!match(k+label))continue;
+            var n=totals.getAsJsonArray(k);
+            link(label+"   "+n.get(0)+" / "+n.get(1)+" / "+n.get(2)+"    出口 "+n.get(3)+" 散 "+n.get(4)+" 盒"+(n.get(5).getAsInt()>0?" · 含快照":""),()->go("stockDetail",k));
+        }
+        if(totals.isEmpty())hint("登记仓库或机器区域后，库存将自动更新。无需召唤机器人。");
+    }
+    private void pickPosition(String k,String name,String v,boolean player){
+        field(k,name,v);
+        row(action(player?"使用玩家站位":"使用准星位置",()->{change(k,player?str("position"):focus());rebuildWidgets();}));
+    }
+    private void machineExtra(JsonObject m,JsonObject form){
+        if(page.equals("station")){
+            var cfg=m.has("station")?AICraft.JSON.fromJson(m.get("station"),AssemblyStation.Config.class):new AssemblyStation.Config();
+            line("九路输入 · 配方按行排列，空格留空",MINT);
+            row(primary("读取投影子选区",()->selection("a","b")));
+            field("a","输入角 A",cfg.a);field("b","输入角 B",cfg.b);
+            choose("axis","排序轴",cfg.axis,"X","Y","Z");choose("direction","顺序",cfg.direction,"正序","逆序");
+            for(int i=0;i<cfg.layout.size();i++)line("已保存 #"+(i+1)+"   "+cfg.layout.get(i),SUB);
+            pickPosition("stand","合成站位",cfg.stand,true);pickPosition("table","工作台",cfg.table,false);
+            field("slots","空槽 9–36",""+cfg.slots);
+            choose("packing","装盒方式",cfg.packing,"机器人装盒","机器自动");
+            pickPosition("packStand","装盒站位",cfg.packStand,true);pickPosition("box","换盒位置",cfg.box,false);
+            field("timeout","换盒等待秒",""+cfg.timeout);
+            hint("还需在区域配置中添加空盒供应和装盒输出。启动前先设置开关脚本。");
+            submit("校验并保存",()->{
+                var entry=new JsonObject();for(String k:List.of("a","b","axis","direction","stand","table","packing","packStand","box","slots","timeout"))entry.addProperty(k,val(k));
+                form.add("entry",entry);saveMachine(form);
+            });return;
+        }
+        if(page.equals("assemble")){
+            field("recipe","配方 ID","minecraft:observer");field("amount","需求件数","1728");
+            field("inputs","可选原料 ID","");
+            hint("含替代配方时可按非空格顺序填物品 ID，以空格分隔。请先预览，确认所有原料、空盒和产物去向。");
+            row(action("预览投料",()->send("stationPreview",assemblyArgs(),null)),
+                    danger("投料并启动",()->tool("machine.assemble",assemblyArgs())));return;
+        }
+        boolean plan=page.equals("plans");
+        var rows=m.has(page)?m.getAsJsonArray(page):new JsonArray();
+        if(entryIndex<0){
+            row(primary(plan?"＋ 添加生产方案":"＋ 添加区域",()->{int n=rows.size();goEntry(n);}));
+            for(int i=0;i<rows.size();i++){
+                int n=i;var e=rows.get(i).getAsJsonObject();
+                link((i+1)+"   "+value(e,"name","")+"    "+value(e,plan?"product":"role","")+"   "+value(e,plan?"destination":"item",""),()->goEntry(n));
+                if(!plan&&Set.of("投料","运行补充").contains(value(e,"role",""))){
+                    final String name=value(e,"name","");
+                    if(!value(e,"item","").isBlank()&&value(e,"role","").equals("运行补充")&&e.get("target").getAsInt()>0)
+                        for(String item:value(e,"item","").split(" "))row(action("从背包补至目标 · "+item,()->tool("machine.feed",args("id",id,"zone",name,"item",item))));
+                }
+                if(plan)row(danger("启动此方案",()->tool("machine.run",args("id",id,"operation","start","plan",value(e,"name","")))));
+            }
+            return;
+        }
+        var o=entryIndex<rows.size()?rows.get(entryIndex).getAsJsonObject():new JsonObject();
+        form.addProperty("index",entryIndex);
+        field("name","名称",value(o,"name",""));
+        if(plan){
+            field("product","产物 ID",value(o,"product",""));
+            choose("control","控制方式",value(o,"control",Warehouse.control(m)),Warehouse.MODES);
+            var dest=new ArrayList<String>();dest.add("");for(var k:obj("machines").keySet())if(!k.equals(id))dest.add(k);
+            choose("destination","输出机器 · 空为本机",value(o,"destination",""),dest.toArray(String[]::new));
+            if(!val("destination").isBlank())hint(value(obj("machines").getAsJsonObject(val("destination")),"name",val("destination"))+" · 按物品自动匹配相应出口");
+            multi("on","开机 · 留空继承公共流程",value(o,"on",""),12000);
+            multi("run","开机后的操作 · 可使用已配置的 Carpet 假人",value(o,"run",""),12000);
+            multi("off","关机 · 留空继承公共流程",value(o,"off",""),12000);
+            multi("notes","本方案操作说明",value(o,"notes",""),2000);
+            hint("每行一步，支持 lever on/off x y z、button x y z、wait 刻数、command /player 名称 操作。");
+        }else{
+            choose("role","用途",value(o,"role","取货"),Warehouse.ROLES);
+            row(primary("读投影选框",()->selection("a","b")),action("准星单点",()->{change("a",focus());change("b",focus());change("dimension",dimension());rebuildWidgets();}));
+            field("dimension","维度",value(o,"dimension",dimension()));
+            field("a","角点 A",value(o,"a",focus()));field("b","角点 B",value(o,"b",focus()));
+            field("item","物品 ID",value(o,"item",""));hint("可用空格分隔多项。仓库留空可自动识别所有物品，运行补充需指定消耗品。");
+            choose("mode","包装",value(o,"mode","散货"),"散货","满盒");
+            field("wait","等待秒数",value(o,"wait","180"));field("floor","预计底仓",value(o,"floor","0"));
+            field("minimum","最低数量",value(o,"minimum","0"));field("target","补至数量",value(o,"target","0"));
+            if(Set.of("手动散货","自动换盒").contains(val("role"))){
+                line("已绑定 "+(o.has("mapping")?o.getAsJsonObject("mapping").size():0)+" 个容器",MINT);
+                row(action("查看对应关系",()->details(PRETTY.toJson(o.get("mapping")))),danger("更新对应并保存",()->{form.addProperty("classify",true);saveEntry(form);}));
+                hint("更新会清除空箱绑定。存在杂箱时不提交，日常取空保留原绑定。");
+            }
+            if(val("role").equals("存入")){
+                field("priority","杂物优先级",value(o,"priority","0"));
+                hint("0 不用于杂物；正数越小越优先。支持 全部、仅标准满盒、除标准满盒，或空格分隔以下类别。");
+                hint(String.join("  ",BoxedItems.FORMS));
+                field("accept","接受类型",value(o,"accept","全部"));
+                choose("method","投递方式",value(o,"method","容器"),"容器","定向投递","末地物流");
+                if(!val("method").equals("容器")){
+                    pickPosition("stand","站位",value(o,"stand",""),true);pickPosition("look","投递目标",value(o,"look",""),false);
+                }
+            }
+        }
+        if(entryIndex<rows.size())row(danger("删除此项",()->{form.addProperty("remove",true);saveMachine(form);}));
+        submit("保存",()->saveEntry(form));
+    }
+    private JsonObject assemblyArgs(){
+        var obj=args("id",id,"recipe",val("recipe"),"amount",Integer.parseInt(val("amount")));
+        if(!val("inputs").isEmpty())obj.add("inputs",AICraft.JSON.toJsonTree(val("inputs").split("[,，\\s]+")));
+        return obj;
+    }
+    private void goEntry(int n){reset();entryIndex=n;pages.remove(key());rebuildWidgets();}
+    private void saveEntry(JsonObject form){
+        var entry=new JsonObject();edits.forEach(entry::addProperty);form.add("entry",entry);saveMachine(form);
+    }
     private void machines(){
         var all=obj("machines");
         if(page.isEmpty()){
@@ -588,9 +722,14 @@ public final class ControlScreen extends Screen {
         int rev=Integer.parseInt(value(m,"revision","0"));
         var form=args("id",id,"part",page,"revision",rev);
         switch(page){
+            case "zones","plans","station","assemble"->machineExtra(m,form);
             case "machine"->{
                 line(id+"    ·    "+state(value(m,"state",""))+"    ·    v"+rev,MINT);
                 line(value(m,"dimension","")+"    "+coords(m.get("anchor")),SUB);
+                line(value(m,"template","生产")+" · "+Warehouse.control(m)+" · "+value(m,"activePlan",""),MINT);
+                row(primary("生产方案",()->{entryIndex=-1;go("plans",id);}),primary("区域与物流",()->{entryIndex=-1;go("zones",id);}));
+                if(value(m,"template","").equals("复杂配方合成站")||m.has("station"))
+                    row(action("合成站设置",()->go("station",id)),action("投料与生产",()->go("assemble",id)));
                 row(action("基本配置",()->go("profile",id)),action("开机流程",()->go("on",id)),action("关机流程",()->go("off",id)));
                 row(action("原料区",()->go("supplies",id)),action("产物区",()->go("products",id)),action("绑定检查点",()->go("bindings",id)));
                 row(action("实时状态",()->show("show")),action("盘点库存",()->show("stock")));
@@ -607,11 +746,14 @@ public final class ControlScreen extends Screen {
                 field("name","名称",value(m,"name",""));
                 field("dimension","所在维度",value(m,"dimension",dimension()));
                 field("anchor","锚点坐标",id.isEmpty()?focus():m.has("anchorConfirmed")&&m.get("anchorConfirmed").getAsBoolean()?coords(m.get("anchor")):"");
+                choose("template","机器模板",value(m,"template","生产"),Warehouse.TYPES);
+                choose("control","公共控制方式",Warehouse.control(m),Warehouse.MODES);
+                multi("notes","使用说明 · 按此存档实际设计填写",value(m,"notes",""),3000);
                 field("warmup","预热刻数",value(m,"warmup","100"));
                 field("normalTimeout","正常超时",value(m,"normalTimeout","0"));
                 submit("保存机器档案",()->{
                     form.addProperty("id",id.isEmpty()?val("id"):id);
-                    for(String key:List.of("name","dimension","anchor","warmup","normalTimeout"))form.addProperty(key,val(key));
+                    for(String key:List.of("name","dimension","anchor","warmup","normalTimeout","notes","control","template"))form.addProperty(key,val(key));
                     saveMachine(form);
                 });
             }
@@ -630,6 +772,7 @@ public final class ControlScreen extends Screen {
                 line(page.equals("supplies")?"原料区 · 至少一种耗材":"产物区 · 可配置库存阈值",MINT);
                 choose("mode","区域",configured?"已配置":m.has(page)?"无需区域":"待配置","已配置","无需区域","待配置");
                 field("dimension","维度",value(area,"dimension",value(m,"dimension",dimension())));
+                row(primary("读取投影选框",()->{selection("min","max");change("mode","已配置");rebuildWidgets();}));
                 field("min","角点 A",configured?coords(area.get("min")):focus());
                 field("max","角点 B",configured?coords(area.get("max")):focus());
                 StringJoiner items=new StringJoiner("\n");
@@ -746,6 +889,31 @@ public final class ControlScreen extends Screen {
         }
     }
     private void body(){
+        if(page.equals("gear")){
+            var o=obj("gear");
+            titleText+="  /  随身物资";
+            choose("enabled","自动补给 · 空闲及工程间隙",value(o,"enabled","false").equals("true")?"开":"关","开","关");
+            choose("autoJunk","空闲处理杂物与名称规则",value(o,"autoJunk","false").equals("true")?"开":"关","开","关");
+            multi("levels","每行 · 物品 ID 最低 警告 目标 [区域名]",value(o,"levels",""),8000);
+            hint("低于警告时在 32 格内顺路补充，低于最低时主动前往。请在机器区域中设置机器人补给。");
+            field("stack","空盒堆叠 1–64",value(o,"stack","1"));
+            field("emptyLimit","清理槽位阈值",value(o,"emptyLimit","4"));
+            hint("机器人专用，与 Carpet 独立。达到槽位阈值后存至剩余一半。");
+            multi("protect","长期保留 · 物品 ID 以空格分隔",value(o,"protect",""),4000);
+            multi("junk","允许整理 · 物品 ID 以空格分隔",value(o,"junk",""),4000);
+            multi("names","自定义名称完全匹配 · 每行 名称=>存入区名 或 名称=>销毁",value(o,"names",""),4000);
+            hint("销毁不可撤销，仅针对机器人普通背包。绑定装备、受保护物品、当前工程材料和有内容的潜影盒不销毁。");
+            line("默认入库顺序",MINT);for(var path:data.getAsJsonArray("paths"))hint(path.getAsString());
+            hint(str("coverage"));
+            submit("保存补给规则",()->{
+                var form=args("enabled",val("enabled").equals("开"),"autoJunk",val("autoJunk").equals("开"));
+                for(String k:List.of("levels","names","stack","emptyLimit","protect","junk"))form.addProperty(k,val(k));
+                Runnable commit=()->execute("gear",form);
+                if(val("names").contains("销毁"))ask("确认启用精确名称销毁规则",commit);else commit.run();
+            });return;
+        }
+        row(primary("随身物资与杂物",()->go("gear","")),action("执行补给",()->tool("pack.service",new JsonObject())),action("拆出一个空盒",()->tool("pack.unbundle",new JsonObject())));
+        hint(str("service"));
         line(flag("online")?"机器人已在线":"机器人离线",MINT);
         row(primary("召唤",()->quick("spawn")),danger("收回",()->quick("dismiss")));
         if(flag("online"))row(action("角色与背包",()->details(PRETTY.toJson(data.get("body")))),action("扩容详情",()->details(PRETTY.toJson(data.get("storage")))));
@@ -782,9 +950,7 @@ public final class ControlScreen extends Screen {
         option("hud","浮窗总开关 · F9");
         option("project","工程进度");
         option("activity","任务与机器状态");
-        option("chat","聊天栏任务面板");
-        option("expanded","聊天面板默认展开");
-        hint("按键可在游戏选项的按键绑定中修改。聊天面板设置从下一次打开聊天栏起生效。");
+        hint("右上角合并显示工程进度、任务和机器状态。F9 切换浮窗，按键可在游戏选项中修改。");
     }
     private void option(String key,String name){
         row(action(name+"    "+(DisplaySettings.enabled(key)?"开启":"关闭"),()->{

@@ -42,8 +42,15 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
             data.add("rules",machines.checkpointEditor());
             data.add("readings",json(machines.checkpointCommand(owner,"list")));
         }
+        if(section.equals("inventory"))data.add("inventory",partner.engineering.stock.report());
         if(section.equals("routes"))data.add("locations",json(routes.landmarks("",null)));
         if(section.equals("tools")||section.equals("skills"))data.add("tools",json(partner.toolSuggestions()));
+        if(section.equals("body")){
+            var logistics=partner.engineering.logistics;
+            data.add("gear",json(logistics.options));data.addProperty("coverage",logistics.coverage());data.addProperty("service",logistics.message);
+            data.add("paths",json(logistics.zones().stream().filter(e->e.zone().role.equals("存入")&&e.zone().priority>0)
+                    .map(e->e.zone().priority+" · "+e.id()+" / "+e.zone().name+" · "+e.zone().accept).toList()));
+        }
         if(online&&section.equals("body")){
             data.add("body",json(WorldAccess.body(body.player())));
             data.add("storage",json(portable.status(body.player(),true)));
@@ -87,12 +94,24 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
                 var result=json(skills.reload().evidence()).getAsJsonObject();
                 return result.get("errors");
             }
-            case "machineEdit" -> machines.editMachine(owner,args);
+            case "stationPreview" -> {
+                var m=machines.projectMachines().get(id);
+                var w=MachineFiles.level(owner.level().getServer(),m.get("dimension").getAsString());
+                return json(AssemblyStation.job(w,Tools.string(args,"recipe",128),Tools.integer(args.get("amount"),"amount",1,65536),
+                        args.has("inputs")?Arrays.asList(AICraft.JSON.fromJson(args.get("inputs"),String[].class)):List.of()));
+            }
+            case "gear" -> {
+                if(!work.isBlank())throw new IllegalArgumentException("请待当前作业结束再修改随身物资");
+                partner.engineering.logistics.configure(AICraft.JSON.fromJson(args,RobotSupplies.Options.class),true);
+            }
+            case "rescan" -> partner.engineering.stock.rebuild=true;
+            case "machineEdit" -> {machines.editMachine(owner,args);partner.engineering.stock.rebuild=true;}
             case "checkEdit" -> machines.editCheckpoint(args);
             case "pin","unpin","removeCheck" -> machines.checkpointCommand(owner,
                     (action.equals("removeCheck")?"remove":action)+" "+MachineFiles.id(id));
             case "start","stopMachine","removeMachine","stock","show","alert","ask" -> {
                 var what=switch(action){case "removeMachine"->"remove";case "stopMachine"->"stop";default->action;};
+                if(action.equals("removeMachine"))partner.engineering.stock.rebuild=true;
                 var result=machines.command(owner,what+" "+MachineFiles.id(id)+(text.isEmpty()?"":" "+text));
                 if(action.equals("show")||action.equals("stock")||action.equals("ask"))return json(result);
             }

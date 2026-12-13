@@ -50,11 +50,12 @@ final class ProjectWork implements Work {
         fillKeys=new ArrayList<>(plan.fills.keySet());Collections.sort(fillKeys);
         phase=switch(op){
             case "schematic.verify" -> Phase.VERIFY;
-            case "supply.prepare" -> d.config.difference&&plan.order.length>0?Phase.COUNT:Phase.SUPPLY;
+            case "supply.prepare" -> Phase.SUPPLY;
             default -> Phase.BUILD;
         };
         d.status="正在执行 "+op;d.checkpoint.job=op;
-        if(phase==Phase.SUPPLY)d.delta.clear();
+        d.order.stage=phase==Phase.SUPPLY?"supply":phase==Phase.BUILD?"build":"verify";
+        d.order.resume=d.order.stage;publish();
     }
     @Override public boolean allowsTransit(String dim){return supply.child!=null&&supply.child.allowsTransit(dim)
             ||moving!=null&&moving.allowsTransit(dim);}
@@ -67,23 +68,28 @@ final class ProjectWork implements Work {
     @Override public void cancel(){
         if(moving!=null)moving.cancel();
         supply.cancel();body.stop();
-        if(!ended)d.status="已暂停 · "+phase+" · 再次启动会重查现场";
-        ProjectOverlay.clear();
+        if(!ended){d.log("cancel",Map.of("op",op,"phase",phase.name(),"status",d.status));d.status="已暂停 · 再次启动会重查现场";d.order.stage="paused";ProjectOverlay.clear();}
         d.checkpoint.last=d.status;d.running=null;d.save();
     }
     private Receipt finish(Receipt r){
-        ended=true;d.status=r.state()+" · "+r.code()+" · "+(phase==Phase.SUPPLY?"已核对 "+supply.cursor+" 种":
-                "放置 "+placed+" 正确 "+correct+" 缺 "+missing+" 冲突 "+wrong+" 人工 "+manual+" 未读 "+unknown+" 填充差异 "+fillErrors);
+        ended=true;
+        boolean ok=r.state().equals("verified");
+        if(phase==Phase.SUPPLY){
+            d.status=(ok?"已备齐 ":"尚有缺口 · 已备齐 ")+Math.max(0,supply.cursor-supply.shortages)+" / "+supply.keys.size()+" 种 · "+(supply.sites.isEmpty()?"背包":supply.sites.getFirst().pos().toShortString());
+        }else d.status="放置 "+placed+" · 正确 "+correct+" · 缺 "+missing+" · 冲突 "+wrong+" · 人工 "+manual+" · 未读 "+unknown+" · 填充差异 "+fillErrors;
+        if(!ok){d.note(d.status);d.status=r.code()+" · "+d.status;}
+        d.log("finish",Map.of("operation",op,"result",r.state(),"status",d.status));
+        d.finished(phase==Phase.SUPPLY?(ok?"ready":"short"):(ok?"done":"review"));
         return r;
     }
     private Receipt blocked(String reason){return finish(Receipt.partial(reason,progress()));}
     private boolean ignored(Cell c){
-        return !c.item().isEmpty()&&d.policy(id(c.item())).equals("skip");
+        return !c.item().isEmpty()&&d.buildMode(material(c.item())).equals("ignore");
     }
     private boolean hand(Cell c){
-        return c.manual()||c.sensitive()&&!d.config.sensitive||!c.item().isEmpty()&&d.policy(id(c.item())).equals("hold");
+        return c.manual()||c.sensitive()&&!d.order.sensitive||!c.item().isEmpty()&&(d.policy(material(c.item())).equals("hold")||d.buildMode(material(c.item())).equals("manual"));
     }
-    private boolean matches(BlockState actual,BlockState expected){
+    static boolean matches(BlockState actual,BlockState expected){
         if(actual==expected)return true;
         if(actual==null||!actual.is(expected.getBlock()))return false;
         var props=WorldAccess.properties(expected);var found=WorldAccess.properties(actual);
@@ -96,10 +102,7 @@ final class ProjectWork implements Work {
         }
         return true;
     }
-    private String material(ItemStack s){
-        for(var e:plan.materials.entrySet())if(same(e.getValue(),s))return e.getKey();
-        return id(s);
-    }
+    private String material(ItemStack s){return d.material(s);}
     private boolean canUpgrade(BlockState old,Cell c){
         return old.is(c.state().getBlock())&&old.getBlock() instanceof SlabBlock&&c.units()==2&&!prop(old,"type").equals("double")
                 &&old.getFluidState().isEmpty();
@@ -134,7 +137,8 @@ final class ProjectWork implements Work {
             else if(hand(c))manual++;
             else if(old.isAir()||canUpgrade(old,c)){
                 deficit(c.item(),c.units()-(old.isAir()?0:1));
-                if(++missing<=32)d.note("缺 "+p.toShortString()+" "+WorldAccess.id(c.state()));
+                if(++missing<=32){d.note("缺 "+p.toShortString()+" "+WorldAccess.id(c.state()));
+                    d.log("build.missing",Map.of("position",p.toShortString(),"expected",WorldAccess.id(c.state())));}
             }else if(++wrong<=32)d.note("冲突 "+p.toShortString()+" 需 "+c.state()+" 实有 "+old);
             scanFill(k,p);
         }
@@ -204,6 +208,59 @@ final class ProjectWork implements Work {
         }
         pack().setChanged();return true;
     }
+    final Map<Long,Set<BlockPos>> triedFeet=new HashMap<>();
+    BlockPos walkingTo;
+    boolean retreating;
+    private boolean futureObstacle(BlockPos p){
+        var cell=plan.cell(key(p));
+        return cell!=null&&!ignored(cell)&&!cell.state().getCollisionShape(world,p).isEmpty();
+    }
+    private boolean openColumn(BlockPos f){
+        for(int j=0;j<=3;j++)if(futureObstacle(f.above(j)))return false;
+        return true;
+    }
+    // Bounded two-block-high escape search, treating the candidate and its companion as occupied.
+    private boolean escape(BlockPos start,BlockPos closing,BlockPos mate){
+        if(openColumn(start))return true;
+        var queue=new ArrayDeque<BlockPos>();var seen=new HashSet<BlockPos>();
+        queue.add(start);seen.add(start);
+        while(!queue.isEmpty()&&seen.size()<128){
+            var f=queue.remove();
+            for(var dir:Direction.Plane.HORIZONTAL)for(int dy:new int[]{0,1,-1}){
+                var q=f.relative(dir).above(dy);
+                if(q.distSqr(start)>100||q.equals(closing)||q.above().equals(closing)||q.equals(mate)||q.above().equals(mate)||seen.contains(q))continue;
+                if(dy!=0){
+                    var extra=(dy>0?f:q).above(2);var s=WorldAccess.state(world,extra);
+                    if(extra.equals(closing)||extra.equals(mate)||s==null||!s.getCollisionShape(world,extra).isEmpty())continue;
+                }
+                if(!WorldAccess.standable(world,actor(),q))continue;
+                if(openColumn(q))return true;
+                seen.add(q);queue.add(q);
+            }
+        }
+        return false;
+    }
+    private boolean moveToStand(int index,boolean retreat){
+        var target=pos(plan.order[index]);var feet=actor().blockPosition();
+        var tried=triedFeet.computeIfAbsent(plan.order[index],unused->new HashSet<>());
+        if(tried.size()>=5)return false;
+        BlockPos best=null;double score=Double.MAX_VALUE;
+        double reach=actor().blockInteractionRange()-.15;
+        var box=new AABB(target);
+        for(var at:BlockPos.betweenClosed(target.offset(-5,-5,-5),target.offset(5,4,5))){
+            if(at.equals(feet)||at.equals(target)||at.above().equals(target)||tried.contains(at))continue;
+            var eye=Vec3.atBottomCenterOf(at).add(0,actor().getEyeHeight(),0);
+            if(box.distanceToSqr(eye)>reach*reach||!WorldAccess.standable(world,actor(),at))continue;
+            boolean outside=openColumn(at);
+            if(!outside&&(retreat||!escape(at,target,target)))continue;
+            double cost=at.distSqr(feet)+.2*at.distSqr(target)+(outside?0:20000);
+            if(cost<score){score=cost;best=at.immutable();}
+        }
+        if(best==null)return false;
+        aimed=index;walkingTo=best;retreating=retreat;tried.add(best);
+        d.log(retreat?"build.retreat":"build.stand",Map.of("from",feet.toShortString(),"goal",target.toShortString(),"stand",best.toShortString()));
+        moving=new Navigation(body,best,Navigation.Mode.FEET,null).traversalOnly();return true;
+    }
     private void place(int index){
         long k=plan.order[index];var p=pos(k);var c=plan.cell(k);
         var state=c.state();var old=WorldAccess.state(world,p);
@@ -219,6 +276,15 @@ final class ProjectWork implements Work {
         if(k!=other&&(!valid(pos(other),plan.cell(other).state())||!world.getBlockState(pos(other)).isAir())){
             processed.set(index);d.note("成套位置不可用 "+p.toShortString());return;
         }
+        if(!flight&&!state.getCollisionShape(world,p).isEmpty()&&!escape(actor().blockPosition(),p,pos(other))){
+            if(moveToStand(index,true))return;
+            processed.set(index);
+            if(!revisiting)deferred.set(index);
+            else supply.stalled="封口前找不到安全退路 · "+p.toShortString();
+            d.note("暂缓封口 "+p.toShortString());d.log("build.defer",Map.of("target",p.toShortString(),"feet",actor().blockPosition().toShortString()));
+            return;
+        }
+        triedFeet.remove(k);
         int units=c.units()-(old.isAir()?0:1);
         if(now()==lastTick||!consume(c.item(),units))return;
         lastTick=now();attempts++;
@@ -270,6 +336,14 @@ final class ProjectWork implements Work {
             if(r!=null){
                 boolean wasFlight=flight;flight=false;
                 moving.cancel();moving=null;
+                if(walkingTo!=null){
+                    walkingTo=null;
+                    if(!r.state().equals("verified")){
+                        d.log("build.routeFailed",Map.of("target",pos(plan.order[aimed]).toShortString(),"error",r.code()));
+                        if(moveToStand(aimed,retreating))return null;
+                        if(retreating)return blocked("无法撤离，请检查施工通道 "+actor().blockPosition().toShortString());
+                    }
+                }
                 if(!r.state().equals("verified")){
                     if(aimed>=0&&!wasFlight&&flightPass(pos(plan.order[aimed])))return null;
                     if(aimed>=0){d.note("无法进入 "+pos(plan.order[aimed]).toShortString()+" "+r.code());processed.set(aimed);}
@@ -284,7 +358,7 @@ final class ProjectWork implements Work {
                 revisiting=true;processed.andNot(deferred);deferred.clear();
                 first=0;end=0;retried.clear();return null;
             }
-            phase=d.config.fill?Phase.FILL:Phase.VERIFY;return null;
+            phase=d.order.fill?Phase.FILL:Phase.VERIFY;return null;
         }
         long lead=plan.order[first];var start=pos(lead);
         if(end<=first){
@@ -335,12 +409,16 @@ final class ProjectWork implements Work {
                 processed.set(candidate);return null;
             }
             if(!arrive(target))return null;
+            if(moveToStand(candidate,false))return null;
             if(!retried.add(plan.order[candidate])){
                 if(!flightPass(target))processed.set(candidate);
                 return null;
             }
-            var nav=new Navigation(body,target,Navigation.Mode.NEAR,null,null,2,2).traversalOnly();
-            nav.keepClear(target);moving=nav;
+            if(!flightPass(target)){
+                processed.set(candidate);
+                if(!revisiting)deferred.set(candidate);
+                d.log("build.unreachable",Map.of("target",target.toShortString(),"feet",actor().blockPosition().toShortString()));
+            }
         }
         return null;
     }
@@ -369,7 +447,7 @@ final class ProjectWork implements Work {
             var old=c.getItem(slot);
             if(!old.isEmpty()&&!same(old,want)||old.getCount()>want.getCount())return blocked("槽位冲突 "+p.toShortString()+" #"+slot);
             int need=want.getCount()-old.getCount();if(need==0)continue;
-            if(Set.of("hold","skip").contains(d.policy(id(want))))return blocked("填充物需人工处理 "+id(want));
+            if(d.policy(material(want)).equals("hold")||!d.buildMode(material(want)).equals("auto"))continue;
             int from=find(pack(),want);
             if(from<0){
                 if(!d.config.split||!unpack(pack(),want))supply.request(want,1,need);
@@ -385,6 +463,7 @@ final class ProjectWork implements Work {
     final Set<String> fillAttempts=new HashSet<>();
     private int lastSample,previousPlaced,speed;
     void publish(){
+        if(d.analyzing||supply.waiting)return;
         if(now()-lastSample>=20){
             speed=placed-previousPlaced;previousPlaced=placed;lastSample=now();
         }
@@ -395,19 +474,34 @@ final class ProjectWork implements Work {
             case FILL -> "填充";
             case BUILD -> "打印 · Y "+d.checkpoint.layer;
         };
-        int done=switch(phase){case SUPPLY->supply.cursor;case FILL->fillAt;case BUILD->first;default->scan;};
+        int done=switch(phase){case SUPPLY->Math.max(0,supply.cursor-supply.shortages);case FILL->fillAt;case BUILD->first;default->scan;};
         int total=switch(phase){case SUPPLY->supply.keys.size();case FILL->fillKeys.size();default->plan.order.length;};
         ProjectOverlay.show(new ProjectOverlay.Frame(label,d.status,done+" / "+total,done,total,speed,false));
     }
     @Override public Receipt tick(){
         try{
+            if((phase==Phase.BUILD||phase==Phase.FILL)&&!d.valid())return blocked("投影已变化或卸载，已停止放置，请重新选择");
             if(now()%4==0)publish();
             reconcile();
             if(!supply.stalled.isEmpty())return blocked(supply.stalled);
+            if(phase!=Phase.VERIFY&&phase!=Phase.COUNT&&supply.search.tick())return null;
             if(supply.busy()||supply.producing()||supply.restocking())return null;
+            if((phase==Phase.SUPPLY||phase==Phase.BUILD||phase==Phase.FILL)&&moving==null&&!flight&&actor().onGround()
+                    &&supply.production.isEmpty()&&d.logistics.critical(actor())){
+                supply.child=d.logistics.create(body,false);d.status="随身物资低于最低值，优先补给";return null;
+            }
             return switch(phase){
                 case COUNT,VERIFY->scan();
-                case SUPPLY->{var r=supply.prepare();yield r==null?null:finish(r);}
+                case SUPPLY->{
+                    var r=supply.prepare();
+                    if(r==null)yield null;
+                    if(r.state().equals("verified")&&d.order.construct&&d.order.automatic&&d.valid()
+                            &&plan.order.length>0&&!d.order.fill&&!d.order.sensitive&&plan.fills.isEmpty()
+                            &&plan.palette.stream().noneMatch(Cell::sensitive)){
+                        phase=Phase.BUILD;d.order.stage="build";d.order.resume="build";d.status="备货完成，开始建造";d.save();yield null;
+                    }
+                    yield finish(r);
+                }
                 case BUILD->build();
                 case FILL->fill();
             };

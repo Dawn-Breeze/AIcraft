@@ -6,10 +6,10 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ChatScreen;
+
 import net.minecraft.resources.Identifier;
 import net.minecraft.network.chat.Component;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -27,9 +27,6 @@ public final class AICraftClient implements ClientModInitializer {
                 VanillaHudElements.CHAT,
                 Identifier.fromNamespaceAndPath("aicraft", "trace"),
                 new TraceHud());
-        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            if (screen instanceof ChatScreen chat && dev.aicraft.v1.DisplaySettings.enabled("chat")) ChatTaskPanel.attach(client, chat);
-        });
         ClientSendMessageEvents.COMMAND.register(command -> {
             var client = Minecraft.getInstance();
             if (client.hasSingleplayerServer() && (command.equals("aicraft") || command.startsWith("aicraft "))) {
@@ -42,6 +39,7 @@ public final class AICraftClient implements ClientModInitializer {
         var projects=KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.aicraft.projects",InputConstants.Type.KEYBOARD,InputConstants.KEY_F8,category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            dev.aicraft.v1.LivePlacements.tick(client.level==null?null:client.level.dimension().identifier().toString());
             while(projects.consumeClick())dev.aicraft.v1.ControlScreen.open();
             while (toggle.consumeClick()) TraceHud.toggle();
         });

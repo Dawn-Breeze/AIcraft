@@ -77,7 +77,7 @@ public final class PortableStorage {
         return inventory instanceof PortableCarrier carrier ? carrier.aicraft$portableStorage() : null;
     }
 
-    public static boolean reserved(ItemStack stack) { return marker(stack) != null; }
+    public static boolean reserved(ItemStack stack) { return marker(stack)!=null||RobotSupplies.bundled(stack); }
 
     private static String marker(ItemStack stack) {
         var data = stack.get(DataComponents.CUSTOM_DATA);
@@ -95,7 +95,7 @@ public final class PortableStorage {
 
     private static boolean accepts(Pocket pocket,ItemStack stack) {
         if (stack.isEmpty() || reserved(stack)) return false;
-        return pocket == Pocket.ENDER ? boxed(stack) : !shulker(stack) && stack.getItem().canFitInsideContainerItems();
+        return pocket == Pocket.ENDER || !shulker(stack) && stack.getItem().canFitInsideContainerItems();
     }
 
     boolean configured() { return settings.enabled() || settings.shulker() != null || settings.ender() != null; }
@@ -183,6 +183,35 @@ public final class PortableStorage {
         return binding.slot() < 0 ? null : inspect(actor,pocket,binding);
     }
 
+    java.util.List<Container> pockets(ServerPlayer actor){
+        var all=new java.util.ArrayList<Container>();
+        for(var kind:Pocket.values()){var c=view(actor,kind);if(c!=null)all.add(c);}
+        return all;
+    }
+    static java.util.List<Container> bags(ServerPlayer p){
+        var list=new java.util.ArrayList<Container>();list.add(p.getInventory());
+        var ext=of(p.getInventory());if(ext!=null)list.addAll(ext.pockets(p));return list;
+    }
+    static boolean tidy(ServerPlayer p,int free,java.util.function.Predicate<ItemStack> keep){
+        var ext=of(p.getInventory());var inv=p.getInventory();
+        int n=0;for(int i=0;i<36;i++)if(inv.getItem(i).isEmpty())n++;
+        for(int i=35;i>=0&&ext!=null&&n<free;i--){
+            var v=inv.getItem(i);if(v.isEmpty()||reserved(v)||keep.test(v))continue;
+            var rest=v.copy();
+            ext.storeOverflow(p,rest);
+            if(!rest.isEmpty()&&!boxed(rest)){
+                var ender=ext.view(p,Pocket.ENDER);
+                if(ender!=null){
+                    int dest=ProjectStock.spaceSlot(ender,rest);
+                    if(dest>=0&&ender.getItem(dest).isEmpty()&&ender.canPlaceItem(dest,rest)){
+                        ender.setItem(dest,rest.copy());rest=ItemStack.EMPTY;
+                    }
+                }
+            }
+            inv.setItem(i,rest);if(rest.isEmpty())n++;
+        }
+        return n>=free;
+    }
     private View inspect(ServerPlayer actor,Pocket pocket,Binding binding) { return new View(actor,pocket,binding); }
 
     Slot destination(ServerPlayer actor,ItemStack stack,int amount) {
@@ -308,6 +337,9 @@ public final class PortableStorage {
             }
         }
 
+        @Override public ItemStack removeItem(int slot,int amount){
+            var copy=getItem(slot).copy();var out=copy.split(amount);setItem(slot,copy);return out;
+        }
         @Override public ItemStack getItem(int slot) {
             return pocket == Pocket.ENDER ? actor.getEnderChestInventory().getItem(slot) : super.getItem(slot);
         }
