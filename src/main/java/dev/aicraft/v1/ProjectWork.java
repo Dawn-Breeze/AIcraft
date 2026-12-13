@@ -110,6 +110,7 @@ final class ProjectWork implements Work {
     private void deficit(ItemStack s,int n){if(!s.isEmpty()&&n>0)deficits.merge(material(s),n,Integer::sum);}
     private void scanFill(long k,BlockPos p){
         var f=plan.fills.get(k);if(f==null)return;
+        if(!MachineAccess.permitted(world,p,"read")){fillErrors++;return;}
         var be=world.getBlockEntity(p);
         if(be instanceof RandomizableContainerBlockEntity loot&&loot.getLootTable()!=null){fillErrors++;return;}
         Container c=be instanceof Container container?container:null;
@@ -284,6 +285,9 @@ final class ProjectWork implements Work {
             d.note("暂缓封口 "+p.toShortString());d.log("build.defer",Map.of("target",p.toShortString(),"feet",actor().blockPosition().toShortString()));
             return;
         }
+        if(MachineAccess.protectedAt(world,p)||MachineAccess.protectedAt(world,pos(other))){
+            processed.set(index);supply.stalled="机器保护范围内禁止施工 "+p.toShortString();return;
+        }
         triedFeet.remove(k);
         int units=c.units()-(old.isAir()?0:1);
         if(now()==lastTick||!consume(c.item(),units))return;
@@ -432,6 +436,7 @@ final class ProjectWork implements Work {
         long k=fillKeys.get(fillAt);var p=pos(k);var f=plan.fills.get(k);
         if(ignored(plan.cell(k))||hand(plan.cell(k))){fillAt++;return null;}
         if(!arrive(p))return null;
+        if(MachineAccess.protectedAt(world,p))return blocked("机器保护范围内禁止改写容器 "+p.toShortString());
         if(!matches(WorldAccess.state(world,p),plan.cell(k).state())||!(world.getBlockEntity(p) instanceof Container c)
                 ||c instanceof RandomizableContainerBlockEntity loot&&loot.getLootTable()!=null){
             d.note("无法填充 "+p.toShortString());fillAt++;return null;

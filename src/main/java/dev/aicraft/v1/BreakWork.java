@@ -166,6 +166,7 @@ final class BreakWork implements Work {
     }
 
     private void destroy(ServerPlayer actor, ServerLevel world) {
+        if(MachineAccess.protectedAt(world,target)){fail(actor,"MACHINE_PROTECTED",Map.of());return;}
         boolean destroyed = actor.gameMode.destroyBlock(target);
         var after = WorldAccess.state(world, target);
         var afterHand = actor.getMainHandItem().copy();

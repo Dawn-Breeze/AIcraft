@@ -126,6 +126,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 // check destination after verifying it's not COST_INF -- some movements return COST_INF without adjusting the destination
                 if (res.y < minY || res.y > maxY || !loaded(res.x,res.z)
                         || !calcContext.getBaritone().allowsPathPosition(res.x, res.z)
+                        || !dev.aicraft.v1.MachineAccess.path(calcContext.getBaritone().getPlayerContext().world(),new net.minecraft.core.BlockPos(res.x,res.y,res.z))
                         || moves.dynamicXZ && !worldBorder.entirelyContains(res.x, res.z)) {
                     continue;
                 }

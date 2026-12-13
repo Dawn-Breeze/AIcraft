@@ -21,7 +21,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 
-/** One batch uses one empty backpack slot. Each coupled slot update has a persistent intent. */
+/** A trip reserves multiple cargo slots, including across restarts. Each coupled slot update has a persistent intent. */
 final class TransferWork implements Work {
     static final String TOOL = "inventory.transfer";
     static final int MAX_AMOUNT = 100_000;
@@ -114,6 +114,9 @@ final class TransferWork implements Work {
         int revision = 1;
         int carrySlot = -1;
         Image carry;
+        // carry remains the head so older saved single-stack jobs load unchanged.
+        final Map<Integer,Image> extraCargo = new LinkedHashMap<>();
+        boolean loading;
         Intent pending;
         List<String> sourceId;
         List<String> destinationId;
@@ -135,7 +138,7 @@ final class TransferWork implements Work {
 
         List<String> identity(boolean source) { return source ? sourceId : destinationId; }
         Map<Integer,Image> slots(boolean source) { return source ? sourceSlots : destinationSlots; }
-        int inTransit() { return carry == null ? 0 : carry.count(); }
+        int inTransit() { return carry == null ? 0 : carry.count()+extraCargo.values().stream().mapToInt(Image::count).sum(); }
 
         private int deliveredHere() {
             return delivered - previousDestinations.stream().mapToInt(Destination::delivered).sum();
@@ -207,7 +210,7 @@ final class TransferWork implements Work {
                 data.put("requestedDestination",requestedDestination);
                 data.put("requestedDestinationDimension",requestedEndpoint().dimension());
             }
-            if (carry != null) data.put("carrySlot", carrySlot);
+            if (carry != null) {data.put("carrySlot", carrySlot);data.put("cargoSlots",1+extraCargo.size());}
             if (pending != null) {
                 data.put("pending", pending.step().name());
                 data.put("pendingDimension",spec.endpoint(pending.source()).dimension());
@@ -240,6 +243,12 @@ final class TransferWork implements Work {
 
     @Override public Receipt tick() {
         var actor = body.player();
+        for(boolean source:new boolean[]{true,false}){
+            var ep=state.spec.endpoint(source);
+            var level=MachineFiles.level(actor.level().getServer(),ep.dimension());
+            if(level!=null&&!MachineAccess.permitted(level,ep.pos(),source?"take":"put"))
+                return blocked("MACHINE_ZONE_FORBIDDEN",location(ep));
+        }
         if (state.pending!=null) {
             boolean source=state.pending.source();
             if (source ? !checkedSource : !checkedDestination) return checkStorage(actor,source);
@@ -252,11 +261,12 @@ final class TransferWork implements Work {
         }
         if (!session.equals(state.session) && checkedPreviousDestinations<state.previousDestinations.size())
             return checkPreviousDestination(actor);
-        if (state.requestedDestination!=null) return redirect(actor);
+        if(state.requestedDestination!=null) return redirect(actor);
         boolean reopened=!session.equals(state.session);
         int remaining=state.amount-state.delivered;
         if (!checkedSource && (!state.spec.crossesDimensions() || state.carry==null || state.inTransit()>remaining
                 || reopened && !state.sourceSlots.isEmpty())) return checkStorage(actor,true);
+        if (state.loading && state.carry!=null && state.inTransit()<remaining && canInteract(actor,state.spec.endpoint(true))) return take(actor,remaining-state.inTransit());
         if (!checkedDestination && (state.carry!=null && state.inTransit()<=remaining || reopened && !state.destinationSlots.isEmpty()
                 || !state.spec.crossesDimensions() && atDimension(actor,state.spec.endpoint(false))
                 && actor.level().isLoaded(state.spec.position(false)))) return checkStorage(actor,false);
@@ -277,6 +287,8 @@ final class TransferWork implements Work {
             return null;
         }
         var endpoint=state.requestedEndpoint();
+        var destLevel=MachineFiles.level(actor.level().getServer(),endpoint.dimension());
+        if(destLevel!=null&&!MachineAccess.permitted(destLevel,endpoint.pos(),"put"))return blocked("MACHINE_ZONE_FORBIDDEN",location(endpoint));
         if (!canInspect(actor,endpoint)) return approach(actor,endpoint);
         var pos=endpoint.pos();
         var target=ContainerWork.storage(actor,pos);
@@ -396,21 +408,64 @@ final class TransferWork implements Work {
         var target = ContainerWork.storage(actor, pos);
         var error = boundStorageError(target, true);
         if (error != null) return error;
+        var check=cargoError(actor);
+        if(check!=null)return check;
         var pack = actor.getInventory();
         int packSlot = -1;
         for (int slot = 9; slot < 36; slot++) {
             if (pack.getItem(slot).isEmpty()) { packSlot = slot; break; }
         }
-        if (packSlot < 0) return blocked("TRANSFER_BACKPACK_FULL");
-        var storage = target.container();
+        if (packSlot < 0) return finishLoad("TRANSFER_BACKPACK_FULL");
+        var storage = target.container();boolean found=false;
         for (int slot = 0; slot < storage.getContainerSize(); slot++) {
             var stack = storage.getItem(slot);
             if (stack.isEmpty() || PortableStorage.reserved(stack) || state.spec.item() != null && !state.spec.item().equals(WorldAccess.item(stack))
                     || !ItemFacts.matches(actor.level(), stack, state.spec.components())) continue;
             int amount = Math.min(remaining, Math.min(stack.getCount(), stack.getMaxStackSize()));
+            if(!MachineAccess.accepts(actor.level(),pos,stack,false))continue;
+            var dest=state.spec.endpoint(false);
+            var level=MachineFiles.level(actor.level().getServer(),dest.dimension());
+            if(level!=null&&!MachineAccess.accepts(level,dest.pos(),stack,true))return finishLoad("MACHINE_ZONE_FORBIDDEN");
+            found=true;int available=room(actor,stack);
+            if(available<=0)continue;
+            amount=Math.min(amount,available);
             return write(actor, target, Step.TAKE, slot, packSlot, amount);
         }
-        return blocked("TRANSFER_SOURCE_EMPTY");
+        return finishLoad(found?"TRANSFER_DESTINATION_FULL":"TRANSFER_SOURCE_EMPTY");
+    }
+
+    // Simulate existing cargo before reserving another slot at a loaded destination.
+    private int room(ServerPlayer actor,ItemStack candidate){
+        var endpoint=state.spec.endpoint(false);
+        if(!atDimension(actor,endpoint)||!actor.level().isLoaded(endpoint.pos()))return Integer.MAX_VALUE;
+        var target=ContainerWork.storage(actor,endpoint.pos());
+        if(target.error()!=null)return 0;
+        var dst=target.container();
+        var slots=new ItemStack[dst.getContainerSize()];
+        for(int i=0;i<slots.length;i++)slots[i]=dst.getItem(i).copy();
+        var reserved=new ArrayList<>(state.extraCargo.keySet());
+        if(state.carry!=null)reserved.addFirst(state.carrySlot);
+        reserved.add(-1);
+        for(int index:reserved){
+            var stack=index<0?candidate:actor.getInventory().getItem(index);
+            int left=stack.getCount();
+            for(int j=0;j<slots.length&&left>0;j++){
+                var s=slots[j];
+                if(!dst.canPlaceItem(j,stack)||!s.isEmpty()&&!ItemStack.isSameItemSameComponents(s,stack))continue;
+                int n=Math.min(left,Math.min(stack.getMaxStackSize(),dst.getMaxStackSize(stack))-s.getCount());
+                if(n>0){slots[j]=stack.copyWithCount(s.getCount()+n);left-=n;}
+            }
+            if(index<0)return stack.getCount()-left;
+            if(left>0)return 0;
+        }
+        return 0;
+    }
+
+    private Receipt finishLoad(String code) {
+        if (state.carry==null) return blocked(code);
+        state.loading=false;
+        save.accept(state);
+        return null;
     }
 
     private Receipt put(ServerPlayer actor, boolean returning, int remaining) {
@@ -424,7 +479,8 @@ final class TransferWork implements Work {
         error = cargoError(actor);
         if (error != null) return error;
         var carried = actor.getInventory().getItem(state.carrySlot);
-        int amount = returning ? state.inTransit() - remaining : state.inTransit();
+        if(!returning&&!MachineAccess.accepts(actor.level(),pos,carried,true))return blocked("MACHINE_ZONE_FORBIDDEN");
+        int amount = Math.min(carried.getCount(),returning ? state.inTransit() - remaining : state.inTransit());
         var storage = target.container();
         for (int slot = 0; slot < storage.getContainerSize(); slot++) {
             int capacity = capacity(storage, slot, carried);
@@ -457,7 +513,7 @@ final class TransferWork implements Work {
     }
 
     private boolean canInteract(ServerPlayer actor,Endpoint endpoint) {
-        return canInspect(actor,endpoint) && actor.isWithinBlockInteractionRange(endpoint.pos(),0);
+        return canInspect(actor,endpoint) && MachineAccess.close(actor,endpoint.pos());
     }
 
     private Receipt approach(ServerPlayer actor, Endpoint endpoint) {
@@ -474,7 +530,7 @@ final class TransferWork implements Work {
                 if (plan!=null && !plan.edges().isEmpty()) route=RouteTravel.toContainer(routes,body,goal,plan);
                 else if (!local) return blocked("TRANSFER_NO_ROUTE",location(endpoint));
             }
-            if (route==null) navigation=new Navigation(body,pos,Navigation.Mode.TOUCH,null);
+            if (route==null) navigation=MachineAccess.approach(body,pos);
             navigationTarget=endpoint;
         }
         var receipt=route==null ? navigation.tick() : route.tick();
@@ -499,6 +555,10 @@ final class TransferWork implements Work {
 
     private Receipt cargoError(ServerPlayer actor) {
         if (state.carry == null) return null;
+        for(var slot:state.extraCargo.entrySet()){
+            if(!slot.getValue().equals(image(actor,actor.getInventory().getItem(slot.getKey()))))
+                return blocked("TRANSFER_CARGO_CHANGED",Map.of("slot",slot.getKey()));
+        }
         var found = image(actor, actor.getInventory().getItem(state.carrySlot));
         return state.carry.equals(found) ? null : blocked("TRANSFER_CARGO_CHANGED", Map.of("found", found, "expected", state.carry));
     }
@@ -535,8 +595,19 @@ final class TransferWork implements Work {
         var packed = image(actor, actor.getInventory().getItem(intent.packSlot()));
         if (stored.equals(intent.storageAfter()) && packed.equals(intent.packAfter())) {
             state.slots(intent.source()).put(intent.storageSlot(), stored);
-            state.carrySlot = packed.count() == 0 ? -1 : intent.packSlot();
-            state.carry = packed.count() == 0 ? null : packed;
+            state.loading=intent.step()==Step.TAKE;
+            if(state.loading&&state.carry!=null){
+                state.extraCargo.put(intent.packSlot(),packed);
+            } else if(packed.count()>0){
+                state.carrySlot=intent.packSlot();
+                state.carry=packed;
+            } else if(!state.extraCargo.isEmpty()){
+                state.carrySlot=state.extraCargo.keySet().iterator().next();
+                state.carry=state.extraCargo.remove(state.carrySlot);
+            } else {
+                state.carrySlot=-1;
+                state.carry=null;
+            }
             if (intent.step() == Step.PUT) state.delivered += intent.amount();
             state.writes++;
         } else if (!recovery || !stored.equals(intent.storageBefore()) || !packed.equals(intent.packBefore())) {

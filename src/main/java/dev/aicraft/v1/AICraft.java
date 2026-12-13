@@ -53,6 +53,7 @@ public final class AICraft implements ModInitializer {
             return false;
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            MachineRecording.tick(server);
             var partner = partners.get(server);
             if (partner == null) return;
             if (server.isPublished()) { partners.remove(server); partner.close(); }
@@ -62,13 +63,19 @@ public final class AICraft implements ModInitializer {
             if (server.isSingleplayer() && !server.isPublished()) partners.computeIfAbsent(server, Partner::new);
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            MachineRecording.clear();
             var partner = partners.remove(server);
             if (partner != null) partner.close();
+        });
+        PlayerBlockBreakEvents.BEFORE.register((level,player,pos,state,entity)->{
+            if(!(player instanceof ServerPlayer actor))return true;
+            var owner=partners.get(actor.level().getServer());
+            return owner==null||!owner.owns(actor)||!MachineAccess.protectedAt(actor.level(),pos);
         });
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
             if (player instanceof ServerPlayer actor) {
                 var partner = partners.get(actor.level().getServer());
-                if (partner != null) partner.recordBreak(actor, pos);
+                if (partner != null) partner.recordBreak(actor,pos,WorldAccess.id(state));
             }
         });
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> {

@@ -277,10 +277,10 @@ final class Navigation implements Work {
         if (!actor.onGround() && !(mode == Mode.FEET && actor.isInWater())) return false;
         return switch (mode) {
             case FEET -> engine.getPlayerContext().playerFeet().equals(target);
-            case NEAR -> near(actor.blockPosition());
+            case NEAR -> near(actor.blockPosition())&&MachineAccess.stance(world,actor.blockPosition(),target);
             case TOP -> actor.getOnPos().equals(target);
             case TOUCH -> {
-                if (overlapsPlacement()) yield false;
+                if (overlapsPlacement()||!MachineAccess.stance(world,actor.blockPosition(),target)) yield false;
                 contact = contactFrom(actor.getEyePosition());
                 if (contact != null) body.lookAt(contact.getLocation());
                 yield contact != null;
@@ -302,13 +302,15 @@ final class Navigation implements Work {
         var positions = new ArrayList<BlockPos>();
         int reach = mode == Mode.NEAR ? radius : 4, height = mode == Mode.NEAR ? vertical : 3;
         for (var pos : BlockPos.betweenClosed(target.offset(-reach, -height, -reach), target.offset(reach, height, reach))) {
-            if (!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())
-                    || !WorldAccess.standable(world, actor, pos)) continue;
+            if (!MachineAccess.stance(world,pos,target)||!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())
+                    || !(WorldAccess.standable(world, actor, pos)||MachineAccess.protectedAt(world,target)&&Double.isFinite(MachineAccess.surface(world,pos)))) continue;
             if (mode == Mode.NEAR) {
                 if (near(pos)) positions.add(pos.immutable());
                 continue;
             }
-            var eye = Vec3.atBottomCenterOf(pos).add(0, actor.getEyeHeight(), 0);
+            double floor=MachineAccess.protectedAt(world,target)?MachineAccess.surface(world,pos):pos.getY();
+            if(!Double.isFinite(floor))continue;
+            var eye = Vec3.atBottomCenterOf(pos).add(0, actor.getEyeHeight()+floor-pos.getY(), 0);
             if (contactFrom(eye) != null) positions.add(pos.immutable());
         }
         positions.sort(Comparator.comparingDouble(actor.blockPosition()::distSqr));

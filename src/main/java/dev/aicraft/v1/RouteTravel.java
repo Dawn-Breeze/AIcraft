@@ -163,7 +163,7 @@ final class RouteTravel implements Work {
                 netherCrossing=new PortalCrossing(body,start.portal());
             } else {
                 var start=point(edge.from());
-                navigation=new Navigation(body,start.pos(),Navigation.Mode.FEET,null);
+                navigation=new Navigation(body,start.pos(),Navigation.Mode.FEET,null).traversalOnly();
             }
         }
         elapsed++;

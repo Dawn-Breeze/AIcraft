@@ -57,7 +57,7 @@ public final class Baritone {
     }
 
     public boolean mayModify(BlockPos pos) {
-        return !traversalOnly && bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ())
+        return !traversalOnly && !dev.aicraft.v1.MachineAccess.protectedAt(player.world(),pos) && bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ())
                 && !isProtectedEndpoint(pos)
                 && player.world().mayInteract(player.player(), pos)
                 && !player.player().blockActionRestricted(player.world(), pos, player.player().gameMode.getGameModeForPlayer());

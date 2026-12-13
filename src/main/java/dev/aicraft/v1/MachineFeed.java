@@ -14,13 +14,14 @@ final class MachineFeed implements Work {
     final String machine,id;
     final ItemStack item;
     final int revision,requested;
-    final boolean boxes;
+    final boolean boxes,automatic;
+    Work fetching;
     int delivered,goal=-1;
     final Set<String> rejected=new HashSet<>();
     String destination;
     Work walk;
     MachineFeed(ProjectDesk d,RobotBody b,JsonObject args){
-        desk=d;body=b;machine=Tools.string(args,"id",80);
+        desk=d;body=b;machine=d.machines.resolveId(Tools.string(args,"id",80));automatic=args.has("automatic");
         id=ProjectDesk.itemId(Tools.string(args,"item",128));item=AssemblyStation.stack(id);
         if(d.protectedKey(id))throw new IllegalArgumentException("请手动处理母方块材料");
         var name=Tools.string(args,"zone",128);
@@ -33,7 +34,18 @@ final class MachineFeed implements Work {
         if(requested==0&&(zone.role.equals("投料")||zone.target<=0))throw new IllegalArgumentException("请指定数量或在运行补充区配置补至数量");
         revision=d.machines.projectMachines().get(machine).get("revision").getAsInt();
     }
+    static int stock(List<Bin> bins,ItemStack item,boolean boxes){
+        int stock=0;
+        for(var b:bins){var n=count(b.c(),item);stock+=boxes?n.full():n.loose();}
+        return stock;
+    }
     @Override public Receipt tick(){
+        if(revision!=desk.machines.revision(machine))return Receipt.partial("机器档案已变化",progress());
+        if(fetching!=null){
+            var r=fetching.tick();if(r==null)return null;
+            fetching.cancel();fetching=null;
+            if(!r.state().equals("verified")&&!r.code().equals("本趟背包已满")&&!r.code().equals("仅取到部分库存"))return r;
+        }
         var actor=body.player();
         if(walk!=null){
             var r=walk.tick();if(r==null)return null;
@@ -44,8 +56,6 @@ final class MachineFeed implements Work {
             }
             return null;
         }
-        var m=desk.machines.projectMachines().get(machine);
-        if(m==null||revision!=m.get("revision").getAsInt())return Receipt.partial("机器档案已变化",progress());
         var world=MachineFiles.level(desk.server,zone.dimension);
         if(world==null||actor.containerMenu!=actor.inventoryMenu)return Receipt.blocked("维度或背包不可用",progress());
         if(actor.level()!=world||WorldAccess.state(world,zone.min())==null){
@@ -54,8 +64,10 @@ final class MachineFeed implements Work {
             return null;
         }
         var bins=scan(world,zone,true);
+        bins.sort(java.util.Comparator.comparingDouble(bin->actor.distanceToSqr(net.minecraft.world.phys.Vec3.atCenterOf(bin.p()))));
         int stock=0;
         for(var b:bins){var n=count(b.c(),item);stock+=boxes?n.full():n.loose();}
+        if(goal<0&&automatic&&stock>=zone.minimum)return Receipt.verified(progress());
         if(goal<0)goal=requested>0?requested:Math.max(0,zone.target-stock);
         if(delivered>=goal||requested==0&&stock>=zone.target)return Receipt.verified(progress());
         int left=goal-delivered;
@@ -69,16 +81,20 @@ final class MachineFeed implements Work {
                 int to=spaceSlot(bin.c(),s);if(to<0)continue;
                 if(!close(actor,bin.p())){
                     destination=bin.key();
-                    walk=new Navigation(body,bin.p(),bin.c() instanceof net.minecraft.world.entity.Entity?Navigation.Mode.NEAR:Navigation.Mode.TOUCH,null).traversalOnly();
+                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p());
                     return null;
                 }
                 int n=move(bag,i,bin.c(),to,left);
                 if(n>0){delivered+=n;desk.log("machine.feed",progress());return null;}
             }
         }
-        return Receipt.partial("背包原料不足或指定区域无法接收",progress());
+        int held=0;
+        for(var bag:PortableStorage.bags(actor)){var c=count(bag,item);held+=boxes?c.full():c.loose();}
+        if(held>0)return Receipt.partial("补充区容量不足或操作站位不可用",progress());
+        fetching=new MachineWithdraw(desk,body,zone.sources,id,boxes,left);
+        return null;
     }
-    public void cancel(){if(walk!=null){walk.cancel();walk=null;}}
-    public boolean allowsTransit(String dim){return walk!=null&&walk.allowsTransit(dim);}
+    public void cancel(){if(fetching!=null)fetching.cancel();if(walk!=null){walk.cancel();walk=null;}}
+    public boolean allowsTransit(String dim){return fetching!=null&&fetching.allowsTransit(dim)||walk!=null&&walk.allowsTransit(dim);}
     public Object progress(){return Map.of("machine",machine,"zone",zone.name,"item",id,"unit",boxes?"盒":"件","goal",goal,"delivered",delivered);}
 }

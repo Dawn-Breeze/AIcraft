@@ -41,6 +41,7 @@ final class StorageRestock implements Work {
     }
 
     private BlockEntity storage(BlockPos pos) {
+        if(!MachineAccess.permitted(world,pos,pos.equals(source)?"take":"put"))return null;
         var state = WorldAccess.state(world, pos);
         if (state == null) return null;
         var entity = world.getBlockEntity(pos);
@@ -65,7 +66,7 @@ final class StorageRestock implements Work {
         sourceIdentity = src;
         boolean taking = carried == 0;
         BlockPos endpoint = taking ? source : destination;
-        if (navigation == null) navigation = new Navigation(body, endpoint, Navigation.Mode.TOUCH, null);
+        if (navigation == null) navigation = MachineAccess.approach(body,endpoint);
         var arrival = navigation.tick();
         if (arrival == null) return null;
         navigation.cancel();

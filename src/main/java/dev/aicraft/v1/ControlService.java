@@ -22,12 +22,12 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         data.addProperty("portable",portable.enabled());
         data.addProperty("project",partner.engineering.name);
         data.addProperty("projectState",partner.engineering.status);
-        data.add("tasks",json(ledger.tasks()));
+        data.add("tasks",json(ledger.tasks()));data.addProperty("progress",ledger.progress());
         if(section.equals("tasks")){
             var questions=new JsonObject();
             for(var target:ledger.replyTargets(owner.getUUID().toString()))
                 if(!target.question().isBlank())questions.addProperty(target.id(),target.question());
-            data.add("questions",questions);
+            data.add("questions",questions);data.add("recent",json(ledger.recent));
         }
         data.add("machineNames",json(machines.suggestions()));
         data.add("checks",json(machines.checkpointSuggestions()));
@@ -93,6 +93,15 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
             case "reload" -> {
                 var result=json(skills.reload().evidence()).getAsJsonObject();
                 return result.get("errors");
+            }
+            case "platformPreview" -> {
+                var m=machines.projectMachines().get(id);
+                var w=MachineFiles.level(owner.level().getServer(),m.get("dimension").getAsString());
+                if(w!=owner.level())throw new IllegalArgumentException("请先进入机器所在维度");
+                var feet=MachineAccess.scan(w,Warehouse.pos(Tools.string(args,"seed",96)),Integer.parseInt(Tools.string(args,"radius",3)));
+                var out=new JsonArray();out.add("可站立 "+feet.size()+" 格");
+                feet.stream().map(net.minecraft.core.BlockPos::of).sorted().limit(100).forEach(p->out.add(Warehouse.xyz(p)));
+                return out;
             }
             case "stationPreview" -> {
                 var m=machines.projectMachines().get(id);

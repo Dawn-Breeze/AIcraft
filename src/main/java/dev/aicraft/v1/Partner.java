@@ -19,7 +19,7 @@ final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
     static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
         "world.act","world.goto","world.collect","mine.prospect","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
-        "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run","machine.assemble","pack.service","pack.unbundle","machine.feed","pack.drop","pack.give","combat.clear","world.sweep","body.wait","companion.move");
+        "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run","machine.assemble","pack.service","pack.unbundle","machine.deposit","machine.withdraw","machine.feed","pack.drop","pack.give","combat.clear","world.sweep","body.wait","companion.move");
     private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
     private final MinecraftServer server;
     private final Tools tools = new Tools();
@@ -65,6 +65,7 @@ final class Partner {
         var dir=server.getWorldPath(LevelResource.ROOT).resolve("aicraft");
         journal=new Journal(dir);
         machines=new MachineRuntime(server,journal,dir,tools.knowledge);
+        machines.body=()->body;
         machines.register(tools);
         routes=new RouteBook(dir);
         routes.register(tools);
@@ -96,6 +97,7 @@ final class Partner {
             });
         skills=new SkillBook(dir,tools);
         engineering=new ProjectDesk(dir,server,machines,routes,tools,journal,skills);
+        machines.desk=engineering;
         ledger=new GoalLedger(dir);
         portableStorage=new PortableStorage(dir);
         if (ledger.goal!=null) owner=UUID.fromString(ledger.goal.get("owner").getAsString());
@@ -165,8 +167,6 @@ final class Partner {
     List<String> itemSuggestions(String query) { return tools.knowledge.itemSuggestions(query); }
     Map<String,String> toolSuggestions() {
         var result=new TreeMap<>(tools.descriptions());
-        result.remove("machine.ask");
-        result.remove("machine.teach");
         result.put("task.stop","暂停当前任务");
         result.put("skills.read","读取存档技能");
         result.put("skills.run","运行存档技能");
@@ -284,18 +284,22 @@ final class Partner {
     }
     void skills(ServerPlayer p) { AICraft.reply(p,tools.descriptions().keySet()+" "+skills.describe()); }
     void terms(ServerPlayer p,String text) { AICraft.reply(p,AICraft.JSON.toJson(tools.knowledge.hints(text))); }
-    void recordBreak(ServerPlayer actor,BlockPos pos) { if(body!=null && body.player()==actor) body.recordBreak(pos); }
+    boolean owns(ServerPlayer actor){return body!=null&&body.player()==actor;}
+    void recordBreak(ServerPlayer actor,BlockPos pos,String block) {
+        if(!owns(actor))return;
+        body.recordBreak(pos);
+        journal.append("body/break",ledger.goal==null?"":ledger.id(),Map.of("pos",WorldAccess.coords(pos),"dimension",WorldAccess.dimension(actor.level()),"block",block,"tool",call==null?"":Warehouse.get(call,"tool","")));
+    }
     void say(ServerPlayer p, String text) {
         if (Set.of("在吗", "在么", "你好", "嗨", "hi", "hello").contains(
                 text.strip().replaceAll("[？?！!。]+$", "").toLowerCase(Locale.ROOT))) {
             AICraft.reply(p, "在。");
             return;
         }
-        if (machines.acceptNoDetail(p,text)) return;
-        String detail=machines.detailFollowup(text);
-        if (!detail.isEmpty()) { receive(p,detail,true); return; }
-        boolean machineLesson=text.strip().matches("(?is)^(注册机器|登记机器|补充机器|教你(?:操作|使用)?机器).*");
-        receive(p,machineLesson ? "玩家提供机器登记或补充资料，按 machine.teach 协议处理。玩家原话："+text : text,machineLesson);
+        if(text.strip().matches("(?is)^(注册机器|登记机器|补充机器|教你(?:操作|使用)?机器).*")){
+            AICraft.reply(p,"请按 F8，进入机器页面登记或编辑。");return;
+        }
+        receive(p,text,false);
     }
     private boolean tryQuick(ServerPlayer p,String clean){
         if(work==null&&request==null&&defense==null&&!cancellationPending()&&ledger.tasks().isEmpty()&&(ledger.goal==null||ledger.finished())
@@ -326,7 +330,7 @@ final class Partner {
         errors=0; repeats=0; delay=0; lastAttempt="";
     }
     void learn(ServerPlayer p) { receive(p,"用 skills.study 从最近的实际回执总结可复用规律，source=observed，保存为候选。",true); }
-    void teach(ServerPlayer p,String text) { receive(p,"保存本存档教学。已登记机器的操作用 machine.teach，其余用 skills.study。玩家原话："+text,true); }
+    void teach(ServerPlayer p,String text) { receive(p,"保存本存档教学。使用 skills.study，机器档案只能由玩家编辑。玩家原话："+text,true); }
     private JsonObject messageAnchor(ServerPlayer p) {
         var scene=Perception.anchor(p);
         scene.addProperty("role","speaker");
@@ -644,17 +648,6 @@ final class Partner {
                     values.addProperty("source",intent.arrival()?"arrival":"speaker");
                 var context=markContext(values,agent);
                 yield Work.immediate(()->routes.mark(body,values,context));
-            }
-            case "machine.teach" -> {
-                if (!agent || !ledger.goal.get("learning").getAsBoolean()) throw new IllegalArgumentException("请用 /aicraft teach 教授机器，或直接用 /aicraft machine 设置。");
-                tools.validateShape(tool,args.keySet());
-                yield Work.immediate(() -> machines.teach(player(), args, ledger.instruction(),
-                        ledger.goal.getAsJsonObject("messageScene").get("dimension").getAsString()));
-            }
-            case "machine.ask" -> {
-                if (!agent || !ledger.goal.get("learning").getAsBoolean()) throw new IllegalArgumentException("只在玩家教学时记录机器的待补信息。");
-                tools.validateShape(tool,args.keySet());
-                yield Work.immediate(() -> machines.ask(Tools.string(args,"id",80),Tools.string(args,"field",16)));
             }
             case "machine.run" -> {
                 tools.validateShape(tool,args.keySet());
@@ -1533,7 +1526,7 @@ final class Partner {
         String tool = data.get("tool").getAsString();
         return data.getAsJsonObject("receipt").get("state").getAsString().equals("verified")
                 && (worldAction(tool) || tool.equals("inventory.inspect") && data.has("deliveryProof")
-                    || tool.startsWith("skills.") || Set.of("machine.teach","route.mark","route.link","route.alias").contains(tool));
+                    || tool.startsWith("skills.") || Set.of("route.mark","route.link","route.alias").contains(tool));
     }
 
     private void requireLandmarkCompletion() {

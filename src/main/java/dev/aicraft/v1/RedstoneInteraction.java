@@ -61,6 +61,7 @@ final class RedstoneInteraction implements Work {
     public Receipt tick() {
         var actor=body.player();
         var world=actor.level();
+        if(MachineAccess.protectedAt(world,pos))return Receipt.blocked("请使用登记的机器操作流程");
         if (!dispatched) {
             var state=WorldAccess.state(world,pos);
             if (state==null) return Receipt.blocked("TARGET_UNAVAILABLE");

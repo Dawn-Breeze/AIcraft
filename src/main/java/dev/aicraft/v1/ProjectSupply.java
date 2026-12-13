@@ -137,22 +137,8 @@ final class ProjectSupply {
         if(c==null||!c.isEmpty()||c.getContainerSize()<27||!compatible(p,WorldAccess.item(item))){
             stalled="散货箱有变动，满盒保留在背包";return true;
         }
-        for(int i=0;i<27;i++)if(!c.canPlaceItem(i,item)||c.getMaxStackSize(item)<item.getMaxStackSize()){
-            stalled="散货箱无法容纳整盒";return true;
-        }
         for(int i=0;i<36;i++){
-            var box=pack().getItem(i);
-            if(!AssemblyStation.full(box,WorldAccess.item(item))||PortableStorage.reserved(box))continue;
-            var saved=box.copy();
-            box.remove(net.minecraft.core.component.DataComponents.CONTAINER);
-            try{
-                for(int j=0;j<27;j++)c.setItem(j,item.copyWithCount(item.getMaxStackSize()));
-                if(loose(c,item)!=27*item.getMaxStackSize())throw new IllegalStateException("散货箱写入未确认");
-            }catch(RuntimeException ex){
-                for(int j=0;j<27;j++)c.setItem(j,ItemStack.EMPTY);
-                pack().setItem(i,saved);throw ex;
-            }
-            pack().setChanged();c.setChanged();
+            if(!ProjectStock.refill(pack(),i,c,item))continue;
             desk.log("bulk.refill",Map.of("item",WorldAccess.item(item),"destination",p));
             refillDestination=null;refillBox=ItemStack.EMPTY;return true;
         }
@@ -273,7 +259,7 @@ final class ProjectSupply {
     boolean approach(Port p){
         if(actor().level()==level(p)&&close(actor(),p.pos()))return true;
         if(actor().level()==level(p)&&actor().blockPosition().distSqr(p.pos())<128*128)
-            child=new Navigation(body,p.pos(),Navigation.Mode.TOUCH,null).traversalOnly();
+            child=MachineAccess.approach(body,p.pos());
         else child=RouteTravel.toContainer(desk.routes,body,new RouteBook.Point("@project",p.dimension(),
                 WorldAccess.coords(p.pos()),null,""),null);
         moving=p;desk.log("travel",p);desk.status="前往 "+p.label();

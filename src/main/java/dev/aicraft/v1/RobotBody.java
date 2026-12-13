@@ -232,7 +232,7 @@ final class RobotBody implements Baritone.Actuator {
     }
 
     static InteractionResult use(ServerPlayer player, BlockHitResult hit, InteractionHand hand) {
-        if (PortableStorage.reserved(player.getItemInHand(hand)) || !player.level().mayInteract(player, hit.getBlockPos()))
+        if (MachineAccess.protectedAt(player.level(),hit.getBlockPos()) || MachineAccess.protectedAt(player.level(),hit.getBlockPos().relative(hit.getDirection())) || PortableStorage.reserved(player.getItemInHand(hand)) || !player.level().mayInteract(player, hit.getBlockPos()))
             return InteractionResult.FAIL;
         var result = player.gameMode.useItemOn(player, player.level(), player.getItemInHand(hand), hand, hit);
         if (result.consumesAction()) player.swing(hand, SwingAnimation.DEFAULT, true);
@@ -274,7 +274,7 @@ final class RobotBody implements Baritone.Actuator {
 
     private void mine(BlockHitResult hit) {
         BlockPos next = hit == null ? null : hit.getBlockPos();
-        if (next != null && !player.level().mayInteract(player, next)) next = null;
+        if (next != null && (MachineAccess.protectedAt(player.level(),next)||!player.level().mayInteract(player, next))) next = null;
         var state = next == null ? null : WorldAccess.state(player.level(), next);
         if (state == null || state.isAir()) next = null;
         if (java.util.Objects.equals(next, mining) && (next == null || state == miningState)) {

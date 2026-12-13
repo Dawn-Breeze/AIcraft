@@ -50,7 +50,7 @@ public final class StockIndex {
         generation++;areas.clear();cells.clear();disk.clear();pending.clear();dirty.clear();failed.clear();rotation.clear();changes.clear();cache=null;
         for(var entry:d.machines.projectMachines().entrySet()){
             var m=entry.getValue();String name=get(m,"name",entry.getKey());
-            for(var z:zones(m))add(name,z,entry.getKey());
+            for(var z:zones(m))if(!z.role.equals("保护范围"))add(name,z,entry.getKey());
             for(String k:List.of("supplies","products"))if(m.has(k)&&m.get(k).isJsonObject()){
                 var a=m.getAsJsonObject(k);var z=new Zone();z.dimension=get(a,"dimension","");
                 z.a=xyz(Tools.position(a,"min"));z.b=xyz(Tools.position(a,"max"));z.role=z.name=k.equals("products")?"成品":"运行补充";add(name,z);

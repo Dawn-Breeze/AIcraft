@@ -73,7 +73,7 @@ final class Perception {
             if (action.has("entities")) for (var id : action.getAsJsonArray("entities")) {
                 var entity = actor.level().getEntityInAnyDimension(UUID.fromString(id.getAsString()));
                 if (entity instanceof net.minecraft.world.Container container && entity.level()==actor.level()
-                        && actor.isWithinEntityInteractionRange(entity,0)) {
+                        && MachineAccess.point(actor.level(),entity.blockPosition(),"read") && actor.isWithinEntityInteractionRange(entity,0)) {
                     observations.add(AICraft.JSON.toJsonTree(Map.of("entity",id,"inventory",WorldAccess.inventory(actor.level(),container))));
                 } else covered=false;
             }

@@ -75,7 +75,7 @@ final class SupplyScope {
         var level=MachineFiles.level(d.server,p.dimension());
         if(level==null)return false;
         for(var pos:parts(level,p.pos())){
-            if(!allows(p.dimension(),pos))return false;
+            if(!MachineAccess.point(level,pos,"take")||!allows(p.dimension(),pos))return false;
             if(d.order.sites(d).stream().anyMatch(s->atPos(s,p.dimension(),pos)))return false;
             if(d.plan!=null&&d.plan.spec.dimension().equals(p.dimension())&&d.plan.cells.containsKey(PrintBlueprint.key(pos)))return false;
             for(var port:d.config.ports)if(atPos(port,p.dimension(),pos)&&!bind(d,port).equals(p))return false;
@@ -85,7 +85,7 @@ final class SupplyScope {
             }
             var be=level.getBlockEntity(pos);
             if(be instanceof BaseContainerBlockEntity b&&b.isLocked()||be instanceof RandomizableContainerBlockEntity r&&r.getLootTable()!=null)return false;
-            if(!p.machine().isEmpty()&&d.machines.zones(p.machine()).stream().anyMatch(z->z.dimension.equals(p.dimension())&&z.has(pos)&&!z.source()))return false;
+            if(!p.machine().isEmpty()&&d.machines.zones(p.machine()).stream().anyMatch(z->z.dimension.equals(p.dimension())&&z.has(pos)&&!z.role.equals("保护范围")&&!z.source()))return false;
             if(!registered){
                 if(p.furnace()){
                     if(!level.getBlockState(pos).is(Blocks.FURNACE)||!d.machines.projectZone(p.dimension(),pos,"supplies").isEmpty())return false;

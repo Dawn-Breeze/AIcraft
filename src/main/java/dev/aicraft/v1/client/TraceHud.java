@@ -1,6 +1,7 @@
 package dev.aicraft.v1.client;
 
 import dev.aicraft.v1.SessionFeed;
+import dev.aicraft.v1.DisplaySettings;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -26,22 +27,39 @@ public final class TraceHud implements HudElement {
         boolean activity=dev.aicraft.v1.DisplaySettings.enabled("activity")&&feed.available();
         var tasks=activity?feed.tasks():java.util.List.<SessionFeed.Task>of();
         var current=!tasks.isEmpty()&&tasks.getFirst().current()?tasks.getFirst():null;
-        var status=activity?statusLines(feed):java.util.List.<StatusLine>of();
+        var status=activity&&DisplaySettings.enabled("machines")?statusLines(feed):java.util.List.<StatusLine>of();
         var latest=activity&&!feed.events().isEmpty()?feed.events().getLast():null;
         if(project==null&&tasks.isEmpty()&&status.isEmpty()&&latest==null)return;
-        int w=Math.clamp(graphics.guiWidth()/3,143,226),x=graphics.guiWidth()-w-7,y=7;
+        float scale=Math.clamp(DisplaySettings.number("scale",100),75,125)/100f;
+        int width=(int)(graphics.guiWidth()/scale);
+        int w=Math.clamp(width/3,158,235),x=DisplaySettings.enabled("right")?width-w-7:7,y=7;
+        var waiting=tasks.stream().filter(t->t.state().equals("waiting_input")).toList();
+        var q=tasks.stream().filter(t->!t.current()&&!t.state().equals("waiting_input")&&!t.state().equals("paused")).toList();
+        int rows=DisplaySettings.enabled("expanded")?Math.min(q.size(),Math.clamp(DisplaySettings.number("rows",3),1,6)):0;
+        String progress=current!=null&&DisplaySettings.enabled("operation")?SessionFeed.progress():"";
+        graphics.pose().pushMatrix();graphics.pose().scale(scale,scale);
         int h=17+(project==null?0:project.total()>0?31:22)+(current==null?0:11)+status.size()*11;
         boolean event=latest!=null&&project==null&&status.isEmpty();
         if(event)h+=11;
+        h+=(progress.isBlank()?0:11)+(waiting.isEmpty()?0:11);
+        rows=Math.min(rows,Math.max(0,((int)(graphics.guiHeight()/scale)-h-15)/11));
+        h+=rows*11;
         int accent=project!=null&&project.warning()?0xffffc779:ACCENT;
-        graphics.fill(x,y,x+w,y+h,0xe30d1c24);
+        graphics.fill(x,y,x+w,y+h,DisplaySettings.enabled("opaque")?0xe30d1c24:0x970d1c24);
         graphics.fill(x,y,x+w,y+14,0xee19323c);
         graphics.fill(x,y,x+2,y+h,accent);
         line(graphics,client.font,"AICraft",x+7,y+3,50,accent);
-        String task=(current==null?"":state(current.state()))+(tasks.size()>(current==null?0:1)?" · 排队 "+(tasks.size()-(current==null?0:1)):"");
+        String task=(current==null?"":state(current.state()))+(q.isEmpty()?"":" · 排队 "+q.size());
         if(task.isEmpty())task=project==null?"动态":"工程";
         line(graphics,client.font,task,x+Math.max(50,w-6-client.font.width(task)),y+3,w-55,MUTED);
         y+=16;
+        if(current!=null){line(graphics,client.font,"▶ "+current.instruction(),x+7,y,w-13,TEXT);y+=11;}
+        if(!progress.isBlank()){line(graphics,client.font,progress,x+7,y,w-13,ACCENT);y+=11;}
+        for(int i=0;i<rows;i++){
+            var t=q.get(i);
+            line(graphics,client.font,(i==0?"下一项  ":String.format("%02d  ",i+1))+t.instruction(),x+7,y,w-13,t.state().equals("urgent")?ACCENT:MUTED);y+=11;
+        }
+        if(!waiting.isEmpty()){line(graphics,client.font,"待回复 "+waiting.size()+"  "+waiting.getFirst().instruction(),x+7,y,w-13,0xffffca79);y+=11;}
         if(project!=null){
             String count=project.counter()+(project.rate()>0?"  "+project.rate()+" 格/s":"");
             int n=Math.min(w/2,client.font.width(count));
@@ -55,9 +73,10 @@ public final class TraceHud implements HudElement {
                 y+=9;
             }
         }
-        if(current!=null){line(graphics,client.font,current.instruction(),x+7,y,w-13,TEXT);y+=11;}
+
         if(event)line(graphics,client.font,latest.text(),x+7,y,w-13,color(latest));
         for(var row:status){line(graphics,client.font,row.text(),x+7,y,w-13,row.color());y+=11;}
+        graphics.pose().popMatrix();
     }
 
     record StatusLine(String text,int color) {}

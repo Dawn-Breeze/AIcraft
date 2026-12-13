@@ -56,6 +56,7 @@ final class WorldAccess {
         result.put("position", coords(pos));
         result.put("dimension", dimension(world));
         result.put("gameTime", world.getGameTime());
+        if(!MachineAccess.permitted(world,pos,"read")){result.put("protected",true);return result;}
         var state = state(world, pos);
         result.put("loaded", state != null);
         if (state != null) {
@@ -362,7 +363,7 @@ final class WorldAccess {
             boolean unknown = false;
             Map<String, Integer> items = Map.of();
             if (containers) {
-                if (!state.hasBlockEntity() || !(chunk.getBlockEntity(pos) instanceof Container inventory)) return;
+                if (!state.hasBlockEntity() || !MachineAccess.permitted(world,pos,"read") || !(chunk.getBlockEntity(pos) instanceof Container inventory)) return;
                 if (inventory instanceof RandomizableContainerBlockEntity random && random.getLootTable() != null) {
                     unknownInventories++;
                     if (filterItems) return;

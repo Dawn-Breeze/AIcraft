@@ -155,7 +155,7 @@ final class RobotSupplies {
         final RobotBody body;final boolean force;
         final List<Entry> entries=zones();
         final Set<String> failed=new HashSet<>();
-        Work travel;String traveling="";
+        Work travel;String traveling="";MachineDeposit deposit;String depositKey;
         boolean clearing;int changes;
         Service(RobotBody b,boolean f){body=b;force=f;}
         ServerPlayer p(){return body.player();}
@@ -201,6 +201,17 @@ final class RobotSupplies {
                 if(!z.role.equals("存入")||!(name==null?z.priority>0:z.name.equals(name))||!z.accepts(plain))continue;
                 var level=MachineFiles.level(d.server,z.dimension);
                 if(level==null)continue;
+                if(z.method.equals("实体容器")||z.triggers()){
+                    depositKey=e.id+"/"+z.name;
+                    if(failed.contains(depositKey))continue;
+                    if(bundled(s)&&s.getCount()>1){
+                        int free=inv.getFreeSlot();if(free<0)continue;
+                        put(inv,free,s,1);put(inv,slot,s,s.getCount()-1);
+                        slot=free;s=inv.getItem(slot);
+                    }
+                    deposit=new MachineDeposit(d,body,e.id,z.name,WorldAccess.item(s),box?1:s.getCount(),false,slot);
+                    return true;
+                }
                 if(!z.method.equals("容器")){
                     if(!approach(z,pos(z.stand),true,true)){if(travel!=null)return true;continue;}
                     var target=pos(z.look);
@@ -227,6 +238,15 @@ final class RobotSupplies {
             return false;
         }
         @Override public Receipt tick(){
+            if(deposit!=null){
+                var r=deposit.tick();if(r==null)return null;
+                deposit.cancel();deposit=null;
+                if(!r.state().equals("verified")){
+                    if(r.state().equals("partial"))return r;
+                    failed.add(depositKey);
+                }else changes++;
+                return null;
+            }
             if(travel!=null){
                 var r=travel.tick();if(r==null)return null;travel.cancel();travel=null;
                 if(!r.state().equals("verified"))failed.add(traveling);
@@ -257,8 +277,8 @@ final class RobotSupplies {
             return Receipt.verified(progress());
         }
         final Set<String> resuming=new HashSet<>(),required=new HashSet<>();
-        public void cancel(){if(travel!=null)travel.cancel();}
-        public boolean allowsTransit(String dim){return travel!=null&&travel.allowsTransit(dim);}
+        public void cancel(){if(deposit!=null)deposit.cancel();if (travel!=null)travel.cancel();}
+        public boolean allowsTransit(String dim){return deposit!=null&&deposit.allowsTransit(dim)||travel!=null&&travel.allowsTransit(dim);}
         public Object progress(){return Map.of("status",message,"changes",changes);}
     }
 }

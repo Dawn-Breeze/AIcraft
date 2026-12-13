@@ -162,7 +162,7 @@ final class ContainerWork implements Work {
         this.entityId = entityId;
         this.move = move;
         this.slots = slots;
-        this.navigation = position == null ? null : new Navigation(body, position, Navigation.Mode.TOUCH, null);
+        this.navigation = position == null ? null : MachineAccess.approach(body,position);
     }
 
     static Work inspect(RobotBody body, BlockPos position, UUID entityId) {
@@ -190,17 +190,22 @@ final class ContainerWork implements Work {
     @Override public Receipt tick() {
         var actor = body.player();
         var world = actor.level();
-        if (position != null && !actor.isWithinBlockInteractionRange(position, 0)) {
+        String mode=slots!=null?"configure":move==null?"read":move.fromPack()?(move.toPack()?"read":"put"):(move.toPack()?"take":"configure");
+        if(position!=null&&!MachineAccess.permitted(world,position,mode))return Receipt.blocked("MACHINE_ZONE_FORBIDDEN");
+        if (position != null && !MachineAccess.close(actor,position)) {
             var approach = navigation.tick();
             if (approach == null || !approach.state().equals("verified")) return approach;
         }
         var target = resolve(world, actor,position,entityId,true);
         if (target.error != null) return Receipt.blocked(target.error, target.anchor == null ? Map.of() : Map.of("position", WorldAccess.coords(target.anchor)));
-        if (move == null && slots == null && hasUnopenedLoot(world,target))
+        if(entityId!=null&&!MachineAccess.point(world,target.anchor,mode))return Receipt.blocked("MACHINE_ZONE_FORBIDDEN");
+        if (hasUnopenedLoot(world,target))
             return Receipt.blocked("UNOPENED_LOOT", Map.of("position",WorldAccess.coords(target.anchor),
                     "dimension",WorldAccess.dimension(world),"kind",target.kind,"inventoryKnown",false));
         if (slots != null) return configure(world, target);
         if (move == null) return Receipt.verified(snapshot(world, target));
+        if(move.portable()&&move.from()==null&&move.to()==null&&move.amount()>1&&(move.item()!=null||move.components()!=null))
+            return batch(world,target,actor);
         return transfer(world, target, actor);
     }
 
@@ -227,6 +232,9 @@ final class ContainerWork implements Work {
         if (error == null && hasUnopenedLoot(world, target)) error = "UNOPENED_LOOT";
         if (error != null) return new Storage(null, List.of(), Set.of(), null, error);
         var first = (BoundStorage)world.getBlockEntity(pos);
+        var barrel=Warehouse.partner(world,pos);
+        if(barrel!=null&&world.getBlockEntity(barrel) instanceof Container otherBarrel)
+            return new Storage(target.container,List.of(first,(BoundStorage)otherBarrel),Set.of(pos,barrel),target.kind+"/"+barrel,null);
         if (!target.doubled) return new Storage(target.container, List.of(first), Set.of(pos), target.kind, null);
         var state = world.getBlockState(pos);
         var other = pos.relative(ChestBlock.getConnectedDirection(state));
@@ -249,6 +257,7 @@ final class ContainerWork implements Work {
 
     private static Target resolve(ServerLevel world, ServerPlayer actor,BlockPos position,UUID entityId,boolean requireReach) {
         if (position != null) {
+            if(!MachineAccess.permitted(world,position,"read"))return Target.error("MACHINE_ZONE_FORBIDDEN");
             if (!world.isLoaded(position)) return Target.error("TARGET_UNLOADED");
             BlockState state = world.getBlockState(position);
             BlockEntity entity = world.getBlockEntity(position);
@@ -265,6 +274,11 @@ final class ContainerWork implements Work {
                     doubled = true;
                 }
             }
+            var pair=Warehouse.partner(world,position);
+            if(pair!=null&&world.getBlockEntity(pair) instanceof Container other){
+                if(!Warehouse.safe(other))return Target.error("UNOPENED_LOOT");
+                container=new CompoundContainer(container,other);
+            }
             CrafterBlockEntity crafter = entity instanceof CrafterBlockEntity found ? found : null;
             return new Target(container, WorldAccess.id(state), position, null, doubled, crafter, null);
         }
@@ -272,6 +286,7 @@ final class ContainerWork implements Work {
             Entity found = world.getEntityInAnyDimension(entityId);
             if (found == null) return Target.error("ENTITY_NOT_FOUND");
             if (found.level() != world) return Target.error("ENTITY_WRONG_DIMENSION");
+            if(!MachineAccess.point(world,found.blockPosition(),"read"))return Target.error("MACHINE_ZONE_FORBIDDEN");
             if (!(found instanceof Container container)) return Target.error("NOT_A_CONTAINER");
             if (requireReach && !actor.isWithinEntityInteractionRange(found, 0)) return Target.error("ENTITY_OUT_OF_RANGE");
             String kind = BuiltInRegistries.ENTITY_TYPE.getKey(found.getType()).toString();
@@ -366,6 +381,34 @@ final class ContainerWork implements Work {
         return verified ? Receipt.verified(evidence) : Receipt.blocked("CONFIGURE_NOT_VERIFIED", evidence);
     }
 
+    private Receipt batch(ServerLevel world,Target target,ServerPlayer actor){
+        int n=0,writes=0;
+        var bags=PortableStorage.bags(actor);
+        var from=move.fromPack()?bags:List.of(target.container);
+        var to=move.toPack()?bags:List.of(target.container);
+        var evidence=new LinkedHashMap<String,Object>();
+        evidence.put("position",WorldAccess.coords(target.anchor));
+        evidence.put("kind",target.kind);
+        for(Container src:from)for(int i=0;i<ProjectStock.limit(src)&&n<move.amount();i++){
+            var s=src.getItem(i);
+            if(s.isEmpty()||PortableStorage.reserved(s)||!MachineAccess.accepts(world,target.anchor,s,move.fromPack())||src==actor.getInventory()&&body.cargoSlot().test(i)
+                    ||move.item()!=null&&!move.item().equals(WorldAccess.item(s))||!ItemFacts.matches(world,s,move.components()))continue;
+            for(Container dst:to)for(int j=0;j<ProjectStock.limit(dst)&&n<move.amount()&&!src.getItem(i).isEmpty();j++){
+                if(dst==actor.getInventory()&&body.cargoSlot().test(j)||dst instanceof CrafterBlockEntity crafter&&crafter.isSlotDisabled(j))continue;
+                var present=dst.getItem(j);
+                if(!present.isEmpty()&&!ItemStack.isSameItemSameComponents(present,s)||!dst.canPlaceItem(j,s))continue;
+                int cnt=Math.min(move.amount()-n,Math.min(src.getItem(i).getCount(),PortableStorage.capacity(dst,present,s)));
+                if(cnt<1)continue;
+                var r=shift(actor,new PortableStorage.Slot(src,i,move.fromPack()?"pack":"world"),
+                    new PortableStorage.Slot(dst,j,move.toPack()?"pack":"world"),cnt,evidence);
+                if(!r.state().equals("verified"))return r;
+                n+=cnt;writes++;
+            }
+        }
+        evidence.put("requested",move.amount());evidence.put("moved",n);evidence.put("removed",n);evidence.put("writes",writes);
+        return n==move.amount()?Receipt.verified(evidence):n==0?Receipt.blocked("NO_MATCH_OR_CAPACITY",evidence):Receipt.partial("PARTIAL_TRANSFER",evidence);
+    }
+
     private Receipt transfer(ServerLevel world, Target target, ServerPlayer actor) {
         Container container = target.container;
         int size = container.getContainerSize();
@@ -386,8 +429,10 @@ final class ContainerWork implements Work {
             if (stored != null) sourceSlot = stored;
         }
         if (sourceSlot == null) return Receipt.blocked("SOURCE_SLOT_NOT_FOUND", Map.of("side", move.fromPack() ? "backpack" : target.kind));
+        if(sourceSlot.container()==inventory&&body.cargoSlot().test(from))return Receipt.blocked("TRANSFER_CARGO_RESERVED");
         ItemStack source = sourceSlot.stack();
         if (source.isEmpty()) return Receipt.blocked("SOURCE_EMPTY", Map.of("slot", from, "side", move.fromPack() ? "backpack" : target.kind));
+        if(!(move.toPack()&&move.fromPack())&&!MachineAccess.accepts(world,target.anchor,source,move.fromPack()))return Receipt.blocked("MACHINE_ZONE_FORBIDDEN");
         if (!move.toPack() && PortableStorage.reserved(source)) return Receipt.blocked("PORTABLE_GEAR_PROTECTED");
         if (move.item != null && !move.item.equals(WorldAccess.item(source))) {
             return Receipt.blocked("SOURCE_ITEM_MISMATCH", Map.of("source", ItemFacts.stack(world, source)));
@@ -407,6 +452,7 @@ final class ContainerWork implements Work {
         if (destinationSlot == null && expansion != null && move.toPack() && move.to() == null)
             destinationSlot = expansion.destination(actor,source,move.amount());
         if (destinationSlot == null) return Receipt.blocked("DESTINATION_SLOT_NOT_FOUND", Map.of("side", move.toPack() ? "backpack" : target.kind));
+        if(destinationSlot.container()==inventory&&body.cargoSlot().test(to))return Receipt.blocked("TRANSFER_CARGO_RESERVED");
         if (sourceSlot.equals(destinationSlot)) return Receipt.blocked("SLOT_INVALID", Map.of("slot", from));
         if (!move.toPack() && target.crafter != null && target.crafter.isSlotDisabled(to)) {
             return Receipt.blocked("SLOT_DISABLED", Map.of("slot", to, "disabledSlots", disabledSlots(target.crafter)));

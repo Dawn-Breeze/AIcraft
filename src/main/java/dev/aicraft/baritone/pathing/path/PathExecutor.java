@@ -194,6 +194,9 @@ public class PathExecutor implements IPathExecutor, Helper {
                 return true;
             }
         }
+        if(!dev.aicraft.v1.MachineAccess.path(ctx.world(),movement.getDest())){
+            cancel("MACHINE_PLATFORM_REQUIRED");return true;
+        }
         if (!bsi.worldContainsLoadedChunk(movement.getDest().x, movement.getDest().z)) {
             cancel("GOAL_UNLOADED");
             return true;

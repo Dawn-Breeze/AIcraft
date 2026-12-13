@@ -40,6 +40,7 @@ public final class AICraftClient implements ClientModInitializer {
                 "key.aicraft.projects",InputConstants.Type.KEYBOARD,InputConstants.KEY_F8,category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             dev.aicraft.v1.LivePlacements.tick(client.level==null?null:client.level.dimension().identifier().toString());
+            dev.aicraft.v1.ControlScreen.checkRecording(client);
             while(projects.consumeClick())dev.aicraft.v1.ControlScreen.open();
             while (toggle.consumeClick()) TraceHud.toggle();
         });

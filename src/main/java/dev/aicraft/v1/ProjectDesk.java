@@ -113,7 +113,11 @@ final class ProjectDesk {
         logistics=new RobotSupplies(root,this);
         tools.register("stock.query","按物品 ID 查询登记库存，区分实时出口和库存总量。含快照、待刷新或未读时需现场核实。","item","offset",
                 (robot,args)->Work.immediate(()->stock.query(itemId(Tools.string(args,"item",128)),args.has("offset")?Tools.integer(args.get("offset"),"offset",0,100):0)));
-        tools.register("machine.feed","从背包向指定机器区域投料或运行补充，zone 为区域名，按包装用件或满盒计，amount 省略时运行补充按目标值。","id zone item","amount",
+        tools.register("machine.deposit","向指定机器的存入入口交付背包物品，按入口配置操作容器、矿车、按钮或投递。form=full_box 时 item 是盒内物品 ID，amount 按盒。","id zone item amount","form",
+            (robot,args)->new MachineDeposit(this,robot,args));
+        tools.register("machine.withdraw","优先用此工具从登记的机器出口批量取货，禁止自行搜索内部容器。id 为机器名称或 ID，form=full_box 表示标准满盒，默认散货，amount 为盒数或件数。","id item amount","form",
+            (robot,args)->new MachineWithdraw(this,robot,Tools.string(args,"id",80),tools.knowledge.itemId(Tools.string(args,"item",128)),"full_box".equals(Warehouse.get(args,"form","")),Tools.integer(args.get("amount"),"amount",1,100000)));
+        tools.register("machine.feed","优先使用背包，缺料时按配置顺序从登记出口取货，向指定机器区域投料或运行补充，zone 为区域名，按包装用件或满盒计，amount 省略时运行补充按目标值。","id zone item","amount",
                 (robot,args)->new MachineFeed(this,robot,args));
         tools.register("pack.unbundle","从机器人堆叠空盒拆出一只，需一个空槽。","","",(robot,args)->Work.immediate(()->
                 RobotSupplies.splitOne(robot.player())?Work.Receipt.verified("已拆出一个空盒"):Work.Receipt.blocked("没有堆叠空盒或背包已满")));
@@ -300,7 +304,7 @@ final class ProjectDesk {
                 if(ProjectWork.matches(actual,c.state()))deduct(c.item(),c.units());
                 else if(actual.is(c.state().getBlock())&&actual.getBlock() instanceof SlabBlock&&c.units()==2)deduct(c.item(),1);
                 var f=plan.fills.get(k);
-                if(f==null||!(world.getBlockEntity(p) instanceof net.minecraft.world.Container bin))continue;
+                if(f==null||!MachineAccess.permitted(world,p,"read")||!(world.getBlockEntity(p) instanceof net.minecraft.world.Container bin))continue;
                 if(bin instanceof net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity loot&&loot.getLootTable()!=null)continue;
                 for(var e:f.slots().entrySet())if(e.getKey()<bin.getContainerSize()){
                     var stack=bin.getItem(e.getKey());

@@ -105,9 +105,9 @@ final class Tools {
                 });
         register(TransferWork.TOOL, "在普通箱子、陷阱箱或木桶间定量搬运。from、to 为 [x,y,z]，可分别加 fromDimension、toDimension，缺省为机器人当前维度。主世界和下界可用已知门往返，末地支持同维度搬运。amount 为总数量（1..100000）。指定 item 或 components；作业核对交付，支持暂停和恢复。只有该搬运就是完整委托才传 finishGoal=true。",
                 "from to amount", "fromDimension toDimension item components finishGoal", (body,args) -> { throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK"); });
-        register("inventory.take", "从容器取物品到背包。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时按 item 和可选 components 自动挑来源槽；也可以是 {row,column}，合成器按 3x3、箱子按 9 列解释。背包自动找同物品且组件相同的可叠加槽，否则第一个可用空槽。amount 1..64，item 指定物品 ID",
+        register("inventory.take", "从容器取物品到背包。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时按 item 和可选 components 自动挑来源槽；也可以是 {row,column}，合成器按 3x3、箱子按 9 列解释。背包自动找同物品且组件相同的可叠加槽，否则第一个可用空槽。amount 1..100000，自动跨槽，item 指定物品 ID",
                 "amount", "pos entity slot item components", Tools::take);
-        register("inventory.put", "把背包物品放进容器。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时自动挑第一个可放位置（跳过合成器禁用槽）；也可以是 {row,column}。来源自动挑匹配 item 和可选 components 的背包槽。放进被禁用的合成器槽会返回 SLOT_DISABLED。amount 1..64，item 建议指定",
+        register("inventory.put", "把背包物品放进容器。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时自动挑第一个可放位置（跳过合成器禁用槽）；也可以是 {row,column}。来源自动挑匹配 item 和可选 components 的背包槽。放进被禁用的合成器槽会返回 SLOT_DISABLED。amount 1..100000，自动跨槽，item 建议指定",
                 "amount", "pos entity slot item components", Tools::put);
         register("inventory.move", "精确移动一个槽的指定数量。from/to 为零基槽、容器角色名或从一开始的 {row,column}（合成器 3x3、箱子 9 列、熔炉 3 槽一格），fromPack/toPack 布尔。背包快捷栏 0..8、主栏 9..35（行列按 9 列解释）。容器槽按 kind/roles 解释，双箱视为一个 54 槽容器。pos=[x,y,z] 或 entity=UUID。item 和 components 可核验来源",
                 "from to fromPack toPack amount", "pos entity item components", Tools::move);
@@ -331,13 +331,13 @@ final class Tools {
     private static Work take(RobotBody body, JsonObject args) {
         var target = containerTarget(args);
         return ContainerWork.take(body, target.position(), target.entity(), args.get("slot"),
-                integer(args.get("amount"), "amount", 1, 64), optionalId(args, "item"), components(args));
+                integer(args.get("amount"), "amount", 1, 100000), optionalId(args, "item"), components(args));
     }
 
     private static Work put(RobotBody body, JsonObject args) {
         var target = containerTarget(args);
         return ContainerWork.put(body, target.position(), target.entity(), args.get("slot"),
-                integer(args.get("amount"), "amount", 1, 64), optionalId(args, "item"), components(args));
+                integer(args.get("amount"), "amount", 1, 100000), optionalId(args, "item"), components(args));
     }
 
     private static Work configure(RobotBody body, JsonObject args) {

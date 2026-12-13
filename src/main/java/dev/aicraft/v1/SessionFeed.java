@@ -32,7 +32,10 @@ public final class SessionFeed {
         revision++;
     }
 
-    static synchronized void goal(List<Task> rows) {
+    private static volatile String progress="";
+    public static String progress(){return progress;}
+    static synchronized void goal(List<Task> rows,String text) {
+        progress=text;
         available = true;
         tasks = List.copyOf(rows);
         revision++;
@@ -60,7 +63,7 @@ public final class SessionFeed {
     }
 
     static synchronized void clear() {
-        events.clear();
+        events.clear();progress="";
         available = false;
         tasks = List.of();
         machines = List.of();

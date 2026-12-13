@@ -56,7 +56,7 @@ final class ProjectStock {
         return new Count(loose,full,partial);
     }
     static Container at(ServerLevel world,BlockPos p){
-        if(world==null||WorldAccess.state(world,p)==null)return null;
+        if(world==null||WorldAccess.state(world,p)==null||!MachineAccess.permitted(world,p,"read"))return null;
         var be=world.getBlockEntity(p);
         if(be instanceof RandomizableContainerBlockEntity r&&r.getLootTable()!=null)return null;
         if(be instanceof ChestBlockEntity)return ContainerWork.storage(world,p).container();
@@ -73,7 +73,7 @@ final class ProjectStock {
         return null;
     }
     static boolean close(ServerPlayer actor,BlockPos p){
-        return actor.level().mayInteract(actor,p)&&new AABB(p).distanceToSqr(actor.getEyePosition())<=Math.pow(actor.blockInteractionRange(),2);
+        return MachineAccess.close(actor,p);
     }
     static int spaceSlot(Container c,ItemStack stack){
         int empty=-1;
@@ -84,6 +84,23 @@ final class ProjectStock {
             if(same(s,stack)&&s.getCount()<Math.min(s.getMaxStackSize(),c.getMaxStackSize(stack)))return i;
         }
         return empty;
+    }
+    static boolean refill(Container pack,int slot,Container dest,ItemStack item){
+        if(!dest.isEmpty()||dest.getContainerSize()<27)return false;
+        var box=pack.getItem(slot);
+        if(!AssemblyStation.full(box,WorldAccess.item(item))||PortableStorage.reserved(box)||box.getCount()!=1)return false;
+        for(int i=0;i<27;i++)if(!dest.canPlaceItem(i,item)||dest.getMaxStackSize(item)<item.getMaxStackSize())return false;
+        var saved=box.copy();
+        var empty=box.copy();empty.remove(DataComponents.CONTAINER);
+        pack.setItem(slot,empty);
+        try{
+            for(int j=0;j<27;j++)dest.setItem(j,item.copyWithCount(item.getMaxStackSize()));
+            if(loose(dest,item)!=27*item.getMaxStackSize())throw new IllegalStateException("散货箱写入未确认");
+        }catch(RuntimeException ex){
+            for(int j=0;j<27;j++)dest.setItem(j,ItemStack.EMPTY);
+            pack.setItem(slot,saved);throw ex;
+        }
+        pack.setChanged();dest.setChanged();return true;
     }
     static int move(Container src,int from,Container dst,int to,int max){
         if(src==dst||from<0||to<0||max<=0)return 0;
@@ -186,6 +203,7 @@ final class ProjectStock {
                 boolean pulled=d==Direction.UP&&world.getBlockState(dest).is(Blocks.HOPPER)
                         && (state.getBlock() instanceof ChestBlock||state.is(Blocks.BARREL)||state.getBlock() instanceof ShulkerBoxBlock);
                 if(!into&&!pulled)continue;
+                if(!MachineAccess.permitted(world,p,"read")){uncertain=true;continue;}
                 var below=WorldAccess.state(world,p.below());
                 if(below==null||below.is(Blocks.HOPPER)&&!p.below().equals(dest)){uncertain=true;continue;}
                 if(!(world.getBlockEntity(p) instanceof Container c)

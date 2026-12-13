@@ -42,6 +42,7 @@ final class GoalLedger {
         if (transfer == null) return false;
         var pending = transfer.getAsJsonObject("pending");
         return transfer.has("carry") && transfer.has("carrySlot") && transfer.get("carrySlot").getAsInt() == slot
+                || transfer.has("extraCargo") && transfer.getAsJsonObject("extraCargo").has(Integer.toString(slot))
                 || pending != null && pending.get("packSlot").getAsInt() == slot;
     }
     private JsonObject activeTransfer() { return goal == null || finished() ? null : goal.getAsJsonObject("transfer"); }
@@ -226,7 +227,14 @@ final class GoalLedger {
         return Map.of("id",t.get("id").getAsString(),"instruction",t.get("instruction").getAsString(),"state",t.get("state").getAsString());
     }
     String instruction() { return goal.get("instruction").getAsString(); }
-    void state(String state) { goal.addProperty("state",state); save(); }
+    final java.util.ArrayDeque<String> recent=new java.util.ArrayDeque<>();
+    void state(String state) {
+        if(state.equals("complete")&&!finished()){
+            recent.addFirst(instruction());
+            if(recent.size()>12)recent.removeLast();
+        }
+        goal.addProperty("state",state);save();
+    }
 
     /** Commit a state transition before the caller proceeds with its effects. */
     void save() {
@@ -286,7 +294,35 @@ final class GoalLedger {
         var rows=new ArrayList<SessionFeed.Task>();
         if (currentVisible()) rows.add(feedTask(goal,true));
         orderedBacklog().forEach(task->rows.add(feedTask(task,false)));
-        SessionFeed.goal(rows);
+        SessionFeed.goal(rows,progress());
+    }
+    String progress(){
+        if(!currentVisible())return "";
+        var tr=activeTransfer();
+        if(tr!=null){
+            int count=0;
+            if(tr.has("carry"))count=tr.getAsJsonObject("carry").get("count").getAsInt();
+            if(tr.has("extraCargo"))for(var e:tr.getAsJsonObject("extraCargo").entrySet())count+=e.getValue().getAsJsonObject().get("count").getAsInt();
+            return "已交付 "+tr.get("delivered")+" / "+tr.get("amount")+"   ·   在途 "+count;
+        }
+        if(!goal.has("action"))return state().equals("active")?"正在规划或等待调度":"";
+        var a=goal.getAsJsonObject("action");String tool=Warehouse.get(a,"tool","");
+        var label=switch(tool){
+            case "inventory.take","machine.withdraw"->"取货";
+            case "inventory.put"->"存入物品";
+            case "machine.feed"->"补充机器物资";
+            case "machine.run"->"操作机器";
+            case "route.go","travel.go"->"前往目的地";
+            case "mine.prospect"->"采集资源";
+            case "craft.execute"->"批量合成";
+            default->tool;
+        };
+        if(a.has("progress")&&a.get("progress").isJsonObject()){
+            var p=a.getAsJsonObject("progress");
+            for(String k:List.of("taken","delivered","done","collected","crafted","completed"))
+                if(p.has(k)&&p.get(k).isJsonPrimitive())return label+"    "+p.get(k).getAsString()+" / "+List.of("goal","amount","target","total").stream().filter(key->p.has(key)&&p.get(key).isJsonPrimitive()).map(key->p.get(key).getAsString()).findFirst().orElse("?");
+        }
+        return label;
     }
     private static SessionFeed.Task feedTask(JsonObject task,boolean current) {
         return new SessionFeed.Task(task.get("id").getAsString(),task.get("instruction").getAsString(),

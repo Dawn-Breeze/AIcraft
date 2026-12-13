@@ -17,6 +17,13 @@ public final class DisplaySettings {
         return setting!=null&&setting.isJsonPrimitive()&&setting.getAsJsonPrimitive().isBoolean()
                 ?setting.getAsBoolean():true;
     }
+    public static int number(String key,int fallback){
+        try{return preferences.get(key).getAsInt();}catch(RuntimeException ex){return fallback;}
+    }
+    public static void numberSet(String key,int n){
+        var next=preferences.deepCopy();next.addProperty(key,n);
+        MachineFiles.write(FILE,next);preferences=next;
+    }
     public static void toggle(String key){
         var next=preferences.deepCopy();
         next.addProperty(key,!enabled(key));

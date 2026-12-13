@@ -45,6 +45,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed.' }
     & (Join-Path $JavaHome 'bin/jar.exe') --create --file (Join-Path $stage "$name.jar") -C $classes . -C $resources .
     if ($LASTEXITCODE -ne 0) { throw 'JAR creation failed.' }
+    $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $stage "$name.jar"))
+    try {
+        $wiki = $archive.GetEntry('aicraft/aicraft-wiki-26.3.json.gz')
+        if (!$wiki -or !$wiki.Length) { throw 'Missing bundled Wiki in release JAR.' }
+        $sourceWiki = Join-Path $resources $wiki.FullName
+        $stream = $wiki.Open()
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+            if ($digest -ne (Get-FileHash -LiteralPath $sourceWiki -Algorithm SHA256).Hash) {
+                throw 'Bundled Wiki checksum mismatch.'
+            }
+        } finally { $sha.Dispose(); $stream.Dispose() }
+        Write-Output "Bundled Wiki verified ($($wiki.Length) bytes)"
+    } finally { $archive.Dispose() }
     $regressionSources = Join-Path $stage 'sources/regression'
     New-Item -ItemType Directory -Path $regressionSources -Force | Out-Null
     foreach ($entry in @('java', 'resources', 'scenes', 'kits', 'README.md', 'run.py', 'run_client.py', 'run_planner_suite.ps1',

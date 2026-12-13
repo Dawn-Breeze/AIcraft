@@ -26,6 +26,10 @@ final class MachineRuntime {
     private static final int ALERT_INTERVAL = 600;
     private static final int MAX_STEPS = 24;
     private final MinecraftServer server;
+    java.util.function.Supplier<RobotBody> body=()->null;
+    ProjectDesk desk;
+    static boolean remote(JsonObject m){return "允许".equals(Warehouse.get(m,"remote","关闭"));}
+    String resolveId(String name){return require(name).id;}
     private final Journal journal;
     private final Path directory;
     private final MachineCheckpoints checkpoints;
@@ -35,11 +39,12 @@ final class MachineRuntime {
     private long tick;
     private final java.util.Map<String,Warehouse.Zone> stationInputs=new LinkedHashMap<>();
     private final java.util.Map<String,List<Warehouse.Zone>> zoneCache=new LinkedHashMap<>();
+    int revision(String id){var m=machines.get(id);return m==null?-1:integer(m.data,"revision",0);}
     List<Warehouse.Zone> zones(String id){
         var m=machines.get(id);
         return m==null?List.of():zoneCache.computeIfAbsent(id,k->Warehouse.zones(m.data));
     }
-    private static JsonArray script(String steps){
+    static JsonArray script(String steps){
         var a=new JsonArray();
         steps.lines().filter(v->!v.isBlank()).forEach(v->a.add(step(v.strip()).text()));
         if(a.size()>MAX_STEPS)throw new IllegalArgumentException("每个流程最多 24 步");
@@ -79,6 +84,7 @@ final class MachineRuntime {
                     String id = MachineFiles.id(stem.substring(8, stem.length() - 5));
                     var machine = new Machine(id, MachineFiles.read(file));
                     machines.put(id, machine);
+                    MachineAccess.register(server,id,machine.data);
                     if (machine.transitioning()) {
                         machine.state("unknown");
                         alarm(machine, "RUN_INTERRUPTED", Map.of("step", stepIndex(machine)));
@@ -100,14 +106,8 @@ final class MachineRuntime {
                 (robot, args) -> Work.immediate(() -> Work.Receipt.verified(status(require(Tools.string(args, "id", 48))))));
         tools.register("machine.stock", "按机器 ID 或中文名盘点补充和收集区域，分别统计散装、盒装和满盒。", "id", "",
                 (robot,args) -> Work.immediate(() -> Work.Receipt.verified(stock(require(Tools.string(args,"id",80))))));
-        tools.register("machine.ask","在机器教学中询问一个缺失的可选区域，field 取 supplies 或 products，允许玩家回答无。",
-                "id field","",(robot,args) -> Work.immediate(() -> Work.Receipt.blocked("REQUIRES_PLAYER_TEACHING")));
         tools.register("machine.run", "按已登记机器的本地流程启动或停机。operation 取 start 或 stop，已配置的消耗品开机前会核验，假人命令按记录执行。可用 plan 指定方案名称。", "id operation", "plan",
                 (robot, args) -> Work.immediate(() -> Work.Receipt.blocked("USE_MACHINE_RUN_AS_GOAL_TOOL")));
-        tools.register("machine.teach", "按 ID 和中文名登记或补全机器。教学时先查已有登记，锚点可选，资料不足时返回缺项。on/off 为字符串步骤数组，支持 wait <刻数>、lever on|off x y z、button x y z、command /player …，假人指令逐条复制原文。"
-                +"仅提交已确认字段。supplies/products 可用 {min:[x1,y1,z1],max:[x2,y2,z2],dimension?,items:[{item,form?,min?}]}，form 取 loose、boxed、full_box；补充区须指定消耗品，min 默认1。玩家明确回答无时传 null。检查点可选。",
-                "", "id name pos dimension on off supplies products completeAutomation",
-                (robot, args) -> Work.immediate(() -> Work.Receipt.blocked("REQUIRES_PLAYER_TEACHING")));
     }
 
     Object checkpointCommand(ServerPlayer player, String input) {
@@ -164,13 +164,11 @@ final class MachineRuntime {
             case "set" -> change(player, machine, rest);
             case "alert" -> acknowledge(machine, rest);
             case "remove" -> {
-                if (!machine.state().equals("stopped") || machine.externalRunning || machine.data.has("alert")) {
-                    throw new IllegalArgumentException("机器需要确认停机并处理故障后才能删除。");
-                }
                 try { Files.deleteIfExists(path(machine.id)); }
                 catch (IOException failure) { throw new IllegalStateException("无法删除机器配置。", failure); }
-                machines.remove(machine.id);
+                machines.remove(machine.id);MachineAccess.remove(server,machine.id);zoneCache.remove(machine.id);stationInputs.remove(machine.id);
                 if (machine.id.equals(string(pendingDetail,"id",""))) clearDetail();
+                trace("remove",Map.of("id",machine.id,"state",machine.state(),"step",stepIndex(machine)));
                 yield Map.of("removed", machine.id);
             }
             default -> throw new IllegalArgumentException("未知机器指令。");
@@ -197,7 +195,37 @@ final class MachineRuntime {
     }
 
     // Commit all validated fields for this part of the editor together. Live runs retain their startup snapshot.
+    // Independent, bounded diagnostics. Keep commands, free text and model credentials out of the trace.
+    private long editSequence;
+    private Map<String,Object> editing;
+    void trace(String kind,Object detail){
+        try{
+            Files.createDirectories(directory);
+            var file=directory.resolve("machine-debug.jsonl");
+            if(Files.exists(file)&&Files.size(file)>=4*1024*1024)
+                Files.move(file,directory.resolve("machine-debug.previous.jsonl"),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            var event=Map.of("time",java.time.Instant.now().toString(),"tick",tick,"kind",kind,"data",detail);
+            Files.writeString(file,AICraft.JSON.toJson(event)+"\n",java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.APPEND);
+        }catch(Exception e){AICraft.LOG.warn("machine trace unavailable",e);}
+    }
     void editMachine(ServerPlayer player,JsonObject form) {
+        editing=new LinkedHashMap<>();
+        for(var k:List.of("id","revision","part","index","remove","classify"))if(form.has(k))editing.put(k,form.get(k));
+        editing.put("edit",++editSequence);
+        editing.put("feet",WorldAccess.coords(player.blockPosition()));
+        var entry=form.getAsJsonObject("entry");
+        if(entry!=null)for(var k:List.of("role","a","b","method","dimension","seed","radius"))if(entry.has(k))editing.put(k,entry.get(k));
+        try{
+            applyEdit(player,form);
+            editing.put("feetCount",MachineAccess.feetCount(server,form.get("id").getAsString()));
+            editing.put("savedRevision",revision(form.get("id").getAsString()));
+            trace("config.saved",editing);
+        }catch(RuntimeException failure){
+            editing.put("reason",String.valueOf(failure.getMessage()));
+            trace("config.rejected",editing);throw failure;
+        }finally{editing=null;}
+    }
+    private void applyEdit(ServerPlayer player,JsonObject form) {
         String id=MachineFiles.id(Tools.string(form,"id",48));
         var existing=machines.get(id);
         int revision=form.get("revision").getAsInt();
@@ -208,7 +236,7 @@ final class MachineRuntime {
         String part=Tools.string(form,"part",24);
         switch(part){
             case "profile" -> {
-                for(String k:List.of("template","control","notes"))if(form.has(k))next.add(k,form.get(k));
+                for(String k:List.of("template","control","notes","remote","category"))if(form.has(k))next.add(k,form.get(k));
                 var name=machineName(Tools.string(form,"name",80));
                 var other=match("",name);
                 if(other!=null&&other!=machine)throw new IllegalArgumentException("该名称已被 "+other.id+" 使用");
@@ -227,8 +255,39 @@ final class MachineRuntime {
                     next.add("anchor",AICraft.JSON.toJsonTree(WorldAccess.coords(pos)));
                     next.addProperty("anchorConfirmed",true);
                 }
+                if(existing==null&&player.level()==level&&next.has("anchorConfirmed")&&Tools.position(next,"anchor").equals(player.blockPosition()))
+                    next.add("walkSeed",AICraft.JSON.toJsonTree(WorldAccess.coords(player.blockPosition())));
+                if(existing!=null&&(!dim.equals(string(machine.data,"dimension",""))||!next.get("anchor").equals(machine.data.get("anchor"))))next.remove("walkSeed");
                 next.addProperty("warmup",ticks(form.get("warmup").getAsString(),true));
                 next.addProperty("normalTimeout",ticks(form.get("normalTimeout").getAsString(),true));
+            }
+            case "platforms" -> {
+                var list=next.has(part)?next.getAsJsonArray(part):new JsonArray();
+                int i=form.get("index").getAsInt();
+                if(i<0||i>list.size())throw new IllegalArgumentException("请重新打开平台");
+                if(form.has("remove"))list.remove(i);
+                else{
+                    var card=form.getAsJsonObject("entry");
+                    var level=MachineFiles.level(server,next.get("dimension").getAsString());
+                    if(player.level()!=level)throw new IllegalArgumentException("请先进入机器所在维度");
+                    var feet=MachineAccess.scan(level,Warehouse.pos(Tools.string(card,"seed",96)),Integer.parseInt(Tools.string(card,"radius",3)));
+                    card.add("feet",AICraft.JSON.toJsonTree(feet));
+                    if(i==list.size())list.add(card);else list.set(i,card);
+                }
+                next.add(part,list);
+            }
+            case "switch" -> {
+                var pos=position(Tools.string(form,"pos",96));
+                var level=MachineFiles.level(server,next.get("dimension").getAsString());
+                var s=WorldAccess.state(level,pos);
+                if(s==null||!(s.getBlock() instanceof LeverBlock||s.getBlock() instanceof ButtonBlock))
+                    throw new IllegalArgumentException("请选择已加载的拉杆或按钮");
+                boolean lever=s.getBlock() instanceof LeverBlock;
+                String xyz=Warehouse.xyz(pos);
+                boolean inverse=form.has("inverse")&&form.get("inverse").getAsBoolean();
+                next.add("on",script(lever?"lever "+(inverse?"off ":"on ")+xyz:"button "+xyz));
+                next.add("off",script(lever?"lever "+(inverse?"on ":"off ")+xyz:""));
+                next.addProperty("control",lever?"开关控制":"一键启动");
             }
             case "zones","plans" -> {
                 var list=next.has(part)?next.getAsJsonArray(part):new JsonArray();
@@ -238,20 +297,38 @@ final class MachineRuntime {
                 else{
                     var obj=form.getAsJsonObject("entry");
                     if(part.equals("zones")){
-                        var z=AICraft.JSON.fromJson(obj,Warehouse.Zone.class);z.validate(server);
+                        var z=AICraft.JSON.fromJson(obj,Warehouse.Zone.class);
+                        if(!z.item.isBlank()){
+                            var ids=new ArrayList<String>();
+                            for(var raw:z.item.strip().split("[,，\\s]+")){
+                                var term=BoxedItems.term(raw);
+                                if(raw.startsWith("满盒")){
+                                    z.mode="满盒";
+                                    if(z.role.equals("存入"))z.accept="仅标准满盒";
+                                    if(z.role.equals("取货"))z.role="满盒取货";
+                                }
+                                ids.add(knowledge.itemId(term.name()));
+                            }
+                            z.item=String.join(" ",ids);
+                        }
+                        z.validate(server);
                         for(int j=0;j<list.size();j++)if(j!=i&&Warehouse.get(list.get(j).getAsJsonObject(),"name","").equals(z.name))throw new IllegalArgumentException("同一机器的区域名称不能重复");
+                        boolean changed=true;
                         if(i<list.size()){
                             var old=AICraft.JSON.fromJson(list.get(i),Warehouse.Zone.class);
-                            if(z.role.equals(old.role)&&z.dimension.equals(old.dimension)&&z.min().equals(old.min())&&z.max().equals(old.max()))z.mapping=old.mapping;
+                            if(z.role.equals(old.role)&&z.dimension.equals(old.dimension)&&z.min().equals(old.min())&&z.max().equals(old.max())&&z.method.equals(old.method)&&z.entityType.equals(old.entityType)){
+                                z.mapping=old.mapping;changed=false;
+                            }
                         }
-                        if(form.has("classify"))z.mapping=Warehouse.classify(MachineFiles.level(server,z.dimension),z);
+                        if((changed||form.has("classify"))&&Set.of("手动散货","自动换盒").contains(z.role))
+                            z.mapping=Warehouse.classify(MachineFiles.level(server,z.dimension),z,editing);
                         obj=AICraft.JSON.toJsonTree(z).getAsJsonObject();
                     }else{
                         var plan=AICraft.JSON.fromJson(obj,Warehouse.Plan.class);
                         if(plan.name.isBlank())throw new IllegalArgumentException("请输入方案名称");
                         for(int j=0;j<list.size();j++)if(j!=i&&list.get(j).getAsJsonObject().get("name").getAsString().equals(plan.name))
                             throw new IllegalArgumentException("方案名重复");
-                        if(!plan.product.isBlank())plan.product=ProjectDesk.itemId(plan.product);
+                        if(!plan.product.isBlank())plan.product=knowledge.itemId(plan.product);
                         if(!plan.destination.isEmpty()&&(!machines.containsKey(plan.destination)||plan.destination.equals(id)))throw new IllegalArgumentException("目标机器不可用");
                         script(plan.on);script(plan.run);script(plan.off);
                         obj=AICraft.JSON.toJsonTree(plan).getAsJsonObject();
@@ -272,6 +349,15 @@ final class MachineRuntime {
                 }
                 if(saved.size()>MAX_STEPS)throw new IllegalArgumentException("每个流程最多 24 步");
                 next.add(part,saved);
+                if(part.equals("on")&&saved.size()==1&&next.getAsJsonArray("off").isEmpty()){
+                    var only=step(saved.get(0).getAsString());
+                    if(only.kind().equals("lever")){
+                        next.add("off",script("lever "+(only.powered()?"off ":"on ")+Warehouse.xyz(only.pos())));
+                        next.addProperty("control","开关控制");
+                    }else if(only.kind().equals("button"))next.addProperty("control","一键启动");
+                }
+                if(!saved.isEmpty()&&(Warehouse.control(next).equals("自动运行")||part.equals("off")&&Warehouse.control(next).equals("一键启动")))
+                    next.addProperty("control","独立启停");
             }
             case "supplies","products" -> {
                 String mode=Tools.string(form,"mode",16);
@@ -297,9 +383,10 @@ final class MachineRuntime {
             }
             default -> throw new IllegalArgumentException("未知机器设置");
         }
+        if(part.equals("on")||part.equals("off"))editing.put("steps",next.getAsJsonArray(part).size());
         if(existing==null&&!part.equals("profile"))throw new IllegalArgumentException("请先建立机器档案");
         update(machine,next);
-        if(existing==null)machines.put(id,machine);
+        if (existing==null)machines.put(id,machine);
         resolveDetail(machine,Set.of(part));
     }
 
@@ -313,7 +400,7 @@ final class MachineRuntime {
                 });
                 if(z.has(pos)||!z.look.isBlank()&&Warehouse.pos(z.look).equals(pos))return entry.getKey();
             }
-            for(var z:zones(entry.getKey()))if(z.dimension.equals(dim)&&z.source()==key.equals("products")&&z.has(pos))return entry.getKey();
+            for(var z:zones(entry.getKey()))if(!z.role.equals("保护范围")&&z.dimension.equals(dim)&&z.source()==key.equals("products")&&z.has(pos))return entry.getKey();
             if(!hasZone(entry.getValue(),key))continue;
             var zone=entry.getValue().data.getAsJsonObject(key);
             if(!dim.equals(zone.get("dimension").getAsString()))continue;
@@ -327,6 +414,7 @@ final class MachineRuntime {
         var result=new LinkedHashMap<String,JsonObject>();
         machines.forEach((id,m)->{
             var data=m.data.deepCopy();
+            data.addProperty("feetCount",MachineAccess.feetCount(server,id));
             data.addProperty("availableToStart",m.state().equals("stopped") && !m.externalRunning
                     && !data.has("alert") && missing(m).isEmpty());
             result.put(id,data);
@@ -384,24 +472,6 @@ final class MachineRuntime {
         return Work.Receipt.partial("MACHINE_DETAIL_REQUESTED",Map.of("id",machine.id,"question",question));
     }
 
-    boolean acceptNoDetail(ServerPlayer player,String input) {
-        if (!pendingDetail.has("id") || !Set.of("无","没有","none").contains(input.strip().replaceFirst("[。！]+$",""))) return false;
-        String id=pendingDetail.get("id").getAsString(), field=pendingDetail.get("field").getAsString();
-        var machine=machines.get(id);
-        if (machine==null) { clearDetail(); return false; }
-        change(player,machine,field+" 无");
-        AICraft.reply(player,"已记录 "+machine.name()+" 没有"+(field.equals("supplies")?"消耗品补充":"产物收集")+"区域。");
-        return true;
-    }
-
-    String detailFollowup(String input) {
-        if (!pendingDetail.has("id") || input.strip().matches("^(去|走|导航|开启|关闭|帮我).*$")) return "";
-        long coordinates=java.util.regex.Pattern.compile("(?<![\\w.])-?\\d+(?![\\w.])").matcher(input).results().limit(6).count();
-        if (coordinates<6) return "";
-        return "补充已询问的机器 "+pendingDetail.get("id").getAsString()+" 的 "+pendingDetail.get("field").getAsString()
-                +" 区域。用 machine.teach 写入，除非玩家指明另一台机器。玩家原话："+input;
-    }
-
     private void saveDetail(JsonObject detail) {
         MachineFiles.write(directory.resolve("pending-detail.json"),detail);
         pendingDetail=detail;
@@ -441,6 +511,7 @@ final class MachineRuntime {
                 next.addProperty("nameConfirmed", true);
             }
             case "anchor" -> {
+                next.remove("walkSeed");
                 next.add("anchor", AICraft.JSON.toJsonTree(WorldAccess.coords(position(value))));
                 next.addProperty("dimension", WorldAccess.dimension(player.level()));
                 next.addProperty("anchorConfirmed", true);
@@ -482,79 +553,29 @@ final class MachineRuntime {
         return status(machine);
     }
 
-    Work.Receipt teach(ServerPlayer player, JsonObject args, String instruction, String lessonDimension) {
-        String id=args.has("id") ? Tools.string(args,"id",80) : "";
-        String name=args.has("name") ? machineName(Tools.string(args,"name",80)) : "";
-        var existing=match(id,name);
-        boolean created=existing==null;
-        if (created && (id.isBlank() || name.isBlank())) {
-            var missing=new ArrayList<String>();
-            if (id.isBlank()) missing.add("机器 ID");
-            if (name.isBlank()) missing.add("机器中文名");
-            return Work.Receipt.partial("MACHINE_IDENTITY_INCOMPLETE",Map.of("missing",missing,"saved",false));
-        }
-        var machine=created ? fresh(player,MachineFiles.id(id)) : existing;
-        var next = machine.data.deepCopy();
-        if (created) next.addProperty("dimension",lessonDimension);
-        if (!name.isBlank() && (created || !machine.data.has("nameConfirmed"))) {
-            next.addProperty("name",name);
-            next.addProperty("nameConfirmed", true);
-        }
-        if (args.has("pos")) {
-            next.add("anchor", AICraft.JSON.toJsonTree(WorldAccess.coords(Tools.position(args, "pos"))));
-            next.addProperty("anchorConfirmed", true);
-        }
-        if (args.has("dimension")) {
-            String dimension=Tools.string(args,"dimension",96);
-            if (MachineFiles.level(server,dimension)==null) throw new IllegalArgumentException("机器维度不可用。");
-            if (!dimension.equals(lessonDimension) && !instruction.contains(dimension) && !namedDimension(instruction,dimension)) {
-                throw new IllegalArgumentException("请提供机器所在维度的 ID。");
-            }
-            next.addProperty("dimension",dimension);
-        }
-        for (String zone : List.of("supplies","products")) {
-            if (!args.has(zone)) continue;
-            var raw=args.get(zone);
-            if (raw.isJsonNull() || raw.isJsonPrimitive() && emptyZone(raw.getAsString())) {
-                next.add(zone,com.google.gson.JsonNull.INSTANCE);
-            } else {
-                if (!raw.isJsonObject()) throw new IllegalArgumentException("区域请给 min、max 和物品列表，或明确填无。");
-                var definition=raw.getAsJsonObject();
-                String dimension=definition.has("dimension") ? Tools.string(definition,"dimension",96) : next.get("dimension").getAsString();
-                var level=MachineFiles.level(server,dimension);
-                if (level==null) throw new IllegalArgumentException("库存区域维度不可用。");
-                next.add(zone,MachineInventory.prepare(level,knowledge,definition,zone.equals("supplies")));
-            }
-        }
-        for (String phase : List.of("on", "off")) {
-            if (!args.has(phase)) continue;
-            var steps = args.getAsJsonArray(phase);
-            if (steps == null || steps.size() > MAX_STEPS) throw new IllegalArgumentException("流程步骤过多。");
-            var saved = new JsonArray();
-            for (var raw : steps) {
-                Step action = step(raw.getAsString());
-                if (action.kind().equals("command") && !taughtCommand(instruction, action.command())) {
-                    throw new IllegalArgumentException("假人指令必须是玩家教学中原样给出的整条 /player 命令。");
-                }
-                saved.add(action.text());
-            }
-            next.add(phase, saved);
-        }
-        update(machine, next);
-        if (created) machines.put(machine.id, machine);
-        resolveDetail(machine,args.keySet());
-        var missing=missing(machine);
-        boolean automation=args.has("on") || args.has("off") || args.has("completeAutomation") && Tools.bool(args,"completeAutomation");
-        var result=Map.of("id", machine.id, "revision", machine.data.get("revision").getAsInt(), "saved", true,
-                "registered", machine.data.has("nameConfirmed"), "automationReady",missing.isEmpty(),"missing",missing);
-        return !automation || missing.isEmpty() ? Work.Receipt.verified(result) : Work.Receipt.partial("MACHINE_TEACH_INCOMPLETE",result);
-    }
-
     private static boolean emptyZone(String value) { return value.equals("无") || value.equalsIgnoreCase("none"); }
 
     private Map<String,Object> stock(Machine machine) {
         var result=new LinkedHashMap<String,Object>();
         result.put("id",machine.id);
+        var details=new ArrayList<Object>();
+        for(var z:zones(machine.id)){
+            if(z.role.equals("保护范围"))continue;
+            var entry=new LinkedHashMap<String,Object>();
+            entry.put("name",z.name);entry.put("role",z.role);entry.put("dimension",z.dimension);entry.put("a",z.a);entry.put("b",z.b);
+            try{
+                var counts=new LinkedHashMap<String,Integer>();
+                var bins=Warehouse.scan(MachineFiles.level(server,z.dimension),z,true);
+                for(var bin:bins)for(int i=0;i<bin.c().getContainerSize();i++){
+                    var stack=bin.c().getItem(i);if(stack.isEmpty())continue;
+                    var box=BoxedItems.contents(stack);
+                    counts.merge(box!=null&&box.full()?"满盒 "+box.item():WorldAccess.item(stack),stack.getCount(),Integer::sum);
+                }
+                entry.put("containers",bins.size());entry.put("counts",counts);
+            }catch(IllegalArgumentException ex){entry.put("unavailable",ex.getMessage());}
+            details.add(entry);
+        }
+        result.put("zones",details);
         for (String zone : List.of("supplies","products")) {
             result.put(zone,hasZone(machine,zone) ? MachineInventory.read(server,machine.data.getAsJsonObject(zone))
                     : machine.data.has(zone) ? "none" : "unspecified");
@@ -566,25 +587,6 @@ final class MachineRuntime {
         return machine.data.has(name) && machine.data.get(name).isJsonObject();
     }
 
-    private static boolean namedDimension(String instruction,String dimension) {
-        return switch (dimension) {
-            case "minecraft:overworld" -> instruction.contains("主世界");
-            case "minecraft:the_nether" -> instruction.contains("下界") || instruction.contains("地狱");
-            case "minecraft:the_end" -> instruction.contains("末地");
-            default -> false;
-        };
-    }
-
-    private static boolean taughtCommand(String instruction, String command) {
-        int index = instruction.indexOf(command);
-        while (index >= 0) {
-            int end = index + command.length();
-            if (end == instruction.length() || "\r\n。；;，、".indexOf(instruction.charAt(end)) >= 0) return true;
-            index = instruction.indexOf(command, index + 1);
-        }
-        return false;
-    }
-
     private void update(Machine machine, JsonObject next) {
         next.addProperty("revision", machine.data.get("revision").getAsInt() + 1);
         if (machine.data.has("run") && !machine.data.has("shutdownPlan")) {
@@ -593,6 +595,7 @@ final class MachineRuntime {
         MachineFiles.write(path(machine.id), next);
         zoneCache.remove(machine.id);stationInputs.remove(machine.id);
         machine.data = next;
+        MachineAccess.register(server,machine.id,next);
     }
 
     Work operation(String id, String operation, String task, boolean canStopFault) {
@@ -605,7 +608,27 @@ final class MachineRuntime {
         }
         return new Work() {
             private String run;
+            private JsonObject before;
+            private final int revisionAtStart=revision(machine.id);
+            private Work walk;
+            private int feedIndex;
+            private Work feed;
+            @Override public void cancel(){
+                if(walk!=null)walk.cancel();
+                if(feed!=null)feed.cancel();
+                if(machines.get(machine.id)!=machine)return;
+                if(run!=null&&run.equals(string(machine.data,"run",""))&&machine.transitioning()&&!machine.remoteRun){
+                    int i=stepIndex(machine);
+                    boolean changed=machine.data.has("pendingStep");
+                    for(int j=0;j<i;j++)if(!machine.data.getAsJsonArray("runSteps").get(j).getAsString().startsWith("wait "))changed=true;
+                    if(!changed&&before!=null&&revisionAtStart==revision(machine.id)){
+                        machine.data=before;machine.readyStep=-1;commit(machine);
+                        event(machine,"approach_cancelled",Map.of("step",i,"operation",operation));
+                    }else{machine.state("unknown");alarm(machine,"ON_SITE_INTERRUPTED",Map.of("step",i));}
+                }
+            }
             @Override public Receipt tick() {
+                if(machines.get(machine.id)!=machine)return Receipt.blocked("机器档案已删除");
                 if(run==null&&operation.equals("start")&&(machine.externalRunning||!machine.state().equals("stopped"))
                         &&!java.util.Objects.equals(task,string(machine.data,"task","")))return Receipt.blocked("机器正在由其他任务或玩家使用",status(machine));
                 if(run==null&&operation.equals("stop")&&(task!=null&&task.startsWith("assembly-"))&&!task.equals(string(machine.data,"task","")))
@@ -613,10 +636,65 @@ final class MachineRuntime {
                 if (operation.equals("start") && machine.externalRunning && !machine.transitioning()
                         && !machine.state().equals("running")) return Receipt.verified(status(machine));
                 if (run == null) {
+                    if(revisionAtStart!=revision(machine.id))return Receipt.blocked("机器配置已更新，请重新下达任务");
+                    var b=body.get();
+                    if(b==null||!b.online())return Receipt.blocked("机器人未上线");
+                    if(operation.equals("start")&&(machine.data.has("alert")||!missing(machine).isEmpty()||
+                        machine.data.has("station")&&(task==null||!task.startsWith("assembly-"))||
+                        !plan.isBlank()&&Warehouse.plans(machine.data).stream().noneMatch(p->plan.equals(p.name))))
+                        return Receipt.blocked("请先检查告警、开机流程和方案，合成站须从合成任务启动",status(machine));
+                    if(operation.equals("start")&&desk!=null&&machine.state().equals("stopped")){
+                        if(feed!=null){
+                            var result=feed.tick();if(result==null)return null;
+                            feed.cancel();feed=null;
+                            if(!result.state().equals("verified"))return result;
+                        }
+                        var items=zones(machine.id).stream().filter(z->z.role.equals("运行补充")&&z.target>0&&z.minimum>0)
+                            .flatMap(z->java.util.Arrays.stream(z.item.split(" ")).map(item->Map.entry(z,item))).toList();
+                        while(feedIndex<items.size()){
+                            var entry=items.get(feedIndex++);var z=entry.getKey();var item=entry.getValue();
+                            var level=MachineFiles.level(server,z.dimension);
+                            boolean loaded=WorldAccess.state(level,z.min())!=null;
+                            if(loaded&&MachineFeed.stock(Warehouse.scan(level,z,true),AssemblyStation.stack(item),z.mode.equals("满盒"))>=z.minimum)continue;
+                            var args=new JsonObject();args.addProperty("zone",z.name);args.addProperty("item",item);args.addProperty("id",machine.id);args.addProperty("automatic",true);
+                            feed=new MachineFeed(desk,b,args);return null;
+                        }
+                    }
+                    MachineAccess.refresh(server,machine.id,machine.data);
+                    before=machine.data.deepCopy();
                     try { run = begin(machine, operation, task,plan); }
                     catch (SupplyUnavailable shortage) { return Receipt.blocked(shortage.code,shortage.report); }
                 }
                 if (!run.equals(string(machine.data, "run", ""))) return Receipt.partial("MACHINE_RUN_SUPERSEDED", status(machine));
+                if(machine.transitioning()&&!machine.remoteRun){
+                    int i=stepIndex(machine);var steps=machine.data.getAsJsonArray("runSteps");
+                    if(i>=steps.size()||tick<machine.due)return null;
+                    var action=step(steps.get(i).getAsString());var p=action.pos();
+                    if(p==null)return null;
+                    var b=body.get();
+                    if(b==null||!b.online()){cancel();return Receipt.partial("机器人离线",status(machine));}
+                    var actor=b.player();
+                    if(!WorldAccess.dimension(actor.level()).equals(string(machine.data,"runDimension",""))){
+                        cancel();return Receipt.partial("需先抵达机器维度",status(machine));
+                    }
+                    var hit=WorldAccess.contact(actor,actor.getEyePosition(),p,null);
+                    if(hit==null||!MachineAccess.stance(actor.level(),actor.blockPosition(),p)){
+                        if (machine.data.has("station")&&operation.equals("start")){
+                            cancel();return Receipt.partial("合成站站位无法触及开关",status(machine));
+                        }
+                        if(walk==null){
+                            trace("approach",Map.of("id",machine.id,"step",i,"feet",WorldAccess.coords(actor.blockPosition()),
+                                "target",WorldAccess.coords(p),"contact",hit!=null,"stance",MachineAccess.stance(actor.level(),actor.blockPosition(),p)));
+                            walk=MachineAccess.approach(b,p);
+                        }
+                        var result=walk.tick();if(result==null)return null;
+                        walk.cancel();walk=null;
+                        if(!result.state().equals("verified")){trace("approach.failed",Map.of("id",machine.id,"result",result));cancel();return result;}
+                        return null;
+                    }
+                    if(walk!=null){walk.cancel();walk=null;}
+                    b.lookAt(hit.getLocation());machine.readyStep=i;
+                }
                 if (machine.transitioning()) return null;
                 boolean completed = operation.equals("start") ? machine.state().equals("running") : machine.state().equals("stopped");
                 return completed ? Receipt.verified(status(machine)) : Receipt.partial("MACHINE_OPERATION_UNCONFIRMED", status(machine));
@@ -626,7 +704,14 @@ final class MachineRuntime {
         };
     }
 
-    private String begin(Machine machine,String operation,String task){return begin(machine,operation,task,"");}
+    private String begin(Machine machine,String operation,String task){
+        if(!remote(machine.data))throw new IllegalArgumentException("远程控制已关闭，请让机器人到现场操作");
+        if(machine.transitioning()&&!machine.remoteRun)throw new IllegalArgumentException("机器人正在执行现场操作");
+        var steps=machine.data.getAsJsonArray(operation.equals("start")?"on":machine.data.has("shutdownPlan")?"shutdownPlan":"off");
+        for(var el:steps)if(Set.of("left","right").contains(step(el.getAsString()).kind()))throw new IllegalArgumentException("点击动作需要机器人到场");
+        var run=begin(machine,operation,task,"");
+        machine.remoteRun=true;return run;
+    }
     private String begin(Machine machine, String operation, String task,String choice) {
         if (!operation.equals("start") && !operation.equals("stop")) throw new IllegalArgumentException("机器动作应为 start 或 stop。");
         boolean starting = operation.equals("start");
@@ -694,6 +779,7 @@ final class MachineRuntime {
         machine.data.add("runSteps", steps.deepCopy());
         machine.data.addProperty("index", 0);
         machine.data.remove("pendingStep");
+        machine.remoteRun=false;machine.readyStep=-1;
         machine.state(starting ? "starting" : "stopping");
         machine.due = tick;
         machine.lastStepTick = tick;
@@ -726,6 +812,10 @@ final class MachineRuntime {
         checkpoints.tick(tick);
         for (var machine : machines.values()) {
             try {
+                if(tick%40==1){
+                    int count=MachineAccess.refresh(server,machine.id,machine.data);
+                    if(count>0)trace("platform.loaded",Map.of("id",machine.id,"feetCount",count));
+                }
                 if (machine.transitioning() && tick >= machine.due) execute(machine);
                 if (machine.state().equals("running")) monitor(machine);
                 else if (!machine.transitioning()) monitorExternal(machine);
@@ -765,6 +855,7 @@ final class MachineRuntime {
         }
         var action = step(steps.get(index).getAsString());
         if (action.kind().equals("wait")) {
+            trace("wait",Map.of("id",machine.id,"step",index,"ticks",action.waitTicks()));
             machine.due = machine.lastStepTick + action.waitTicks();
             advance(machine, index, machine.due);
             return;
@@ -774,6 +865,24 @@ final class MachineRuntime {
             return;
         }
         var world = MachineFiles.level(server, string(machine.data, "runDimension", machine.data.get("dimension").getAsString()));
+        ServerPlayer operator=null;
+        if(action.kind().equals("command")&&!machine.remoteRun&&body.get()!=null&&body.get().online())operator=body.get().player();
+        if (action.pos()!=null&&!machine.remoteRun){
+            if(tick-Math.max(machine.due,machine.lastStepTick)>3600){
+                if(index==0&&!machine.data.has("pendingStep")){
+                    machine.state(machine.state().equals("starting")?"stopped":"unknown");
+                    machine.data.remove("runSteps");machine.readyStep=-1;
+                    commit(machine);event(machine,"approach_timeout",Map.of("step",index));return;
+                }
+                throw new IllegalStateException("等待机器人到场超时");
+            }
+            if(machine.readyStep!=index)return;
+            machine.readyStep=-1;
+            var b=body.get();if(b==null||!b.online())throw new IllegalStateException("操作员已离线");
+            operator=b.player();
+            if(operator.level()!=world||!world.mayInteract(operator,action.pos())||!operator.isWithinBlockInteractionRange(action.pos(),0)
+                ||!MachineAccess.stance(world,operator.blockPosition(),action.pos())||WorldAccess.contact(operator,operator.getEyePosition(),action.pos(),null)==null)return;
+        }
         if (world == null || action.pos() != null && WorldAccess.state(world, action.pos()) == null) {
             if (machine.waitDeadline == 0) machine.waitDeadline = tick + 200;
             if (tick < machine.waitDeadline) return;
@@ -781,16 +890,22 @@ final class MachineRuntime {
         }
         machine.data.addProperty("pendingStep", index);
         commit(machine);
+        applyStep(world,operator,action,machine.data.has("runAnchor")?Tools.position(machine.data,"runAnchor"):null);
+        if(action.kind().equals("command"))machine.commandDue=tick+20;
+        event(machine,"step",Map.of("index",index,"kind",action.kind(),"target",action.pos()==null?"":Warehouse.xyz(action.pos()),
+            "feet",operator==null?"":Warehouse.xyz(operator.blockPosition()),"run",string(machine.data,"run","")));
+        advance(machine, index, tick);
+    }
+
+    void applyStep(ServerLevel world,ServerPlayer operator,Step action,BlockPos anchor){
         switch (action.kind()) {
             case "command" -> {
-                var anchor=machine.data.has("runAnchor") ? Tools.position(machine.data,"runAnchor") : null;
-                runCommand(world, anchor, action.command());
-                machine.commandDue = tick + 20;
+                runCommand(world, anchor, action.command(),operator);
             }
             case "lever" -> {
                 var state = WorldAccess.state(world, action.pos());
                 if (!(state.getBlock() instanceof LeverBlock lever)) throw new IllegalStateException("控制点已不是拉杆。");
-                if (state.getValue(BlockStateProperties.POWERED) != action.powered()) lever.pull(state, world, action.pos(), null);
+                if (state.getValue(BlockStateProperties.POWERED) != action.powered()) lever.pull(state, world, action.pos(), operator);
                 var verified = WorldAccess.state(world, action.pos());
                 if (verified == null || !verified.hasProperty(BlockStateProperties.POWERED)
                         || verified.getValue(BlockStateProperties.POWERED) != action.powered()) throw new IllegalStateException("拉杆状态未确认。");
@@ -799,15 +914,26 @@ final class MachineRuntime {
                 var state = WorldAccess.state(world, action.pos());
                 if (!(state.getBlock() instanceof ButtonBlock button)) throw new IllegalStateException("控制点已不是按钮。");
                 if (state.getValue(BlockStateProperties.POWERED)) throw new IllegalStateException("按钮已激活，无法确认本次按压。");
-                button.press(state, world, action.pos(), null);
+                button.press(state, world, action.pos(), operator);
                 var verified = WorldAccess.state(world, action.pos());
                 if (verified == null || !verified.hasProperty(BlockStateProperties.POWERED)
                         || !verified.getValue(BlockStateProperties.POWERED)) throw new IllegalStateException("按钮状态未确认。");
             }
+            case "left","right" -> {
+                var p=action.pos();var state=WorldAccess.state(world,p);
+                var fields=action.text().split("\\s+");
+                if(operator==null)throw new IllegalStateException("点击动作需要机器人到场");
+                if(state==null||!WorldAccess.id(state).equals(fields[1])||world.getBlockEntity(p) instanceof net.minecraft.world.Container)
+                    throw new IllegalStateException("目标方块已变化或属于容器");
+                var face=net.minecraft.core.Direction.byName(fields[2]);
+                if(action.kind().equals("left"))state.attack(world,p,operator);
+                else{
+                    var hit=new net.minecraft.world.phys.BlockHitResult(Vec3.atCenterOf(p).relative(face,.5),face,p,false);
+                    if(!state.useWithoutItem(world,operator,hit).consumesAction())throw new IllegalStateException("方块未接受空手交互");
+                }
+            }
             default -> throw new IllegalStateException("未知机器动作。");
         }
-        event(machine, "step", Map.of("index", index, "kind", action.kind()));
-        advance(machine, index, tick);
     }
 
     private void advance(Machine machine, int index, long finished) {
@@ -818,12 +944,13 @@ final class MachineRuntime {
         commit(machine);
     }
 
-    private void runCommand(ServerLevel world, BlockPos anchor, String command) {
+    private void runCommand(ServerLevel world, BlockPos anchor, String command,ServerPlayer actor) {
         var result = new boolean[1];
         var origin=server.createCommandSourceStack().withLevel(world);
+        if(actor!=null)origin=origin.withEntity(actor);
         if (anchor!=null) origin=origin.withPosition(Vec3.atBottomCenterOf(anchor));
         var source = origin.withSuppressedOutput()
-                .withCallback((success, value) -> result[0] = success);
+                .withCallback((success, value) -> result[0] = success&&value>0);
         String raw = command.substring(1);
         var parsed = server.getCommands().getDispatcher().parse(raw, source);
         try { Commands.validateParseResults(parsed); }
@@ -927,9 +1054,15 @@ final class MachineRuntime {
     }
 
     private Object acknowledge(Machine machine, String input) {
-        if (!machine.data.has("alert")) throw new IllegalArgumentException("这台机器没有待处理故障。");
+        if (!machine.data.has("alert")&&!input.strip().equals("reset")) throw new IllegalArgumentException("这台机器没有待处理故障。");
         var options = input.strip().split("\\s+", 2);
         switch (options[0]) {
+            case "reset" -> {
+                if(machine.transitioning())throw new IllegalArgumentException("机器正在执行操作");
+                machine.state("stopped");machine.externalRunning=false;machine.readyStep=-1;
+                for(String k:List.of("alert","ignored","run","runSteps","task","pendingStep","shutdownPlan","watchRules","activePlan","activeControl"))machine.data.remove(k);
+                commit(machine);event(machine,"confirmed_stopped",Map.of());
+            }
             case "stop" -> begin(machine, "stop", null);
             case "ignore", "handoff" -> {
                 if (options[0].equals("handoff") && options.length < 2) throw new IllegalArgumentException("请填写移交对象或处理说明。");
@@ -961,9 +1094,9 @@ final class MachineRuntime {
         if (!machine.data.has("alert") || tick < machine.nextReminder) return;
         var players = server.getPlayerList().getPlayers();
         for (var player : players) {
-            if (server.isSingleplayerOwner(player.nameAndId())) AICraft.reply(player, "机器 " + machine.name() + " 故障 "
+            if (server.isSingleplayerOwner(player.nameAndId())) AICraft.reply(player, "机器 " + machine.name() + " 待核实 "
                     + machine.data.getAsJsonObject("alert").get("reason").getAsString()
-                    + "。用 /aicraft machine alert " + machine.id + " stop|ignore|handoff 处理。");
+                    + "。按 F8 → 机器，查看状态或确认已停机。");
         }
         machine.nextReminder = tick + ALERT_INTERVAL;
     }
@@ -986,7 +1119,7 @@ final class MachineRuntime {
         summary.put("state",visibleState(machine));
         summary.put("verified",machine.verified);
         for(String field:List.of("plans","control","notes","template","activePlan"))if(machine.data.has(field))summary.put(field,machine.data.get(field));
-        summary.put("zones",zones(machine.id).stream().map(z->z.role+" "+z.name+" "+z.item+" "+z.mode+(z.role.equals("运行补充")?" 最低"+z.minimum+" 补至"+z.target:"")).toList());
+        summary.put("zones",zones(machine.id).stream().map(z->z.role+" "+z.name+" "+z.dimension+" ["+z.a+"]–["+z.b+"] "+z.item+" "+z.mode+(z.role.equals("运行补充")?" 最低"+z.minimum+" 补至"+z.target:"")).toList());
         summary.put("registered",machine.data.has("nameConfirmed"));
         summary.put("automationReady",missing.isEmpty());
         summary.put("missing",missing);
@@ -999,7 +1132,7 @@ final class MachineRuntime {
     private static List<String> missing(Machine machine) {
         var missing=new ArrayList<String>();
         if (!machine.data.has("nameConfirmed")) missing.add("机器名称");
-        if(Warehouse.plans(machine.data).isEmpty()&&!Warehouse.control(machine.data).equals("自动运行")){
+        if(!Warehouse.storage(machine.data)&&Warehouse.plans(machine.data).isEmpty()&&!Set.of("自动运行","玩家操作").contains(Warehouse.control(machine.data))){
             if(machine.data.getAsJsonArray("on").isEmpty())missing.add("开机步骤");
             if(machine.data.getAsJsonArray("off").isEmpty()&&!Warehouse.control(machine.data).equals("一键启动"))missing.add("关机步骤");
         }
@@ -1036,6 +1169,7 @@ final class MachineRuntime {
         data.put("id", machine.id);
         data.put("name", machine.name());
         data.put("state", machine.state());
+        trace(kind,data);
         journal.append("machine/" + kind, string(machine.data, "task", ""), data);
         if (kind.equals("alert")) SessionFeed.publish(null, "machine/alert", "机器故障 · " + machine.name() + " · " + details.get("reason"));
     }
@@ -1058,12 +1192,20 @@ final class MachineRuntime {
         return new BlockPos(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), Integer.parseInt(fields[2]));
     }
 
-    private static Step step(String input) {
+    static Step step(String input) {
         String value = text(input, 480);
+        if(value.startsWith("/player "))value="command "+value;
         var split = value.split("\\s+", 3);
         if (split.length < 2) throw new IllegalArgumentException("步骤须指定 wait、lever、button 或 command。");
         return switch (split[0]) {
             case "wait" -> new Step("wait", ticks(value.substring(5).strip(), false), null, false, "", value);
+            case "left","right" -> {
+                var fields=value.split("\\s+",4);
+                if(fields.length!=4||net.minecraft.core.Direction.byName(fields[2])==null
+                    ||net.minecraft.resources.Identifier.tryParse(fields[1])==null)
+                    throw new IllegalArgumentException("点击步骤需要方块 ID、操作面及目标坐标");
+                yield new Step(split[0],0,position(fields[3]),false,"",value);
+            }
             case "button" -> new Step("button", 0, position(value.substring(7).strip()), false, "", value);
             case "lever" -> {
                 if (split.length != 3 || !Set.of("on", "off").contains(split[1])) {
@@ -1082,7 +1224,7 @@ final class MachineRuntime {
         };
     }
 
-    private record Step(String kind, int waitTicks, BlockPos pos, boolean powered, String command, String text) {}
+    record Step(String kind, int waitTicks, BlockPos pos, boolean powered, String command, String text) {}
 
     private static int integer(JsonObject data, String key, int fallback) { return data.has(key) ? data.get(key).getAsInt() : fallback; }
     private static String string(JsonObject data, String key, String fallback) { return data.has(key) ? data.get(key).getAsString() : fallback; }
@@ -1123,6 +1265,8 @@ final class MachineRuntime {
         JsonObject data;
         final Map<String, MachineCheckpoints.Watch> watches = new LinkedHashMap<>();
         long due, commandDue, waitDeadline, lastStepTick, nextReminder, passiveResumeAt, monitoringSince = -1, normalMissingSince = -1;
+        boolean remoteRun;
+        int readyStep=-1;
         boolean verified, externalRunning, seenRunningMarker;
 
         Machine(String id, JsonObject data) { this.id = id; this.data = data; }

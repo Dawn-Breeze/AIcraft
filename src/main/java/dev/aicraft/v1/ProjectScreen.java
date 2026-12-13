@@ -185,8 +185,8 @@ public final class ProjectScreen extends Screen {
     private void page(int amount){page=Math.clamp(page+amount,0,pages-1);rebuildWidgets();}
     private void list(int start,int bottom,int count,BiConsumer<Integer,Integer> draw){
         int size=Math.max(1,(bottom-start)/20);
-        pages=Math.max(1,(count+size-1)/size);page=Math.clamp(page,0,pages-1);
-        for(int i=0;i<size&&page*size+i<count;i++)draw.accept(page*size+i,start+20*i);
+        pages=Math.max(1,count-size+1);page=Math.clamp(page,0,pages-1);
+        for(int i=0;i<size&&page+i<count;i++)draw.accept(page+i,start+20*i);
     }
     private void main(String label,Runnable fn){btn(r-Math.min(135,cw/3),b,Math.min(135,cw/3),label,1,fn);}
     private void secondary(String label,Runnable fn){
@@ -255,7 +255,7 @@ public final class ProjectScreen extends Screen {
     }
     @Override public boolean mouseScrolled(double mx,double my,double hor,double amount){
         if(super.mouseScrolled(mx,my,hor,amount))return true;
-        if(amount==0||pages==1)return false;page(amount<0?1:-1);return true;
+        if(amount==0||pages==1||mx<l||mx>r||my<a||my>b)return false;page(amount<0?1:-1);return true;
     }
     @Override public void extractBackground(GuiGraphicsExtractor g,int mx,int my,float dt){
         g.fill(0,0,width,height,0xa0070e15);

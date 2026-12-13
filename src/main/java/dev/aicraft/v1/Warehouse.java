@@ -12,13 +12,15 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.entity.Entity;
 
 final class Warehouse {
-    static final String[] ROLES={"取货","满盒取货","手动散货","自动换盒","只读库存","存入","运行补充","投料","成品","空盒供应","机器人补给","装盒输出"};
+    static final String[] ROLES={"取货","满盒取货","手动散货","自动换盒","只读库存","存入","运行补充","投料","成品","空盒供应","机器人补给","装盒输出","保护范围"};
     static final String[] TYPES={"生产","加工","存储","复杂配方合成站","树场","大型熔炉组","全物品","大宗存储","多物品存储","自定义"};
     static final String[] MODES={"开关控制","独立启停","一键启动","自动运行","脚本控制","Carpet 假人","机器人操作","玩家操作"};
     static class Zone {
-        String name="",role="取货",dimension="",a="",b="",item="",method="容器",stand="",look="",accept="全部",mode="";
+        String name="",role="取货",dimension="",a="",b="",item="",method="容器",stand="",look="",accept="全部",mode="",sources="",button="",after="",entityType="";
         int wait=180,floor=0,minimum=0,target=0,priority=0;
         Map<String,String> mapping=new TreeMap<>();
+        boolean triggers(){return !button.isBlank()||!after.isBlank();}
+        String dispatchSteps(){return after.isBlank()&&!button.isBlank()?"button "+button:after;}
         boolean source(){return Set.of("取货","成品","满盒取货","手动散货","自动换盒","装盒输出").contains(role);}
         boolean bulk(){return role.equals("满盒取货")||role.equals("装盒输出");}
         boolean supports(String id){return item.isBlank()||Arrays.asList(item.split("[,，\\s]+")).contains(id);}
@@ -48,7 +50,16 @@ final class Warehouse {
                     ||((long)(y.getX()>>4)-(x.getX()>>4)+1)*((y.getZ()>>4)-(x.getZ()>>4)+1)>256)
                 throw new IllegalArgumentException("选区超界或覆盖超过 256 区块");
             if(wait<0||wait>3600||priority<0||floor<0||minimum<0||target<0)throw new IllegalArgumentException("请检查等待秒数和库存阈值");
-            if(!method.equals("容器")){pos(stand);pos(look);}
+            if(!role.equals("存入")||!Set.of("容器","实体容器").contains(method))button="";
+            if(!method.equals("实体容器"))entityType="";
+            if(!role.equals("存入"))after="";
+            if(!after.isBlank()){
+                MachineRuntime.script(after);
+                button="";
+            }
+            if(!button.isBlank())pos(button);
+            if(method.equals("实体容器")&&entityType.isBlank())throw new IllegalArgumentException("请指定实体类型，例如 minecraft:chest_minecart");
+            if(!Set.of("容器","实体容器").contains(method)){pos(stand);pos(look);}
             if(!item.isBlank())item=String.join(" ",Arrays.stream(item.split("[,，\\s]+")).map(ProjectDesk::itemId).toList());
             if(role.equals("运行补充")&&item.isBlank())throw new IllegalArgumentException("请指定消耗品");
             if(role.equals("运行补充")&&target>0&&target<minimum)throw new IllegalArgumentException("补至数量不能低于最低数量");
@@ -69,6 +80,7 @@ final class Warehouse {
         return out;
     }
     static String get(JsonObject o,String k,String def){return o!=null&&o.has(k)&&!o.get(k).isJsonNull()?o.get(k).getAsString():def;}
+    static boolean storage(JsonObject m){return get(m,"category","").equals("存储")||Set.of("存储","全物品","大宗存储","多物品存储","普通仓库").contains(get(m,"template",""));}
     static String control(JsonObject m){return get(m,"control","独立启停");}
     static BlockPos pos(String s){
         var v=s.strip().split("[,，\\s]+");
@@ -98,6 +110,10 @@ final class Warehouse {
     }
     record Bin(BlockPos p,Container c,String key){}
     static List<Bin> scan(ServerLevel level,Zone z,boolean require){
+        return scan(level,z,require,false);
+    }
+    // Only the owner's explicit classification request can read a draft. Never publish draft access.
+    private static List<Bin> scan(ServerLevel level,Zone z,boolean require,boolean draft){
         var out=new ArrayList<Bin>();var seen=new HashSet<BlockPos>();var a=z.min();var b=z.max();
         if(level==null)throw new IllegalArgumentException("维度不可用");
         for(int x=a.getX()>>4;x<=b.getX()>>4;x++)for(int k=a.getZ()>>4;k<=b.getZ()>>4;k++){
@@ -105,36 +121,48 @@ final class Warehouse {
             if(chunk==null){if(require)throw new IllegalArgumentException("区域未完整加载 "+z.name);continue;}
             for(var entry:chunk.getBlockEntities().entrySet()){
                 var p=entry.getKey();
-                if(!inside(p,a,b)||seen.contains(p)||!(entry.getValue() instanceof Container))continue;
+                if(z.method.equals("实体容器")||!inside(p,a,b)||seen.contains(p)||!(entry.getValue() instanceof Container))continue;
                 var parts=SupplyScope.parts(level,p);
-                if(parts.stream().anyMatch(q->!inside(q,a,b)||!safe(level.getBlockEntity(q)))){
-                    if(require)throw new IllegalArgumentException("容器跨界、上锁或不可读 "+xyz(p));continue;
+                String error="";
+                for(var q:parts){
+                    if(!inside(q,a,b)){error="双容器另一半在选区外 "+xyz(q);break;}
+                    if(!level.isLoaded(q)){error="区块未加载 "+xyz(q);break;}
+                    if(!safe(level.getBlockEntity(q))){error="容器上锁、未生成战利品或不可读 "+xyz(q);break;}
+                    if(!draft&&!MachineAccess.point(level,q,"read")){error="此位置未登记读取权限 "+xyz(q);break;}
+                }
+                if(error.isEmpty()&&parts.size()==2&&!SupplyScope.parts(level,parts.get(1)).contains(p))error="双容器连接已变化";
+                if(!error.isEmpty()){
+                    if(require)throw new IllegalArgumentException(xyz(p)+" · "+error);
+                    continue;
                 }
                 seen.addAll(parts);
                 var first=Collections.min(parts);
-                var c=ProjectStock.at(level,first);
-                if(c==null&&parts.size()==1)c=(Container)entry.getValue();
-                if(c!=null)out.add(new Bin(first,c,xyz(first)));
-                else if(require)throw new IllegalArgumentException("无法打开 "+xyz(p));
+                Container c=(Container)level.getBlockEntity(first);
+                if(parts.size()==2)c=new CompoundContainer(c,(Container)level.getBlockEntity(Collections.max(parts)));
+                out.add(new Bin(first,c,xyz(first)));
             }
         }
-        for(var e:level.getEntities((Entity)null,new AABB(a.getX(),a.getY(),a.getZ(),b.getX()+1,b.getY()+1,b.getZ()+1),v->v instanceof Container))
-            if(inside(e.blockPosition(),a,b)&&safe(e))out.add(new Bin(e.blockPosition().immutable(),(Container)e,e.getUUID().toString()));
+        if(z.method.equals("实体容器"))for(var e:level.getEntities((Entity)null,new AABB(a.getX(),a.getY(),a.getZ(),b.getX()+1,b.getY()+1,b.getZ()+1),v->v instanceof Container))
+            if(inside(e.blockPosition(),a,b)&&(draft||MachineAccess.point(level,e.blockPosition(),"read"))&&safe(e)&&(z.entityType.isBlank()||z.entityType.equals(net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString())))out.add(new Bin(e.blockPosition().immutable(),(Container)e,e.getUUID().toString()));
         out.sort(Comparator.comparing(Bin::p).thenComparing(Bin::key));return out;
     }
-    static Map<String,String> classify(ServerLevel level,Zone zone){
+    static Map<String,String> classify(ServerLevel level,Zone zone,Map<String,Object> report){
         var map=new TreeMap<String,String>();var bad=new ArrayList<String>();
-        for(var bin:scan(level,zone,true)){
+        var bins=scan(level,zone,true,true);
+        report.put("containers",bins.size());
+        if(bins.isEmpty())throw new IllegalArgumentException("未识别到容器，请检查选框和容器类型");
+        for(var bin:bins){
             String key="";
             for(int i=0;i<bin.c().getContainerSize();i++){
                 var s=bin.c().getItem(i);
                 if(s.isEmpty())continue;
-                if(!CraftBatch.usable(s)||BoxedItems.shulker(s)||!key.isEmpty()&&!key.equals(WorldAccess.item(s))){bad.add(bin.key());break;}
+                if(!CraftBatch.usable(s)||BoxedItems.shulker(s)||!key.isEmpty()&&!key.equals(WorldAccess.item(s))){bad.add(bin.key());key="";break;}
                 key=WorldAccess.item(s);
             }
             if(!key.isEmpty())map.put(bin.key(),key);
         }
-        if(!bad.isEmpty())throw new IllegalArgumentException("杂箱或特殊组件，保留旧映射 "+bad);
+        report.put("bindings",map);report.put("mixed",bad);report.put("mapped",map.size());report.put("empty",bins.size()-bad.size()-map.size());
+        if(!bad.isEmpty())throw new IllegalArgumentException("发现 "+bad.size()+" 个杂箱或特殊物品，旧对应关系已保留。请检查 "+bad.stream().limit(6).toList());
         return map;
     }
 }

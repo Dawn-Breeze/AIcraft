@@ -19,7 +19,7 @@ final class PlanningCatalog {
 
     private static final Set<String> COMMON=Set.of(
             "catalog.search","catalog.describe","detail.read",
-            "body.status","pack.count","pack.equip","pack.drop","pack.give","world.sweep","body.wait","companion.move","combat.engage","combat.clear","machine.assemble","pack.service",
+            "body.status","pack.count","pack.equip","pack.drop","pack.give","world.sweep","body.wait","companion.move","combat.engage","combat.clear","machine.assemble","machine.stock","machine.list","machine.withdraw","machine.deposit","machine.run","machine.feed","stock.query","pack.service",
             "world.block","world.find","world.entities","world.collect","world.goto","world.act","world.locate_biome",
             "mine.prospect","route.go","route.list","travel.go","memory.recall",
             "inventory.inspect","inventory.take","inventory.put","inventory.move","inventory.transfer",
