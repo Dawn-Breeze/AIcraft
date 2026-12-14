@@ -2,5 +2,5 @@
   "required": true,
   "package": "dev.aicraft.v1.mixin",
   "mixins": ["BlockItemPlacement","CraftingPickup","PortalArrival","StorageIdentity","WarehouseChange","PortableInventory","PortablePickup","FlightRocketState","FlightGravity","GatewayExit","GatewayPearlLanding","RecordedCommands","RecordedInteractions"],
-  "client": []
+  "client": ["CompanionSkin","CompanionName"]
 }

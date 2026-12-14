@@ -175,7 +175,7 @@ public final class AICraft implements ModInitializer {
 
     private static String mention(String text) {
         String message = text.substring(1).stripLeading();
-        for (String name : new String[] {RobotBody.NAME, "机器人"}) {
+        for (String name : new String[] {RobotLook.label(),RobotBody.NAME, "机器人"}) {
             if (message.equalsIgnoreCase(name)) return "";
             if (message.regionMatches(true, 0, name + " ", 0, name.length() + 1)) return message.substring(name.length()).strip();
         }
@@ -233,7 +233,7 @@ public final class AICraft implements ModInitializer {
         for (int from = 0; from < text.length();) {
             int to = Math.min(from + 320, text.length());
             if (to < text.length() && Character.isHighSurrogate(text.charAt(to - 1))) to--;
-            player.sendSystemMessage(Component.literal("[机器人] " + text.substring(from, to)));
+            player.sendSystemMessage(Component.literal("["+RobotLook.label()+"] " + text.substring(from, to)));
             from = to;
         }
     }

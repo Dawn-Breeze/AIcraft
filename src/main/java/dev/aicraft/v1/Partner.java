@@ -19,7 +19,7 @@ final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
     static final Set<String> RECOVERABLE_WRITES = Set.of("inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
         "world.act","world.goto","world.collect","mine.prospect","pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
-        "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run","machine.assemble","pack.service","pack.unbundle","machine.deposit","machine.withdraw","machine.feed","pack.drop","pack.give","combat.clear","world.sweep","body.wait","companion.move");
+        "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run","machine.assemble","pack.service","pack.unbundle","machine.deposit","machine.withdraw","logistics.fetch","machine.feed","pack.drop","pack.give","combat.clear","world.sweep","body.wait","companion.move");
     private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
     private final MinecraftServer server;
     private final Tools tools = new Tools();
@@ -41,6 +41,8 @@ final class Partner {
     private final String messageRoutingSession=UUID.randomUUID().toString();
     private final String transferSession=UUID.randomUUID().toString();
     private Work work;
+    private FetchWork suspendedFetch;
+    private String suspendedJob="";
     private JsonObject call;
     private int generation, delay, errors, repeats;
     private String lastAttempt = "";
@@ -63,6 +65,7 @@ final class Partner {
         this.server=server;
         SessionFeed.clear();
         var dir=server.getWorldPath(LevelResource.ROOT).resolve("aicraft");
+        RobotLook.load(dir);
         journal=new Journal(dir);
         machines=new MachineRuntime(server,journal,dir,tools.knowledge);
         machines.body=()->body;
@@ -101,7 +104,7 @@ final class Partner {
         ledger=new GoalLedger(dir);
         portableStorage=new PortableStorage(dir);
         if (ledger.goal!=null) owner=UUID.fromString(ledger.goal.get("owner").getAsString());
-        if (ledger.state().equals("active") && transfer() != null) {
+        if (ledger.state().equals("active") && (transfer()!=null||FetchWork.TOOL.equals(Warehouse.get(ledger.goal.getAsJsonObject("action"),"tool","")))) {
             ledger.goal.addProperty("manualPause",true);
             ledger.state("paused");
         }
@@ -188,6 +191,7 @@ final class Partner {
     }
     void removeTask(String id) {
         suspendedWaits.remove(id);
+        if(ledger.goal!=null&&id.equals(ledger.id()))suspendedFetch=null;
         if(ledger.goal!=null && id.equals(ledger.id()) && !ledger.finished()) {
             invalidateRequest();
             interrupt("TASK_REMOVED");
@@ -225,8 +229,13 @@ final class Partner {
         enqueueAt(p,text,urgent,learning,messageAnchor(p));
     }
 
+    private JsonObject order(String text,JsonObject scene){
+        return FetchOrder.parse(text,tools.knowledge,machines,ledger.history,Warehouse.get(scene,"dimension",WorldAccess.dimension(body.player().level())));
+    }
     private void enqueueAt(ServerPlayer p,String text,boolean urgent,boolean learning,JsonObject anchor) {
-        if(text.isBlank() || text.length()>4000 || !planner.available() && (learning || LocalRoute.parse(text,routes)==null))
+        var fetch=learning?null:order(text,anchor);
+        if(fetch!=null)anchor.add("localOrder",fetch);
+        if(text.isBlank() || text.length()>4000 || !planner.available() && fetch==null && (learning || LocalRoute.parse(text,routes)==null))
             throw new IllegalArgumentException("请检查任务内容和模型密钥。");
         defensePaused=false;
         if (ledger.goal==null || ledger.finished() && work==null && defense==null && ledger.tasks().isEmpty()) {
@@ -259,6 +268,7 @@ final class Partner {
         if (recheck) text="请根据我现在的位置和最新现场重新检查刚才等待的条件。玩家原话："+text;
         String instruction=ledger.supplement(id,player.getUUID().toString(),text,scene);
         suspendedWaits.remove(id);
+        if(id.equals(ledger.id()))suspendedFetch=null;
         journal.append("goal/supplemented",id,Map.of("text",text,"scene",scene,"intentRevision",ledger.revision(id)));
         if (id.equals(ledger.id())) {
             invalidateRequest();
@@ -317,16 +327,20 @@ final class Partner {
     }
     void newGoal(ServerPlayer p,String text) {
         if(text.length()<=4000&&!text.isBlank()&&!cancellationPending()&&tryQuick(p,text.strip()))return;
-        if(text.isBlank() || text.length()>4000 || Model.key().isBlank()) throw new IllegalArgumentException("请检查目标长度和模型密钥。");
+        if(text.isBlank() || text.length()>4000) throw new IllegalArgumentException("请检查目标长度。");
         if(cancellationPending()) throw new IllegalStateException("当前任务正在结束，请稍后建立新任务。");
         if(ledger.goal!=null && (ledger.goal.has("action") || work!=null || transfer()!=null && !ledger.finished()))
             throw new IllegalStateException("请先完成、取消或结算当前任务。");
         ensure(p);
+        var scene=messageAnchor(p);
+        var fetch=order(text,scene);
+        if(fetch!=null)scene.add("localOrder",fetch);
+        else if(Model.key().isBlank())throw new IllegalArgumentException("请检查模型密钥。");
         defensePaused=false;
         stopRouting();
         invalidateRequest();
         if(ledger.goal!=null) journal.append("goal/archived",ledger.id(),ledger.goal);
-        ledger.begin(text,messageAnchor(p),p.getUUID().toString(),false);
+        ledger.begin(text,scene,p.getUUID().toString(),false);
         errors=0; repeats=0; delay=0; lastAttempt="";
     }
     void learn(ServerPlayer p) { receive(p,"用 skills.study 从最近的实际回执总结可复用规律，source=observed，保存为候选。",true); }
@@ -383,6 +397,8 @@ final class Partner {
             if (player==null) continue;
             var targets=ledger.replyTargets(message.owner().toString());
             var local=TaskMessageRouter.local(message.text(),targets);
+            if(local==null&&order(message.text(),message.scene())!=null)
+                local=new TaskMessageRouter.Decision(TaskMessageRouter.Kind.NEW,null);
             if (local!=null) {
                 applyRoute(player,message,targets,local);
                 continue;
@@ -394,7 +410,7 @@ final class Partner {
             }
             CompletableFuture<TaskMessageRouter.Decision> routing;
             try {
-                routing=TaskMessageRouter.classify(message.text(),candidates,messageRoutingSession);
+                routing=TaskMessageRouter.classify(message.text(),candidates,messageRoutingSession,ledger.history);
             } catch (RuntimeException invalid) {
                 unassigned(player,message,candidates,"暂时无法判断消息归属");
                 continue;
@@ -704,6 +720,8 @@ final class Partner {
         start(tool,args,agent,resumeWait,false);
     }
     private void start(String tool,JsonObject args,boolean agent,JsonObject resumeWait,boolean manualTransfer) {
+        if(agent&&tool.equals(FetchWork.TOOL)&&"toss".equals(Warehouse.get(args,"delivery",""))
+                &&!ledger.instruction().matches("(?s).*(丢给我|扔给我|抛给我).*"))throw new IllegalArgumentException("需要明确指定向玩家抛出");
         boolean writes=worldAction(tool);
         boolean prospecting=agent && tool.equals("mine.prospect");
         boolean resumeProspect=prospecting && resumeWait!=null;
@@ -1228,7 +1246,22 @@ final class Partner {
                 tell(feedback==null?AICraft.JSON.toJson(result):feedback);
             }
         }
+        boolean localFetch=agent&&FetchWork.TOOL.equals(call.get("tool").getAsString())&&ledger.revision()==0
+                &&ledger.goal.getAsJsonObject("messageScene").has("localOrder");
         call=null;
+        if(localFetch){
+            var data=AICraft.JSON.toJsonTree(result.evidence()).getAsJsonObject();
+            var verb=switch(Warehouse.get(data,"delivery","")){
+                case "keep"->"已留在机器人背包";case "toss"->"已向你抛出";case "container","machine"->"已存入";default->"已交给你";
+            };
+            var report=verb+" "+Warehouse.get(data,"delivered","0")+"/"+Warehouse.get(data,"amount","?")+" 件 "+Warehouse.get(data,"item","");
+            if(data.has("remainder")&&data.get("remainder").getAsInt()>0)report+=" · 随身余料 "+data.get("remainder");
+            if(!result.state().equals("verified")){
+                pause(result.code()+" · 已取 "+Warehouse.get(data,"loaded","0")+" 件 · "+report);return;
+            }
+            ledger.state("complete");journal.append("goal/completed",ledger.id(),Map.of("instruction",ledger.instruction(),"text",report));
+            tell(report);return;
+        }
         if (agent && result.code().equals("WATER_INLET_UNSEALED")) {
             pause("到达下方落脚点后未能确认入口封堵，已暂停采集。");
             return;
@@ -1286,6 +1319,22 @@ final class Partner {
     }
 
     private void plan() {
+        var interruptedFetch=ledger.goal.getAsJsonObject("action");
+        if(interruptedFetch!=null&&suspendedFetch!=null&&suspendedJob.equals(Warehouse.get(interruptedFetch,"job",""))){
+            if(!suspendedFetch.canContinue(body)||generation!=body.generation()||!WorldAccess.dimension(body.player().level()).equals(runningDimension)){
+                pause("暂停期间机器人或货物已变动，请核对背包后处理原订单。");return;
+            }
+            work=suspendedFetch;suspendedFetch=null;
+            call=interruptedFetch.deepCopy();call.remove("reason");
+            journal.append("local/fetch_resumed",ledger.id(),call);return;
+        }
+        var sceneAtOrder=ledger.goal.getAsJsonObject("messageScene");
+        if(sceneAtOrder!=null&&sceneAtOrder.has("localOrder")&&ledger.revision()==0&&!ledger.goal.has("action")
+                &&!ledger.goal.has("lastResult")&&!ledger.goal.has("transfer")){
+            var args=sceneAtOrder.getAsJsonObject("localOrder").deepCopy();
+            journal.append("local/fetch",ledger.id(),args);
+            start(FetchWork.TOOL,args,true);return;
+        }
         if (localRoute()) return;
         var scene=Perception.nearby(body.player());
         if (!planner.available()) { pause("请设置模型密钥后恢复目标。"); return; }
@@ -1304,7 +1353,9 @@ final class Partner {
                 ledger.goal.add("recoveryScene",observation);
             }
         }
-        var messages=PlanningContext.build(ledger.goal,scene,tools,skills,journal,machines.summaries("",16));
+        var context=ledger.goal.deepCopy();
+        if(!ledger.history.isEmpty())context.add("completedHistory",AICraft.JSON.toJsonTree(ledger.history));
+        var messages=PlanningContext.build(context,scene,tools,skills,journal,machines.summaries("",16));
         var lastError=ledger.goal.getAsJsonObject("lastError");
         boolean shorterRetry=lastError!=null && lastError.has("outputTruncated") && lastError.get("outputTruncated").getAsBoolean();
         String task=ledger.id();
@@ -1643,6 +1694,9 @@ final class Partner {
             ledger.saveCheckpoint();
         }
         if (work instanceof CraftBatch) call.add("targets",AICraft.JSON.toJsonTree(work.recoveryTargets()));
+        if(work instanceof FetchWork fetch&&reason.equals("PLAYER_STOP")&&call.get("worldAction").getAsBoolean()){
+            suspendedFetch=fetch;suspendedJob=call.get("job").getAsString();
+        }
         call.add("progress",AICraft.JSON.toJsonTree(work.progress())); call.addProperty("reason",reason);
         work.cancel(); work=null;
         journal.append("job/interrupted",call.get("tracked").getAsString(),call);
@@ -1668,6 +1722,7 @@ final class Partner {
     }
     void dismiss(ServerPlayer p) { stop(p); if(body!=null) body.remove(); body=null; }
     void close() {
+        RobotLook.actor=null;
         closed=true;
         survival.reset();
         stopRouting();

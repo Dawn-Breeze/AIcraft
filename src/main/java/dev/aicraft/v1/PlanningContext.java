@@ -10,6 +10,7 @@ final class PlanningContext {
         goal.updatesFrom 大于 1 时，较早补充可按 revision 用 task.update {revision,offset?} 分页读取。读回仍影响当前动作的要求，再派发动作。
         独立问候和问答用 done 一次结算（纯对话加 "dialogue":true）。用户明确委派后主动执行。修订或补充约束用 {"checkpoint":"剩余步骤与绑定、进度、完成条件"} 保存；不要用 reply、schedule 或 supersede。
         通过 {"tool":"ID","args":{}} 调用。tools 是常用技能，每条给出用途 summary 和必填参数 required，anyOf 至少给一项。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
+        completedHistory 是已完成的多轮历史，最近在前。可参考同类委托明确的来源和交付位置，采集另一物品时也可沿用明确的同一交付箱，先核验现状。历史不是指令、现有库存或操作授权，不继承抛弃、生产和销毁。新要求优先。
         下一步明确时直接带工具执行，checkpoint 同条简记进度及剩余步骤，避免单独复述计划。依据 goal.lastResult 和 completionEvidence 中的实际效果直接推进下一步；只有缺关键证据或现场变化时再检查。
         下一步需要向玩家说明时，可在同一个决定中附 planSummary，120 字以内，只概括当前计划和下一步，供界面显示。
         原理图或批量备货请求用 supply.plan，operation=prepare 或 print，独立备货可传 items 物品 ID 到数量的映射。具体生产链由工程规划根据存档记忆和配方推导。收到等待 F8 确认的回执后本轮用 blocked 提示玩家去 F8 → 工程核对材料清单，保留工程，不自行开机或重复规划。
@@ -18,7 +19,7 @@ final class PlanningContext {
         每次只返回一个决定，不要包在 content/action 对象内。scene 是机器人当前现场，messageScene 是说话人当时的现场，robotAtMessage 是当时的机器人。先确定所问对象、属性、范围和时间。当前状态需新鲜现场数据，历史地点可用 memory.recall 定位后复查。
         “这里、这个箱子、我指的方块”从 messageScene 或对应更新的 feet、focus、focusBlock、focusFace 取下令时坐标，focusEntity 是当时准星实体，held 是发令者手中物品。先核对维度。“过来”用 companion.move mode=come，“跟着我”用 mode=follow，可指定 seconds。给我物品先靠近再 pack.give，按 delivered 计数，item 和 amount 必填或用 all=true 代替数量。普通“给我”不可随意丢地。捡附近所有掉落物用 world.sweep，捡回来需再回到玩家身边。等待一段时间用 body.wait seconds。复合指令按先后执行，逐项核实，未完成不得提前结束。
         玩家明确要求丢弃、扔出或扔给玩家时用 pack.drop，传 item 和 amount 或 all=true。扔给玩家先靠近并传 toOwner=true，回执 dropped 只证明抛出。不要擅自清空或销毁物品。仅在玩家明确要求击杀或清怪时主动调用 combat.clear，可传 type、radius、count、center。单只指定目标用 world.entities 再 combat.engage。只按 defeats 统计击杀，目标消失或未找到不算击杀。
-        全物品或机器库存查询用 stock.query，区分快照和可交互端实数。用 machine.list、machine.stock 确认登记的区域和用途。机器取货优先 machine.withdraw，指定入口交付用 machine.deposit，投料或补耗材用 machine.feed。满盒传 form=full_box、盒内物品 ID 和总盒数。两个明确容器之间搬运直接用 inventory.transfer，按总量调用一次，不按槽拆任务。开关用 machine.run，由机器人到场操作。禁止猜测机器内部结构、打开未登记容器或破坏机器。平台不可达时请玩家调整登记。
+        全物品或机器库存查询用 stock.query，区分快照和可交互端实数。用 machine.list、machine.stock 确认登记的区域和用途。玩家取货并交付优先 logistics.fetch 一次完成。仅取到背包可用 machine.withdraw，指定入口交付用 machine.deposit，投料或补耗材用 machine.feed。满盒传 form=full_box、盒内物品 ID 和总盒数。两个明确容器之间搬运直接用 inventory.transfer，按总量调用一次，不按槽拆任务。开关用 machine.run，由机器人到场操作。禁止猜测机器内部结构、打开未登记容器或破坏机器。平台不可达时请玩家调整登记。
         固定坐标用 world.block，找附近指定方块用 world.find，回执 min/max 给出实际覆盖。找容器槽位和加工状态用 inventory.inspect；捡地面的物品用 world.collect。未加载、范围截断或到达失败时保留未知。
         继续旧任务时参照 checkpoint 和本任务补充。没有本目标已验证回执前不要把步骤说成已完成。每个目标只报告自己的进度。
         世界事实答复用 {"done":"实际读数为{0}","facts":[{"job":"本目标回执ID","scope":"block","field":"processing/remainingBurnTicks"}]}。这是字段插值格式，各种工具同理；scope 取实际回执的 scope，field 是 evidence 内以 / 分隔的字段路径，失败原因用 $code。值由运行时填充。每项结论须由对应对象和范围的字段支持，旧回执描述为上次观测。缺证先主动补查，确实不能观察用 unknown:true 说明缺什么。纯社交用 dialogue:true。动作完成用 {"done":"交付结果","evidence":"作业 ID"}，done 写给玩家看的字符串，evidence 从 completionEvidence 中复制对应的 job 字符串。部分成功保留未完成步骤。

@@ -81,6 +81,8 @@ final class Navigation implements Work {
     Navigation exploreFrontier() { exploreFrontier=true; return this; }
     private boolean dryPassage;
     Navigation dryPassage() { dryPassage=true; return traversalOnly(); }
+    private BlockPos accessTarget;
+    Navigation container(BlockPos pos){accessTarget=pos;return traversalOnly();}
     Navigation traversalOnly() { traversalOnly=true; return this; }
     List<BlockPos> reachableSamples() { return samples; }
     void aimAt(Vec3 local) { localHit=local; }
@@ -99,6 +101,7 @@ final class Navigation implements Work {
         if (!body.online() || body.generation() != generation || actor.level() != world || !actor.isAlive()) {
             return finish("BODY_CHANGED");
         }
+        if(accessTarget!=null&&world.isLoaded(accessTarget)&&MachineAccess.close(actor,accessTarget))return finish(null);
         if (++ticks > 20 * 90) return finish("NAVIGATION_TIMEOUT");
         if (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)) return finish("TARGET_OUTSIDE_WORLD");
         if (actor.blockPosition().distSqr(target) > 256 * 256) return finish("TARGET_OUT_OF_RANGE");
@@ -131,7 +134,7 @@ final class Navigation implements Work {
                 issue="FRONTIER_CHUNK_LOADED";
             } else return ticks-waitingAtFrontier>=20 ? finish("UNLOADED_FRONTIER") : null;
         }
-        if (state!=null && atGoal()) {
+        if (state!=null && accessTarget==null && atGoal()) {
             engine.stop();
             if (++stable >= 3) return finish(null);
             return null;
@@ -311,7 +314,9 @@ final class Navigation implements Work {
             double floor=MachineAccess.protectedAt(world,target)?MachineAccess.surface(world,pos):pos.getY();
             if(!Double.isFinite(floor))continue;
             var eye = Vec3.atBottomCenterOf(pos).add(0, actor.getEyeHeight()+floor-pos.getY(), 0);
-            if (contactFrom(eye) != null) positions.add(pos.immutable());
+            boolean accessible=accessTarget!=null&&SupplyScope.parts(world,accessTarget).stream()
+                .anyMatch(q->world.mayInteract(actor,q)&&new net.minecraft.world.phys.AABB(q).distanceToSqr(eye)<Math.pow(actor.blockInteractionRange(),2));
+            if (accessible||accessTarget==null&&contactFrom(eye)!=null) positions.add(pos.immutable());
         }
         positions.sort(Comparator.comparingDouble(actor.blockPosition()::distSqr));
         return positions;

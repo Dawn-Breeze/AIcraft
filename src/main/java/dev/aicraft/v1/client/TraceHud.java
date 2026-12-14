@@ -48,7 +48,8 @@ public final class TraceHud implements HudElement {
         graphics.fill(x,y,x+w,y+h,DisplaySettings.enabled("opaque")?0xe30d1c24:0x970d1c24);
         graphics.fill(x,y,x+w,y+14,0xee19323c);
         graphics.fill(x,y,x+2,y+h,accent);
-        line(graphics,client.font,"AICraft",x+7,y+3,50,accent);
+        var look=dev.aicraft.v1.RobotLook.active();
+        line(graphics,client.font,look==null||look.name().isBlank()?"AICraft":look.name(),x+7,y+3,43,accent);
         String task=(current==null?"":state(current.state()))+(q.isEmpty()?"":" · 排队 "+q.size());
         if(task.isEmpty())task=project==null?"动态":"工程";
         line(graphics,client.font,task,x+Math.max(50,w-6-client.font.width(task)),y+3,w-55,MUTED);

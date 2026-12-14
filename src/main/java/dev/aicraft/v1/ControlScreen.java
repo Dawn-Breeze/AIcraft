@@ -561,7 +561,7 @@ public final class ControlScreen extends Screen {
                 danger("替换当前",()->execute("new",args("text",val("text")))));
             line("常用口令 · 点选填入，编辑后提交",MINT);
             for(String command:List.of("过来","跟着我","去我指的地方","原地等10秒","捡起附近的掉落物","给我16个火把",
-                    "丢弃20个圆石","清理附近12格内的僵尸","查一下全物品的圆石库存和出口数量","从我指的箱子取一组圆石，然后回来交给我"))
+                    "取200个圆石","取一盒半圆石","丢弃20个圆石","清理附近12格内的僵尸","查一下全物品的圆石库存和出口数量","从我指的箱子取一组圆石，然后回来交给我"))
                 link(command,()->{change("text",command);rebuildWidgets();});
             hint("持续跟随可用聊天口令 @别跟了 或暂停按钮结束。复杂指令需要模型。");
             return;
@@ -657,6 +657,7 @@ public final class ControlScreen extends Screen {
         choose("thinking","思考模式",model.thinking(),"off","auto","on");
         choose("effort","推理强度",model.effort(),"low","high","max");
         choose("json","JSON 模式",String.valueOf(model.jsonMode()),"true","false");
+        hint("要求接口返回 JSON 对象，方便读取任务和参数。接口不支持时关闭。");
         line(!Model.environmentKey(model).isBlank()?"使用环境变量，优先于密钥文件":
                 java.nio.file.Files.isRegularFile(Model.keyFile(model))?"本地密钥已配置":"尚未配置密钥",GOLD);
         lines.add(new Line(22,top->{
@@ -825,7 +826,18 @@ public final class ControlScreen extends Screen {
         var inv=obj("inventory");
         var totals=inv.getAsJsonObject("totals");
         if(page.equals("stockDetail")){
-            line(id,MINT);
+            var stack=AssemblyStation.stack(id);int size=stack.getMaxStackSize();
+            line(stack.getHoverName().getString()+"   ·   "+id,MINT);
+            field("qty","取货数量","1");
+            if(size==16||size==64)choose("unit","按单位","个","个","组","盒");
+            row(primary("取到我这里",()->{
+                int qty=Integer.parseInt(val("qty").strip());
+                String unit=size==16||size==64?val("unit"):"个";
+                if(qty<=0||(long)qty*(unit.equals("盒")?27*size:unit.equals("组")?size:1)>100000)
+                    throw new IllegalArgumentException("单次取货为 1 至 100000 件");
+                execute("queue",args("text","取"+qty+unit+id+"给我"));
+            }));
+            hint("从登记出口取货，存储优先。只读库存计入盘点，不能直接取用。");
             var matches=inv.getAsJsonObject("locations").getAsJsonArray(id);
             if(matches!=null)for(var loc:matches)hint(loc.getAsString());
             else hint("当前无记录");
@@ -1299,7 +1311,29 @@ public final class ControlScreen extends Screen {
             }
         }
     }
+    private void saveLook(String png){
+        var a=args("name",val("nickname"),"slim",val("arms").equals("细手臂"));
+        if(png!=null)a.addProperty("png",png);
+        execute("appearance",a);
+    }
+    @Override public void onFilesDrop(List<java.nio.file.Path> files){
+        if(!section.equals("body")||!page.equals("appearance")||busy||files.size()!=1)return;
+        try{saveLook(RobotLook.importFile(files.getFirst()));}
+        catch(RuntimeException e){notice=e.getMessage();}
+    }
     private void body(){
+        if(page.equals("appearance")){
+            field("nickname","显示名称 · 留空恢复默认",str("nickname"));
+            choose("arms","皮肤模型",flag("slim")?"细手臂":"标准","标准","细手臂");
+            hint((flag("skin")?"已使用本地皮肤。":"当前使用默认皮肤。")+"拖入一个 64×64 PNG 立即保存，或粘贴文件路径。只存入当前世界。");
+            field("pngFile","本地 PNG 路径 · 可选","");
+            row(primary("保存外观",()->{
+                String file=val("pngFile").strip().replace("\"","");
+                try{saveLook(file.isEmpty()?null:RobotLook.importFile(java.nio.file.Path.of(file)));}
+                catch(RuntimeException bad){notice=bad.getMessage();}
+            }),action("恢复默认皮肤",()->saveLook("")));
+            return;
+        }
         if(page.equals("gear")){
             var o=obj("gear");
             titleText+="  /  随身物资";
@@ -1324,6 +1358,7 @@ public final class ControlScreen extends Screen {
             });return;
         }
         row(primary("随身物资与杂物",()->go("gear","")),action("执行补给",()->tool("pack.service",new JsonObject())),action("拆出一个空盒",()->tool("pack.unbundle",new JsonObject())));
+        row(action("名称与皮肤   ·   "+(str("nickname").isBlank()?"默认":str("nickname")),()->go("appearance","")));
         hint(str("service"));
         line(flag("online")?"机器人已在线":"机器人离线",MINT);
         row(primary("召唤",()->quick("spawn")),danger("收回",()->quick("dismiss")));

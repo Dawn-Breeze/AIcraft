@@ -353,7 +353,11 @@ final class RouteTravel implements Work {
                 : book.plan(body,goal,pearls,excluded,arrived,false,discovery,rockets);
     }
     private boolean touch(RouteBook.Point point) { return containerGoal && point.id().equals(goal.id()); }
+    private boolean registeredBin(){
+        return Set.of("@delivery","@supply","@deposit","@feed").contains(goal.id());
+    }
     private boolean reachedDestination(net.minecraft.server.level.ServerPlayer actor) {
+        if(containerGoal&&registeredBin()&&actor.level().isLoaded(goal.pos()))return MachineAccess.close(actor,goal.pos());
         return containerGoal ? actor.isWithinBlockInteractionRange(goal.pos(),0) : actor.blockPosition().equals(walkingGoal(goal));
     }
     private boolean startWalk(RouteBook.Point point) {
@@ -363,6 +367,7 @@ final class RouteTravel implements Work {
         if(current.distSqr(goalPos)<=224*224) {
             var mode=touch(point) ? Navigation.Mode.TOUCH : Navigation.Mode.FEET;
             navigation=new Navigation(body,goalPos,mode,null).exploreFrontier().traversalOnly();
+            if(touch(point)&&registeredBin())navigation.container(goalPos);
             return true;
         }
         var delta=Vec3.atBottomCenterOf(goalPos).subtract(actor.position()).normalize();

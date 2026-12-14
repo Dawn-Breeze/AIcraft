@@ -39,6 +39,10 @@ final class MachineRuntime {
     private long tick;
     private final java.util.Map<String,Warehouse.Zone> stationInputs=new LinkedHashMap<>();
     private final java.util.Map<String,List<Warehouse.Zone>> zoneCache=new LinkedHashMap<>();
+    List<String> sourcesByType(String prefer){
+        return machines.keySet().stream().sorted(java.util.Comparator.<String,Boolean>comparing(k->!Warehouse.storage(machines.get(k).data))
+            .thenComparing(k->!k.equals(prefer))).toList();
+    }
     int revision(String id){var m=machines.get(id);return m==null?-1:integer(m.data,"revision",0);}
     List<Warehouse.Zone> zones(String id){
         var m=machines.get(id);

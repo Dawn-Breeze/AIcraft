@@ -20,20 +20,36 @@ final class MachineWithdraw implements Work {
     int refillSlot=-1;
     MachineWithdraw refillRun;
     final Set<String> attempted=new HashSet<>();
-    final Set<Integer> previouslyFull=new HashSet<>();
+    private ItemStack refillBox;
+    private final Set<String> unreachable=new HashSet<>();
+    private String walkingTo="";
     Work walk;
+    interface Collector { void receive(int slot,int count); }
+    Collector collector;
+    boolean immediate;
+    String actualSource="";
+    private int destination(net.minecraft.world.Container bag,ItemStack stack){
+        if(bag!=body.player().getInventory())return spaceSlot(bag,stack);
+        int empty=-1;
+        for(int i=0;i<36;i++){
+            if(body.cargoSlot().test(i)||!bag.canPlaceItem(i,stack))continue;
+            var current=bag.getItem(i);
+            if(current.isEmpty()&&empty<0)empty=i;
+            if(same(current,stack)&&current.getCount()<current.getMaxStackSize())return i;
+        }
+        return empty;
+    }
     MachineWithdraw(ProjectDesk d,RobotBody b,String owners,String id,boolean boxes,int amount){
         desk=d;body=b;this.id=id;this.boxes=boxes;this.amount=amount;item=AssemblyStation.stack(id);
         if(d.protectedKey(id))throw new IllegalArgumentException("母方块材料需手动处理");
-        var machines=d.machines.projectMachines();
-        var ids=owners.isBlank()?machines.keySet():new LinkedHashSet<>(Arrays.asList(owners.split("[,，\\n]+")));
+        var ids=owners.isBlank()?d.machines.sourcesByType(""):new LinkedHashSet<>(Arrays.asList(owners.split("[,，\\n]+")));
         for(String name:ids){
             String key=d.machines.resolveId(name.strip());
             for(var z:d.machines.zones(key))if(z.source()&&z.supports(id)&&(boxes||!z.bulk()&&!z.mode.equals("满盒"))&&(!boxes||!Set.of("手动散货","自动换盒").contains(z.role)))
-                sources.add(new Source(key,z,machines.get(key).get("revision").getAsInt()));
+                sources.add(new Source(key,z,d.machines.revision(key)));
         }
     }
-    void next(){at++;waitTicks=0;}
+    void next(){at++;waitTicks=0;unreachable.clear();walkingTo="";}
     public Receipt tick(){
         if(at<sources.size()&&desk.machines.revision(sources.get(at).machine)!=sources.get(at).revision){
             cancel();return Receipt.blocked("货源已删除或更新",progress());
@@ -41,14 +57,18 @@ final class MachineWithdraw implements Work {
         if(refillRun!=null){
             var r=refillRun.tick();if(r==null)return null;
             refillRun.cancel();refillRun=null;
-            if(!r.state().equals("verified")){refillKey=null;next();return null;}
-            for(int i=0;i<36;i++)if(!previouslyFull.contains(i)&&AssemblyStation.full(body.player().getInventory().getItem(i),id)){refillSlot=i;break;}
+            if(!r.state().equals("verified")){lastFailure=r.code();refillKey=null;next();return null;}
             if(refillSlot<0)return Receipt.partial("未找到待拆满盒，请核查背包",progress());
         }
         if(taken>=amount)return Receipt.verified(progress());
         if(walk!=null){
             var r=walk.tick();if(r==null)return null;cancel();
-            if(!r.state().equals("verified")){lastFailure=r.code();desk.machines.trace("withdraw.unreachable",Map.of("result",r,"progress",progress()));if(refillKey!=null)return Receipt.partial("待拆满盒保留在背包，无法抵达指定散货位",progress());next();}
+            if(!r.state().equals("verified")){
+                lastFailure=r.code();desk.machines.trace("withdraw.unreachable",Map.of("result",r,"progress",progress()));
+                if(refillKey!=null)return Receipt.partial("待拆满盒保留在背包，无法抵达指定散货位",progress());
+                if(walkingTo.isEmpty())next();else unreachable.add(walkingTo);
+            }
+            walkingTo="";
             return null;
         }
         if(at>=sources.size())return taken==0?Receipt.blocked(lastFailure.isBlank()?"登记出口无可取库存":lastFailure,progress()):Receipt.partial("仅取到部分库存",progress());
@@ -62,16 +82,19 @@ final class MachineWithdraw implements Work {
         }
         if(waitTicks>0&&++waitTicks%20!=0)return null;
         var bins=scan(world,z,false);
-        bins.sort(Comparator.comparingDouble(bin->actor.distanceToSqr(net.minecraft.world.phys.Vec3.atCenterOf(bin.p()))));
+        bins.sort(Comparator.comparingDouble(bin->bin.p().distSqr(actor.blockPosition())));
+        // Prefer standing still even when a different bin has a nearer centre.
+        bins.sort(Comparator.comparing(bin->bin.p().distSqr(actor.blockPosition())>64||!close(actor,bin.p())));
         if(refillKey!=null){
             var selected=bins.stream().filter(bin->bin.key().equals(refillKey)&&id.equals(z.mapping.get(bin.key()))).findFirst().orElse(null);
-            if(selected==null||!selected.c().isEmpty())return Receipt.partial("散货位已变化，保留满盒",progress());
-            if(!close(actor,selected.p())){walk=MachineAccess.approach(body,selected.p());return null;}
-            if(!ProjectStock.refill(actor.getInventory(),refillSlot,selected.c(),item))return Receipt.partial("散货区无法整盒补充",progress());
-            desk.log("bulk.refill",Map.of("item",id,"destination",refillKey));refillKey=null;refillSlot=-1;return null;
+            if(selected==null||!selected.c().isEmpty()||actor.getInventory().getItem(refillSlot)!=refillBox||body.cargoSlot().test(refillSlot))return Receipt.partial("散货位已变化，保留满盒",progress());
+            if(!close(actor,selected.p())){walk=MachineAccess.approach(body,selected.p()).container(selected.p());return null;}
+            if(!ProjectStock.refill(actor.getInventory(),refillSlot,selected.c(),item))return Receipt.partial("散货区无法整盒补充，保留满盒",progress());
+            desk.log("bulk.refill",Map.of("item",id,"destination",refillKey));refillKey=null;refillSlot=-1;refillBox=null;return null;
         }
         Bin empty=null;
         for(var bin:bins){
+            if(unreachable.contains(bin.key()))continue;
             if(!z.mapping.isEmpty()&&!id.equals(z.mapping.get(bin.key())))continue;
             var c=bin.c();
             if(z.role.equals("手动散货")||z.role.equals("自动换盒")){
@@ -81,26 +104,31 @@ final class MachineWithdraw implements Work {
             }
             for(int i=0;i<limit(c);i++){
                 var s=c.getItem(i);
-                if(!(boxes?AssemblyStation.full(s,id):same(s,item)))continue;
-                if(!close(actor,bin.p())){
-                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p());
+                boolean plainEmpty=BoxedItems.shulker(item)&&s.is(item.getItem())&&RobotSupplies.empty(s)&&!PortableStorage.reserved(s);
+                if(!(boxes?AssemblyStation.full(s,id):same(s,item)||plainEmpty)||!z.accepts(s))continue;
+                if(bin.c() instanceof net.minecraft.world.entity.Entity entity
+                    ? !actor.isWithinEntityInteractionRange(entity,0)||!MachineAccess.stance(world,actor.blockPosition(),bin.p())
+                    : !close(actor,bin.p())){
+                    walkingTo=bin.key();
+                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p()).container(bin.p());
                     return null;
                 }
                 for(var bag:PortableStorage.bags(actor)){
-                    int slot=spaceSlot(bag,s);
+                    if(collector!=null&&bag!=actor.getInventory())continue;
+                    int slot=destination(bag,s);
                     if(slot<0||bag==actor.getInventory()&&body.cargoSlot().test(slot))continue;
                     int n=move(c,i,bag,slot,amount-taken);
-                    if(n>0){taken+=n;waitTicks=0;desk.log("machine.withdraw",progress());return null;}
+                    if(n>0){actualSource=src.machine;if(collector!=null)collector.receive(slot,n);taken+=n;waitTicks=0;desk.log("machine.withdraw",progress());return null;}
                 }
                 return taken>0?Receipt.partial("本趟背包已满",progress()):Receipt.blocked("没有空余背包空间",progress());
             }
         }
         if(empty!=null&&actor.getInventory().getFreeSlot()>=0&&attempted.add(src.machine+"/"+empty.key()+"/"+taken)){
-            previouslyFull.clear();
-            for(int i=0;i<36;i++)if(AssemblyStation.full(actor.getInventory().getItem(i),id))previouslyFull.add(i);
-            refillKey=empty.key();refillRun=new MachineWithdraw(desk,body,src.machine,id,true,1);return null;
+            refillKey=empty.key();refillRun=new MachineWithdraw(desk,body,src.machine,id,true,1);
+            refillRun.collector=(slot,n)->{refillSlot=slot;refillBox=body.player().getInventory().getItem(slot);};
+            refillRun.immediate=immediate;return null;
         }
-        if((!boxes&&z.role.equals("自动换盒")&&z.mapping.containsValue(id)||z.bulk())&&waitTicks<z.wait*20){if(waitTicks==0){desk.machines.trace("withdraw.wait",progress());waitTicks=1;}return null;}
+        if(unreachable.isEmpty()&&(!immediate||taken>0||z.mapping.containsValue(id))&&(!boxes&&z.role.equals("自动换盒")&&z.mapping.containsValue(id)||z.bulk())&&waitTicks<z.wait*20){if(waitTicks==0){desk.machines.trace("withdraw.wait",progress());waitTicks=1;}return null;}
         next();return null;
     }
     public Object progress(){return Map.of("item",id,"unit",boxes?"盒":"件","target",amount,"taken",taken,"source",at<sources.size()?sources.get(at).z.name:"");}

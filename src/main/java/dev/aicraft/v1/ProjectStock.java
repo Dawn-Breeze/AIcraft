@@ -91,7 +91,7 @@ final class ProjectStock {
         if(!AssemblyStation.full(box,WorldAccess.item(item))||PortableStorage.reserved(box)||box.getCount()!=1)return false;
         for(int i=0;i<27;i++)if(!dest.canPlaceItem(i,item)||dest.getMaxStackSize(item)<item.getMaxStackSize())return false;
         var saved=box.copy();
-        var empty=box.copy();empty.remove(DataComponents.CONTAINER);
+        var empty=box.copy();empty.set(DataComponents.CONTAINER,ItemContainerContents.EMPTY);
         pack.setItem(slot,empty);
         try{
             for(int j=0;j<27;j++)dest.setItem(j,item.copyWithCount(item.getMaxStackSize()));

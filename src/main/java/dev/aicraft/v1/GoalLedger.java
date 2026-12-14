@@ -13,6 +13,38 @@ final class GoalLedger {
         long focusAt() { return Math.max(askedAt,repliedAt); }
     }
     final Path file;
+    final java.util.ArrayDeque<JsonObject> history=new java.util.ArrayDeque<>();
+    // Keep bounded semantic context, separate from recovery receipts and permissions.
+    private void remember(){
+        if(goal.get("learning").getAsBoolean())return;
+        var row=new JsonObject();
+        row.addProperty("request",clip(instruction(),160));
+        var updates=goal.getAsJsonArray("updates");
+        if(!updates.isEmpty())row.addProperty("lastUpdate",clip(Warehouse.get(updates.get(updates.size()-1).getAsJsonObject(),"text",""),100));
+        var last=goal.getAsJsonObject("lastResult");
+        if(last!=null&&last.has("receipt")&&"verified".equals(Warehouse.get(last.getAsJsonObject("receipt"),"state",""))){
+            row.add("tool",last.get("tool"));
+            if(FetchWork.TOOL.equals(Warehouse.get(last,"tool",""))){
+                var evidence=last.getAsJsonObject("receipt").get("evidence");
+                if(evidence!=null&&evidence.isJsonObject())for(String k:List.of("sources","delivered","reused"))
+                    if(evidence.getAsJsonObject().has(k)&&evidence.getAsJsonObject().get(k).toString().length()<160)
+                        row.add(k,evidence.getAsJsonObject().get(k));
+            }
+            var args=last.getAsJsonObject("args");
+            if(args!=null)for(String k:List.of("item","id","amount","pos","zone","dimension","delivery","boxes","source","destination","units"))
+                if(args.has(k)&&args.get(k).toString().length()<100)row.add(k,args.get(k).deepCopy());
+        }
+        var delivery=goal.getAsJsonObject(DeliveryProof.FIELD);
+        if(delivery!=null&&delivery.has("verifiedBy")){
+            row.add("deliveredTo",delivery.get("pos"));row.add("dimension",delivery.get("dimension"));
+        }
+        history.addFirst(row);
+        while(history.size()>12)history.removeLast();
+        if(history.size()>5)for(var old:history.stream().skip(5).toList()){
+            old.remove("lastUpdate");old.addProperty("request",clip(Warehouse.get(old,"request",""),56));
+        }
+    }
+    private static String clip(String s,int n){return s.length()<=n?s:s.substring(0,n)+"…";}
     JsonObject goal;
     private final List<JsonObject> backlog = new ArrayList<>();
     private int saveFailures, retryTicks;
@@ -21,6 +53,10 @@ final class GoalLedger {
         try {
             if (Files.exists(file)) {
                 goal = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+                var previous=goal.remove("completedHistory");
+                if(previous!=null)for(var row:previous.getAsJsonArray()){
+                    history.add(row.getAsJsonObject());recent.add(Warehouse.get(row.getAsJsonObject(),"request",""));
+                }
                 var saved = goal.remove("backlog");
                 if (saved != null) for (var task : saved.getAsJsonArray()) backlog.add(task.getAsJsonObject());
             }
@@ -230,6 +266,7 @@ final class GoalLedger {
     final java.util.ArrayDeque<String> recent=new java.util.ArrayDeque<>();
     void state(String state) {
         if(state.equals("complete")&&!finished()){
+            remember();
             recent.addFirst(instruction());
             if(recent.size()>12)recent.removeLast();
         }
@@ -264,6 +301,7 @@ final class GoalLedger {
         String stage="create_temp";
         try {
             var saved=goal.deepCopy();
+            if(!history.isEmpty())saved.add("completedHistory",AICraft.JSON.toJsonTree(history));
             if (!backlog.isEmpty()) saved.add("backlog",AICraft.JSON.toJsonTree(backlog));
             temp=Files.createTempFile(file.getParent(),"active-goal-v3-",".pending");
             stage="write_temp";
@@ -308,7 +346,7 @@ final class GoalLedger {
         if(!goal.has("action"))return state().equals("active")?"正在规划或等待调度":"";
         var a=goal.getAsJsonObject("action");String tool=Warehouse.get(a,"tool","");
         var label=switch(tool){
-            case "inventory.take","machine.withdraw"->"取货";
+            case "inventory.take","machine.withdraw","logistics.fetch"->"取货";
             case "inventory.put"->"存入物品";
             case "machine.feed"->"补充机器物资";
             case "machine.run"->"操作机器";
@@ -319,6 +357,7 @@ final class GoalLedger {
         };
         if(a.has("progress")&&a.get("progress").isJsonObject()){
             var p=a.getAsJsonObject("progress");
+            if(tool.equals(FetchWork.TOOL)&&p.has("loaded"))return "已取 "+p.get("loaded")+" / "+p.get("amount")+"    已交付 "+p.get("delivered");
             for(String k:List.of("taken","delivered","done","collected","crafted","completed"))
                 if(p.has(k)&&p.get(k).isJsonPrimitive())return label+"    "+p.get(k).getAsString()+" / "+List.of("goal","amount","target","total").stream().filter(key->p.has(key)&&p.get(key).isJsonPrimitive()).map(key->p.get(key).getAsString()).findFirst().orElse("?");
         }

@@ -72,6 +72,7 @@ final class RobotBody implements Baritone.Actuator {
             throw new IllegalStateException("BOT_IDENTITY_IN_USE");
         }
         var level = owner.level();
+        RobotLook.actor=id;
         var profile = new GameProfile(id, NAME);
         var actor = new ServerPlayer(server, level, profile, ClientInformation.createDefault());
         Vec3 position = null;

@@ -191,6 +191,7 @@ public final class StockIndex {
     JsonObject report(){
         int now=server.getTickCount();
         if(cache!=null&&now-lastBuild<20)return cache.deepCopy();
+        var sizes=new HashMap<String,Integer>();
         var totals=new TreeMap<String,long[]>();var locations=new TreeMap<String,List<String>>();var seen=new HashSet<String>();
         int unread=0;
         for(var entry:cells.entrySet())for(var e:entry.getValue().entrySet()){
@@ -202,7 +203,9 @@ public final class StockIndex {
                 if(disk.contains(k))t[5]=1;
                 else if(s.output){t[3]+=n[0];t[4]+=n[1];}
                 var list=locations.computeIfAbsent(id,f->new ArrayList<>());
-                if(list.size()<100)list.add((disk.contains(k)?"快照 ":"实时 ")+String.join("、",s.labels)+" · "+k.dim+" "+e.getKey()+" · 散 "+n[0]+" 满盒 "+n[1]+" 其他盒内 "+n[2]);
+                int size=sizes.computeIfAbsent(id,k2->AssemblyStation.stack(k2).getMaxStackSize());
+                String stacks=size>1&&n[0]>=size?"（"+n[0]/size+" 组"+(n[0]%size==0?"":" + "+n[0]%size+" 个")+"）":"";
+                if(list.size()<100)list.add((disk.contains(k)?"快照 ":"实时 ")+String.join("、",s.labels)+" · "+k.dim+" "+e.getKey()+" · 散 "+n[0]+stacks+" 满盒 "+n[1]+" 其他盒内 "+n[2]);
             });
         }
         lastBuild=now;

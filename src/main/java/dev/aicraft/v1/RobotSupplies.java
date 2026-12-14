@@ -85,7 +85,15 @@ final class RobotSupplies {
         var tag=s.get(DataComponents.CUSTOM_DATA);
         return tag!=null&&tag.copyTag().getBooleanOr(STACK,false);
     }
-    static boolean empty(ItemStack s){return BoxedItems.empty(s)&&(bundled(s)||CraftBatch.usable(s));}
+    static boolean empty(ItemStack s){
+        if(!BoxedItems.empty(s))return false;
+        if(bundled(s)||CraftBatch.usable(s))return true;
+        // Earlier refills removed the container component. Permit only that exact difference.
+        if(s.has(DataComponents.CONTAINER)||PortableStorage.reserved(s))return false;
+        var normalized=s.copy();
+        normalized.set(DataComponents.CONTAINER,net.minecraft.world.item.component.ItemContainerContents.EMPTY);
+        return CraftBatch.usable(normalized);
+    }
     static void put(Container c,int i,ItemStack sample,int count){
         if(count==0){c.setItem(i,ItemStack.EMPTY);return;}
         var copy=sample.getItem().getDefaultInstance().copyWithCount(count);
@@ -136,6 +144,9 @@ final class RobotSupplies {
     boolean spare(ItemStack s){
         if(s.isEmpty()||PortableStorage.reserved(s)||d.protectedKey(WorldAccess.item(s))||protect.contains(WorldAccess.item(s)))return false;
         if(d.plan!=null&&d.plan.materials.containsKey(d.material(s))&&!d.order.stage.equals("done"))return false;
+        // A partly used delivery box is never fed into a full-box-only input.
+        for(var spare:d.spares.values())if(s==spare.reference()&&ItemStack.matches(s,spare.snapshot()))
+            return !protect.contains(spare.item())&&(d.plan==null||d.order.stage.equals("done")||!d.plan.materials.containsKey(spare.item()));
         return rule(s)!=null||junk.contains(WorldAccess.item(s));
     }
     boolean critical(ServerPlayer p){

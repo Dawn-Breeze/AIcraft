@@ -81,7 +81,7 @@ final class MachineFeed implements Work {
                 int to=spaceSlot(bin.c(),s);if(to<0)continue;
                 if(!close(actor,bin.p())){
                     destination=bin.key();
-                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p());
+                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p()).container(bin.p());
                     return null;
                 }
                 int n=move(bag,i,bin.c(),to,left);

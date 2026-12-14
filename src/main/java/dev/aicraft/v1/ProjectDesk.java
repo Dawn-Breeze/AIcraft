@@ -72,6 +72,7 @@ final class ProjectDesk {
     final RouteBook routes;
     final StockIndex stock;
     final RobotSupplies logistics;
+    final Map<Integer,FetchWork.Spare> spares=new HashMap<>();
     final Journal journal;
     final PlaceMemory memory;
     final SkillBook skills;
@@ -115,6 +116,8 @@ final class ProjectDesk {
                 (robot,args)->Work.immediate(()->stock.query(itemId(Tools.string(args,"item",128)),args.has("offset")?Tools.integer(args.get("offset"),"offset",0,100):0)));
         tools.register("machine.deposit","向指定机器的存入入口交付背包物品，按入口配置操作容器、矿车、按钮或投递。form=full_box 时 item 是盒内物品 ID，amount 按盒。","id zone item amount","form",
             (robot,args)->new MachineDeposit(this,robot,args));
+        tools.register(FetchWork.TOOL,"本地取货并交付。amount 为总件数，boxes 是其中要求保持标准满盒的盒数。source 指定机器，否则存储优先。delivery=player 默认交入背包，keep 留在机器人，container 需 pos，machine 需 destination 机器和可选 zone，toss 仅限明确要求扔给玩家。loose=true 散装。","item amount","source prefer boxes loose delivery destination zone dimension pos",
+            (robot,args)->new FetchWork(this,robot,args,tools.knowledge));
         tools.register("machine.withdraw","优先用此工具从登记的机器出口批量取货，禁止自行搜索内部容器。id 为机器名称或 ID，form=full_box 表示标准满盒，默认散货，amount 为盒数或件数。","id item amount","form",
             (robot,args)->new MachineWithdraw(this,robot,Tools.string(args,"id",80),tools.knowledge.itemId(Tools.string(args,"item",128)),"full_box".equals(Warehouse.get(args,"form","")),Tools.integer(args.get("amount"),"amount",1,100000)));
         tools.register("machine.feed","优先使用背包，缺料时按配置顺序从登记出口取货，向指定机器区域投料或运行补充，zone 为区域名，按包装用件或满盒计，amount 省略时运行补充按目标值。","id zone item","amount",

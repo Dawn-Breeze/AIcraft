@@ -46,6 +46,9 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         if(section.equals("routes"))data.add("locations",json(routes.landmarks("",null)));
         if(section.equals("tools")||section.equals("skills"))data.add("tools",json(partner.toolSuggestions()));
         if(section.equals("body")){
+            data.addProperty("nickname",RobotLook.current.name());
+            data.addProperty("slim",RobotLook.current.slim());
+            data.addProperty("skin",!RobotLook.current.png().isEmpty());
             var logistics=partner.engineering.logistics;
             data.add("gear",json(logistics.options));data.addProperty("coverage",logistics.coverage());data.addProperty("service",logistics.message);
             data.add("paths",json(logistics.zones().stream().filter(e->e.zone().role.equals("存入")&&e.zone().priority>0)
@@ -62,6 +65,7 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         String text=args.has("text")?args.get("text").getAsString().strip():"";
         switch(action){
             case "read" -> {}
+            case "appearance" -> RobotLook.save(owner.level().getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("aicraft"),args);
             case "spawn" -> partner.spawn(owner);
             case "dismiss" -> partner.dismiss(owner);
             case "stop" -> partner.stop(owner);

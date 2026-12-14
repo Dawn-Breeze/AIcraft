@@ -22,6 +22,13 @@ final class MachineDeposit implements Work {
     final boolean boxes;
     final int onlySlot;
     int moved,waited;
+    Map<Integer,ItemStack> consignment;
+    private void sent(int slot,int n){
+        if(consignment!=null){
+            var s=consignment.get(slot);s.shrink(n);if(s.isEmpty())consignment.remove(slot);
+        }
+        moved+=n;
+    }
     Work travel;
     boolean dispatch;
     int actionIndex,delay;
@@ -100,13 +107,21 @@ final class MachineDeposit implements Work {
         }
         if(moved>=amount)return Set.of("容器","实体容器").contains(zone.method)?Receipt.verified(progress()):Receipt.partial("已投出，尚未确认入库",progress());
         int slot=-1;
-        for(int i=0;i<36;i++)if((onlySlot<0||i==onlySlot)&&!body.cargoSlot().test(i)&&match(inv.getItem(i))){slot=i;break;}
+        if(consignment!=null){
+            for(var e:consignment.entrySet()){
+                var s=inv.getItem(e.getKey());
+                if(body.cargoSlot().test(e.getKey())||PortableStorage.reserved(s)||!zone.accepts(s)
+                    ||!ItemStack.isSameItemSameComponents(s,e.getValue())||s.getCount()<e.getValue().getCount())
+                    return fail("本次交付货物发生变化");
+                if(slot<0)slot=e.getKey();
+            }
+        }else for(int i=0;i<36;i++)if((onlySlot<0||i==onlySlot)&&!body.cargoSlot().test(i)&&match(inv.getItem(i))){slot=i;break;}
         if(slot<0){
             if(!loadedKey.isBlank()&&zone.triggers()){dispatch=true;return null;}
             return fail("背包缺少入口允许的物品");
         }
         var stack=inv.getItem(slot);
-        int need=Math.min(stack.getCount(),amount-moved);
+        int need=consignment!=null?consignment.get(slot).getCount():Math.min(stack.getCount(),amount-moved);
         if(!entity&&!zone.method.equals("容器")){
             if(!actor.blockPosition().equals(pos(zone.stand)))return approach(pos(zone.stand),true);
             var target=pos(zone.look);
@@ -114,7 +129,7 @@ final class MachineDeposit implements Work {
                 return fail("投递目标不符合登记");
             body.lookAt(Vec3.atCenterOf(target));
             if(actor.drop(stack.copyWithCount(need),false,net.minecraft.util.Prediction.SERVER_ONLY)==null)return fail("投递失败");
-            inv.removeItem(slot,need);moved+=need;
+            inv.removeItem(slot,need);sent(slot,need);
             desk.log("machine.dispatched",progress());
             if(moved==amount)dispatch=zone.triggers();
             return null;
@@ -132,10 +147,10 @@ final class MachineDeposit implements Work {
                 if(!actor.isWithinEntityInteractionRange(e,0)||!MachineAccess.stance(world,actor.blockPosition(),bin.p())){
                     travel=new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly();return null;
                 }
-            }else if(!close(actor,bin.p()))return approach(bin.p(),false);
+            }else if(!close(actor,bin.p())){travel=MachineAccess.approach(body,bin.p()).container(bin.p());return null;}
             int n=move(inv,slot,bin.c(),to,need);
             if(n<=0)continue;
-            moved+=n;waited=0;loadedKey=bin.key();
+            sent(slot,n);waited=0;loadedKey=bin.key();
             dispatch=moved==amount&&zone.triggers();
             desk.log("machine.deposit",progress());return null;
         }

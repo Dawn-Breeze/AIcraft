@@ -67,13 +67,16 @@ final class TaskMessageRouter {
     }
 
     static CompletableFuture<Decision> classify(String text,List<GoalLedger.ReplyTarget> targets,String session) {
+        return classify(text,targets,session,List.of());
+    }
+    static CompletableFuture<Decision> classify(String text,List<GoalLedger.ReplyTarget> targets,String session,Object history) {
         var choices=new ArrayList<Map<String,Object>>();
         for (int i=0;i<targets.size();i++) {
             var target=targets.get(i);
             choices.add(Map.of("task",i+1,"instruction",clip(target.instruction(),800),"state",target.state(),
                     "question",clip(target.question(),600),"answerKind",target.kind(),"lastDiscussed",target.focusAt()));
         }
-        String content=AICraft.JSON.toJson(Map.of("message",text,"candidates",choices));
+        String content=AICraft.JSON.toJson(Map.of("message",text,"candidates",choices,"completedHistoryForReferenceOnly",history));
         return Model.routeMessage(List.of(Map.of("role","system","content",RULES),Map.of("role","user","content",content)),session)
                 .thenApply(raw->{
                     var reply=JsonParser.parseString(raw).getAsJsonObject();
