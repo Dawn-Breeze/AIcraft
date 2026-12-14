@@ -168,10 +168,23 @@ final class GoalLedger {
             previous.add("text",checkpoint);
             task.add("previousCheckpoint",previous);
         }
+        // A revision invalidates pending intent, but previously delivered items are still in the world.
+        var proof=task.getAsJsonObject(DeliveryProof.FIELD);
+        if(proof!=null&&!proof.getAsJsonArray("writes").isEmpty()){
+            var previous=new JsonObject();
+            for(String key:List.of("dimension","pos","deposited","verifiedBy"))if(proof.has(key))previous.add(key,proof.get(key).deepCopy());
+            previous.addProperty("revision",updates.size()-1);
+            task.add("previousDelivery",previous);
+        }
+        task.remove(TaskPlan.FIELD);
+        task.remove(TaskPlan.QUEUE);
+        task.remove("deliveryBlocked");
         task.remove(DeliveryProof.FIELD);
         task.remove(ProspectBatch.FIELD);
         task.remove(ProspectBatch.REMAINING);
         task.remove("lastError");
+        task.remove("connectionRetries");
+        task.remove("failedApproaches");
         if (task.get("state").getAsString().equals("waiting_input"))
             task.addProperty("state", current ? "active" : task.has("priority") ? "urgent" : "queued");
         task.addProperty("unreadUpdate", true);
@@ -351,7 +364,7 @@ final class GoalLedger {
             case "machine.feed"->"补充机器物资";
             case "machine.run"->"操作机器";
             case "route.go","travel.go"->"前往目的地";
-            case "mine.prospect"->"采集资源";
+            case ResourceGoal.TOOL,"mine.prospect"->"采集资源";
             case "craft.execute"->"批量合成";
             default->tool;
         };

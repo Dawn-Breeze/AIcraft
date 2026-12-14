@@ -31,7 +31,7 @@ final class MachineDeposit implements Work {
     }
     Work travel;
     boolean dispatch;
-    int actionIndex,delay;
+    int actionIndex,delay,alignmentTicks,attempts;
     final List<MachineRuntime.Step> actions;
     String loadedKey="",priorKey="";
     MachineDeposit(ProjectDesk d,RobotBody b,JsonObject args){
@@ -66,6 +66,7 @@ final class MachineDeposit implements Work {
     public Receipt tick(){
         if(revision!=desk.machines.revision(machine))return fail("入口档案已变更");
         if(travel!=null){
+            if(++attempts>72000)return fail("入口路径超时");
             var result=travel.tick();if(result==null)return null;
             cancel();if(!result.state().equals("verified"))return fail("无法抵达入口");return null;
         }
@@ -81,7 +82,15 @@ final class MachineDeposit implements Work {
                 var action=actions.get(actionIndex);
                 var p=action.pos();
                 if(p!=null){
-                    if(!close(actor,p)||WorldAccess.contact(actor,actor.getEyePosition(),p,null)==null)return approach(p,false);
+                    if(action.pose()!=null){
+                        var stand=BlockPos.containing(action.pose().feet());
+                        if(!stand.equals(actor.blockPosition()))return approach(stand,true);
+                        if(!MachineAccess.stance(world,stand,p)||++alignmentTicks>50)return fail("存入后录制站位无效或无法对齐");
+                        if(!action.pose().align(body))return null;
+                        if(!action.contact(actor))return fail("录制站位无法触及存入后目标");
+                        alignmentTicks=0;
+                    }
+                    if(!MachineAccess.stance(world,actor.blockPosition(),p)||!action.contact(actor))return approach(p,false);
                     if(!world.mayInteract(actor,p)||!actor.isWithinBlockInteractionRange(p,0))return fail("无法触及存入后操作目标");
                     body.lookAt(Vec3.atCenterOf(p));
                 }
@@ -157,7 +166,7 @@ final class MachineDeposit implements Work {
         if(!loadedKey.isEmpty()&&zone.triggers()){dispatch=true;return null;}
         return waitFor("存入入口无可用空间");
     }
-    public void cancel(){if(travel!=null){travel.cancel();travel=null;}}
+    public void cancel(){if(alignmentTicks>0&&body.online())body.stop();if(travel!=null){travel.cancel();travel=null;}}
     public boolean allowsTransit(String dim){return travel!=null&&travel.allowsTransit(dim);}
     public Object progress(){return Map.of("machine",machine,"zone",zone.name,"delivered",moved,"amount",amount,"dispatch",dispatch);}
 }

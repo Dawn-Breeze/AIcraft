@@ -39,6 +39,8 @@ final class Prospecting implements Work {
     private final ServerLevel world;
     private final BlockPos center;
     private final String blockId, itemId;
+    private final boolean resource;
+    private final int targetCount;
     private final Block block;
     private final Item item;
     private final ItemStack expectedDrop;
@@ -58,7 +60,7 @@ final class Prospecting implements Work {
     private String sharedFailure="";
     private final ArrayDeque<BlockPos> approachPoints=new ArrayDeque<>();
     private final List<Map<String,Object>> approachFailures=new ArrayList<>();
-    private int approachRadius=1;
+    private int approachRadius=1, approachOffset;
     private RouteTravel approachTravel;
     private Object approachRoute,footingRecovery;
     private Object harvestWater, pickupWater;
@@ -95,13 +97,19 @@ final class Prospecting implements Work {
         block=BuiltInRegistries.BLOCK.getValue(id);
         leaves=block.defaultBlockState().is(BlockTags.LEAVES);
         smallDripleaf=block==Blocks.SMALL_DRIPLEAF;
-        item=block.asItem();
+        resource=args.has("drop");
+        String drop=Tools.optionalId(args,"drop");
+        if(resource && !blockId.equals(drop) && !ResourceGoal.compatible(blockId,drop))
+            throw new IllegalArgumentException("INCOMPATIBLE_RESOURCE_DROP");
+        item=resource?BuiltInRegistries.ITEM.getValue(Identifier.parse(drop)):block.asItem();
         if (item==Items.AIR || block.defaultBlockState().hasBlockEntity()) throw new IllegalArgumentException("UNSUPPORTED_PROSPECT_BLOCK");
         expectedDrop=new ItemStack(item);
         itemId=BuiltInRegistries.ITEM.getKey(item).toString();
         minY=Tools.integer(args.get("minY"),"minY",world.getMinY(),world.getMaxY());
         maxY=Tools.integer(args.get("maxY"),"maxY",minY,world.getMaxY());
-        amount=Tools.integer(args.get("amount"),"amount",1,16);
+        targetCount=args.has("target")?Tools.integer(args.get("target"),"target",1,256):0;
+        amount=targetCount>0?Math.max(0,targetCount-(checkpoint==null?carried():checkpoint.initial())):
+                Tools.integer(args.get("amount"),"amount",1,256);
         maxDig=BiomeLocate.option(args,"maxDig",0,MAX_DIG,MAX_DIG);
         batchTimeout=3600+8*maxDig;
         int radius=BiomeLocate.option(args,"chunkRadius",0,8,4);
@@ -109,7 +117,7 @@ final class Prospecting implements Work {
         this.routes=routes;
         flightAuthorized=automatic && PlannerArguments.automaticRocketsAllowed(goal);
         this.save=save;
-        search=new ProspectSearch(automatic?goal:new JsonObject(),WorldAccess.dimension(world),blockId,minY,maxY);
+        search=new ProspectSearch(automatic?goal:new JsonObject(),WorldAccess.dimension(world),resource?blockId+"->"+itemId:blockId,minY,maxY);
         var actorPos=actor.blockPosition();
         // A biome sample can be tens of blocks from the actual cave. Keep the search
         // bounds, but enter them from the current working face when already nearby.
@@ -149,6 +157,7 @@ final class Prospecting implements Work {
     @Override public Receipt tick() {
         if (!body.online() || body.player()!=actor || actor.level()!=world && approachTravel==null) return finish("BODY_CHANGED");
         if (++elapsed>batchTimeout) return finish("PROSPECT_BATCH_TIMEOUT");
+        if (targetCount>0 && needsApproach && approachTravel==null && carried()>=targetCount) return finish("OK");
         if (needsApproach) return approachTick();
         if (breathingTicks>0) {
             if (actor.isInWater() && !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)
@@ -164,7 +173,7 @@ final class Prospecting implements Work {
         if (mining!=null) return miningTick();
         if (trimming!=null) return trimmingTick();
         if (collecting!=null) return pickupTick();
-        if (collected()>=amount) return finish("OK");
+        if (targetCount>0?carried()>=targetCount:collected()>=amount) return finish("OK");
         if (cursor<end && prepared) return candidates.isEmpty()?advance():startTarget();
         if (cursor>=end) {
             if (!unavailable.isEmpty()) return finish("PROSPECT_CHUNKS_UNAVAILABLE");
@@ -237,7 +246,7 @@ final class Prospecting implements Work {
             return null;
         }
         var state=WorldAccess.state(world,target);
-        if (state==null || !state.is(block)) {
+        if (state==null || !matches(state)) {
             updateTarget(null);
             return null;
         }
@@ -304,13 +313,17 @@ final class Prospecting implements Work {
         var desired=new LinkedHashSet<ChunkPos>();
         RouteChunkWindow.area(desired,center,approachRadius);
         desired.removeIf(pos -> !world.getWorldBorder().isWithinBounds(pos));
-        if (!window.update(desired,4) && ++loadTicks<LOAD_TIMEOUT) return;
-        int reach=12+(approachRadius-1)*16;
+        // Scan each ring once, holding at most nine tickets even for a remote empty column.
+        if(approachRadius>1)desired.removeIf(c->Math.max(Math.abs(c.x()-(center.getX()>>4)),
+                Math.abs(c.z()-(center.getZ()>>4)))!=approachRadius);
+        var page=new LinkedHashSet<>(desired.stream().skip(approachOffset).limit(9).toList());
+        if (!window.update(page,4) && ++loadTicks<LOAD_TIMEOUT) return;
+        int reach=approachRadius*16+15;
         int stride=approachRadius==1?1:2;
         var stands=new ArrayList<BlockPos>();
         for (int dx=-reach;dx<=reach;dx+=stride) for (int dz=-reach;dz<=reach;dz+=stride) {
             var column=center.offset(dx,0,dz);
-            if (!world.getWorldBorder().isWithinBounds(column)) continue;
+            if (!page.contains(new ChunkPos(column.getX()>>4,column.getZ()>>4)) || !world.getWorldBorder().isWithinBounds(column)) continue;
             var top=TerrainEnvironment.surfaceY(world,column);
             if (top==null) continue;
             var feet=column.atY(top);
@@ -324,7 +337,8 @@ final class Prospecting implements Work {
             approachPoints.add(feet);
             if (approachPoints.size()>=3) break;
         }
-        approachRadius++;
+        approachOffset+=page.size();
+        if(approachOffset>=desired.size()){approachRadius++;approachOffset=0;}
         loadTicks=0;
     }
 
@@ -359,7 +373,7 @@ final class Prospecting implements Work {
         if (scan==null) {
             var min=new BlockPos(position.getMinBlockX(),minY,position.getMinBlockZ());
             var max=new BlockPos(position.getMaxBlockX(),maxY,position.getMaxBlockZ());
-            scan=new WorldAccess.Scan(world,min,max,actor.blockPosition().immutable(),state -> state.is(block),
+            scan=new WorldAccess.Scan(world,min,max,actor.blockPosition().immutable(),this::matches,
                     stack -> true,false,false,false,null);
         }
         if (!scan.tick()) return null;
@@ -384,6 +398,7 @@ final class Prospecting implements Work {
                 .comparingInt((ProspectSearch.Target t) -> t.drops().isEmpty()?1:0)
                 .thenComparingDouble(t -> feet.distSqr(t.pos())+4*Math.abs(feet.getY()-t.pos().getY()))).toList();
         for (var known : ordered) {
+            if (known.drops().isEmpty() && MachineAccess.near(world,known.pos(),20))continue;
             if (known.attempts()<2) candidates.addLast(known);
             else {
                 pendingCount++;
@@ -467,7 +482,7 @@ final class Prospecting implements Work {
         if (pendingTargets.size()<8) pendingTargets.add(pending);
         return switch (code) {
             case "DIVE_AIR_BUDGET", "WATER_RETREAT_BLOCKED", "DIVE_AIR_RESERVE_REACHED", "WATER_APPROACH_NEEDS_SHORE",
-                 "SILK_TOUCH_TOOL_UNAVAILABLE", "SHEARS_TOOL_UNAVAILABLE", "LEAF_HARVEST_TOOL_UNAVAILABLE", "EXCAVATION_BLOCK_BUDGET",
+                 "NO_SUITABLE_TOOL", "SILK_TOUCH_TOOL_UNAVAILABLE", "SHEARS_TOOL_UNAVAILABLE", "LEAF_HARVEST_TOOL_UNAVAILABLE", "EXCAVATION_BLOCK_BUDGET",
                  "EXCAVATION_PROGRESS_LIMIT", "MINERAL_STORAGE_FULL" -> finish(code);
             case "EXCAVATION_SEARCH_BUDGET", "SEARCH_BUDGET" -> {
                 // Stop burning the same search from the same working face.
@@ -557,7 +572,10 @@ final class Prospecting implements Work {
         return count;
     }
 
-    private int collected() { return Math.min(harvested.size(),Math.max(0,carried()-initial)); }
+    private boolean matches(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(block) || resource && !itemId.equals(blockId) && ResourceGoal.compatible(WorldAccess.id(state),itemId);
+    }
+    private int collected() { return Math.max(0,carried()-initial); }
 
     private boolean roomForMineral() {
         var inv=actor.getInventory();
@@ -616,6 +634,7 @@ final class Prospecting implements Work {
         result.put("localSearch",localSearch);
         result.put("collected",collected());
         result.put("requested",amount);
+        if(targetCount>0){result.put("targetCount",targetCount);result.put("remaining",Math.max(0,targetCount-carried()));}
         result.put("excavated",excavated+(mining==null?0:mining.excavated())+(collecting==null?0:collecting.openedCount()));
         result.put("maxDig",maxDig);
         result.put("maxPassageSteps",MAX_PASSAGE_STEPS);

@@ -56,9 +56,9 @@ import net.minecraft.world.phys.Vec3;
 
 /** Development-only test entry point. The entire scenario runs on the integrated server thread. */
 public final class RegressionMod implements ModInitializer {
-    private static final Set<String> CALLS = Set.of("body.status", "world.goto", "route.mark", "route.alias", "route.list", "route.link",
+    private static final Set<String> CALLS = Set.of("schematic.verify", "body.status", "world.goto", "route.mark", "route.alias", "route.list", "route.link",
             "route.cross", "route.plan", "route.go", "route.history", "route.resume", "inventory.put", "inventory.take", "inventory.inspect",
-            "travel.go", "travel.assess", "inventory.move", "pack.portable_inventory", "pack.portable_move", "pack.count", "pack.equip", "craft.execute",
+            "travel.go", "travel.assess", "inventory.move", "pack.portable_inventory", "pack.portable_move", "pack.count", "pack.equip", "craft.execute", "items.obtain", "world.block", "memory.recall", "trade.list", "trade.buy",
             "knowledge.search", "knowledge.consult", "knowledge.read", "knowledge.recipes", "inventory.wait_item", "world.act",
             "inventory.wait_processing", "build.place_on", "redstone.press", "machine.status", "machine.run",
             "world.locate_biome", "mine.prospect", "world.collect");
@@ -308,6 +308,7 @@ public final class RegressionMod implements ModInitializer {
                 if (scene.has("starterKit")) applyStarterKit(scene.getAsJsonObject("starterKit"));
                 if (scene.has("inventory")) giveInventory();
                 if (scene.has("naturalDelivery")) deliveryChest=placeDeliveryChest();
+                if (scene.has("projection")) setupProjection(scene.getAsJsonObject("projection"));
                 survivalProbe = new SurvivalProbe(actor);
                 return;
             }
@@ -350,6 +351,41 @@ public final class RegressionMod implements ModInitializer {
                 var stock = value.getAsJsonObject();
                 actor.getInventory().setItem(Tools.integer(stock.get("slot"), "slot", 0, 35),item(stock));
             }
+        }
+
+        private void setupProjection(JsonObject fixture) {
+            var level = owner.level();
+            var pos = position(fixture,"chest");
+            if (!level.isEmptyBlock(pos) || !level.isEmptyBlock(pos.above())
+                    || !level.setBlockAndUpdate(pos,Blocks.CHEST.defaultBlockState())
+                    || !(level.getBlockEntity(pos) instanceof Container chest))
+                throw new IllegalStateException("PROJECTION_CHEST_UNAVAILABLE " + pos);
+            var stacks = kitSlots(fixture.getAsJsonArray("contents"),chest.getContainerSize());
+            stacks.forEach((slot,stack) -> chest.setItem(slot,stack.copy()));
+            chest.setChanged();
+            verifyKitSlots(stacks,chest);
+            var spec = AICraft.JSON.fromJson(fixture, PrintBlueprint.Spec.class);
+            var root = java.nio.file.Path.of("schematics").toAbsolutePath().normalize();
+            var file = root.resolve(spec.file()).normalize();
+            if (!file.startsWith(root)) throw new IllegalArgumentException("INVALID_FIXTURE_PATH");
+            try {
+                var data = net.minecraft.nbt.NbtIo.readCompressed(file, net.minecraft.nbt.NbtAccounter.create(512L << 20));
+                var row = new LivePlacements.Row("fixture", spec, 0, true, 0);
+                partner.engineering.select(new LivePlacements.Capture(row, data, null), owner, true);
+            } catch (java.io.IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        }
+
+        private JsonElement projectionStatus() {
+            if (owner.gameMode() != GameType.SPECTATOR || actor.gameMode() != GameType.SURVIVAL)
+                throw new IllegalStateException("PROJECTION_GAME_MODE_MISMATCH");
+            var desk = partner.engineering;
+            if (desk.loading) return AICraft.JSON.toJsonTree(Map.of("ready",false));
+            if (desk.plan == null) throw new IllegalStateException(desk.status);
+            var main = desk.plan.spec.main();
+            return AICraft.JSON.toJsonTree(Map.of("ready",true,"blocks",desk.plan.cells.size(),
+                    "origin", WorldAccess.coords(main.origin()),"rotation",main.rotation(),"mirror",main.mirror()));
         }
 
         private BlockPos placeDeliveryChest() {
@@ -721,6 +757,7 @@ public final class RegressionMod implements ModInitializer {
                             "offhand", WorldAccess.item(actor.getOffhandItem())));
                 }
                 case "itemCount" -> itemCount(step);
+                case "projectionStatus" -> projectionStatus();
                 case "survivalPack" -> SurvivalProbe.pack(actor);
                 case "deliveryChest" -> deliveryStatus(step);
                 case "kitStatus" -> kitStatus();
@@ -736,6 +773,89 @@ public final class RegressionMod implements ModInitializer {
                     yield AICraft.JSON.toJsonTree(Map.of("removed",true));
                 }
                 case "groundItems" -> groundItems(step);
+                case "guardProbe" -> {
+                    var world=actor.level();
+                    var center=position(step,"anchor");
+                    var member=EntityTypes.ZOMBIE.create(world,EntitySpawnReason.COMMAND);
+                    var pos=Vec3.atBottomCenterOf(center.offset(0,0,1));
+                    member.snapTo(pos.x,pos.y,pos.z,0,0);
+                    member.setPersistenceRequired();
+                    member.setTarget(actor);
+                    yield AICraft.JSON.toJsonTree(Map.of(
+                        "protected",WorldGuard.protectedMob(member),
+                        "ignored",member.getTarget()==null,
+                        "near",MachineAccess.near(world,center.offset(24,0,0),20),
+                        "far",MachineAccess.near(world,center.offset(25,0,0),20),
+                        "trace",WorldGuard.circuit(Blocks.REPEATER.defaultBlockState()),
+                        "plain",WorldGuard.circuit(Blocks.STONE.defaultBlockState())));
+                }
+                case "refreshTrades" -> {
+                    for(var v:VillagerTrade.villagers(actor,partner.engineering.machines.hall("qa-hall")))
+                        v.getOffers().getFirst().resetUses();
+                    yield new JsonObject();
+                }
+                case "tradeFixture" -> {
+                    var runtime=partner.engineering.machines;
+                    var world=actor.level();
+                    var anchor=actor.blockPosition();
+                    for(int side:new int[]{-1,1}){
+                        var v=EntityTypes.VILLAGER.create(world,EntitySpawnReason.COMMAND);
+                        var point=Vec3.atBottomCenterOf(anchor.offset(1,0,side));
+                        v.snapTo(point.x,point.y,point.z,0,0);
+                        v.setNoAi(true);
+                        var offers=v.getOffers();
+                        offers.clear();
+                        offers.add(new net.minecraft.world.item.trading.MerchantOffer(
+                            new net.minecraft.world.item.trading.ItemCost(Items.EMERALD),new ItemStack(Items.GLASS,4),1,1,0f));
+                        if(!world.addFreshEntity(v))throw new IllegalStateException("VILLAGER_SPAWN_FAILED");
+                    }
+                    String id="qa-hall";
+                    var profile=new JsonObject();
+                    profile.addProperty("id",id);profile.addProperty("revision",0);profile.addProperty("part","profile");
+                    profile.addProperty("name","回归交易所");profile.addProperty("category","加工");profile.addProperty("template","村民交易所");
+                    profile.addProperty("dimension",WorldAccess.dimension(world));profile.addProperty("anchor",Warehouse.xyz(anchor));
+                    profile.addProperty("warmup","0");profile.addProperty("normalTimeout","0");
+                    runtime.editMachine(owner,profile);
+                    profile.addProperty("revision",runtime.revision(id));profile.addProperty("part","platforms");profile.addProperty("index",0);
+                    profile.add("entry",AICraft.JSON.toJsonTree(Map.of("seed",Warehouse.xyz(anchor),"radius","3")));
+                    runtime.editMachine(owner,profile);
+                    profile.addProperty("revision",runtime.revision(id));profile.addProperty("part","traders");
+                    runtime.editMachine(owner,profile);
+                    partner.engineering.logistics.options.emeraldReserve=1;
+                    yield AICraft.JSON.toJsonTree(Map.of("registered",runtime.hall(id).getAsJsonArray("traders").size()));
+                }
+                case "recordInlet" -> {
+                    var pos=position(step,"pos");
+                    var inv=owner.getInventory();
+                    var sample=inv.getItem(8).copy();
+                    var other=inv.getItem(7).copy();
+                    if(owner.containerMenu!=owner.inventoryMenu||!(owner.level().getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.BarrelBlockEntity))
+                        throw new IllegalStateException("EXPECTED_BARREL_AND_CLOSED_MENU");
+                    try {
+                        var stack=new ItemStack(Items.COBBLESTONE,5);
+                        inv.setItem(8,stack.copy());
+                        inv.setItem(7,stack.copy());
+                        MachineRecording.start(owner,WorldAccess.dimension(owner.level()),true,false);
+                        var hit=new net.minecraft.world.phys.BlockHitResult(Vec3.atCenterOf(pos),net.minecraft.core.Direction.UP,pos,false);
+                        owner.gameMode.useItemOn(owner,owner.level(),ItemStack.EMPTY,net.minecraft.world.InteractionHand.MAIN_HAND,hit);
+                        var menu=owner.containerMenu;
+                        if(menu==owner.inventoryMenu)throw new IllegalStateException("BARREL_DID_NOT_OPEN");
+                        int slot=menu.slots.size()-Tools.integer(step.get("fromEnd"),"fromEnd",1,2);
+                        menu.clicked(slot,0,net.minecraft.world.inventory.ContainerInput.QUICK_MOVE,owner);
+                        try {
+                            var result=MachineRecording.finish(owner);
+                            yield AICraft.JSON.toJsonTree(Map.of("accepted",true,"method",result.inlet().method(),
+                                "correctBlock",Warehouse.xyz(pos).equals(result.inlet().pos()),"steps",result.steps()));
+                        } catch(IllegalStateException failure){
+                            if(!failure.getMessage().contains("第 9 格"))throw failure;
+                            yield AICraft.JSON.toJsonTree(Map.of("accepted",false));
+                        }
+                    } finally {
+                        MachineRecording.clear();
+                        owner.closeContainer();
+                        inv.setItem(8,sample);inv.setItem(7,other);
+                    }
+                }
                 case "machine", "checkpoint" -> {
                     String action = Tools.string(step,"action",512);
                     owner.level().getServer().getCommands().performPrefixedCommand(owner.createCommandSourceStack(),"aicraft " + op + " " + action);

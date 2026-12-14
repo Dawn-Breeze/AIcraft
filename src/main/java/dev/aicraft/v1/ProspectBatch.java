@@ -100,6 +100,7 @@ final class ProspectBatch {
                 if (gaps.isEmpty()) goal.remove(REMAINING);
             }
             if (needed<=0) continue;
+            args.remove("drop");
             args.add("block",next.get("block"));
             args.addProperty("amount",needed);
             args.addProperty("maxDig",Math.max(0,remaining));

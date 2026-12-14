@@ -1,0 +1,19 @@
+{
+  "id":"trade-hall",
+  "start":[3,0,3],
+  "blocks":[],
+  "inventory":[{"slot":0,"item":"minecraft:emerald","count":3}],
+  "steps":[
+    {"id":"two-villagers","op":"tradeFixture","expect":{"registered":2}},
+    {"id":"facility-protection","op":"guardProbe","anchor":[3,0,3],
+      "expect":{"protected":true,"ignored":true,"near":true,"far":false,"trace":true,"plain":false}},
+    {"id":"read-offers","op":"call","tool":"trade.list","args":{"id":"qa-hall","item":"minecraft:glass"},
+      "timeoutTicks":20,"expect":{"state":"verified","evidence":{"registered":2,"loaded":2}}},
+    {"id":"switch-after-sellout","op":"call","tool":"trade.buy","args":{"id":"qa-hall","item":"minecraft:glass","amount":8,"maxPrice":1},
+      "timeoutTicks":120,"expect":{"state":"verified","evidence":{"obtained":8,"emeraldsSpent":2,"visited":2}}},
+    {"id":"refresh","op":"refreshTrades"},
+    {"id":"reserve-denies-next-sale","op":"call","tool":"trade.buy","args":{"id":"qa-hall","item":"minecraft:glass","amount":4},
+      "timeoutTicks":120,"expect":{"state":"blocked","code":"绿宝石不足或达到保留量"}},
+    {"id":"keep-reserve","op":"packSlot","slot":0,"expect":{"item":"minecraft:emerald","count":1}}
+  ]
+}

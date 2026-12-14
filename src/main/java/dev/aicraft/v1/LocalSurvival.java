@@ -15,12 +15,12 @@ final class LocalSurvival {
     private static final int EAT_AT=14, REGEN_FOOD=18;
     private static final float RECOVER_AT=8, RESUME_AT=12;
     private static final int MEAL_TIMEOUT=65, RECOVERY_STALL=240;
-    private record Meal(ServerPlayer actor,int previousSlot,int handSlot,int sourceSlot,ItemStack displaced,int uses,int deadline) {
+    private record Meal(ServerPlayer actor,int previousSlot,int handSlot,int sourceSlot,ItemStack displaced,net.minecraft.world.item.Item foodItem,int uses,int deadline) {
         void restoreHand() {
             var inventory=actor.getInventory();
             var remaining=inventory.getItem(handSlot);
             if (sourceSlot!=handSlot && inventory.getItem(sourceSlot)==displaced
-                    && (remaining.isEmpty() || remaining.is(Items.GOLDEN_CARROT))) {
+                    && (remaining.isEmpty() || remaining.is(foodItem))) {
                 inventory.setItem(handSlot,displaced);
                 inventory.setItem(sourceSlot,remaining);
                 inventory.setChanged();
@@ -95,7 +95,7 @@ final class LocalSurvival {
         if (recovering!=null && recovering!=actor) reset();
         if (meal!=null) {
             if (meal.actor()==actor && actor.isUsingItem() && tick<meal.deadline() && safeToStop(actor)) return true;
-            boolean ate=meal.actor()==actor && uses(actor)>meal.uses();
+            boolean ate=meal.actor()==actor && uses(actor,meal.foodItem())>meal.uses();
             finishMeal();
             nextAttempt=tick+(ate?1:40);
             if (ate) report.accept("gear/ate",state(actor));
@@ -111,11 +111,11 @@ final class LocalSurvival {
             holding=false;
             return false;
         }
-        int carrot=HandInventory.find(actor,body.cargoSlot(),stack -> stack.is(Items.GOLDEN_CARROT));
+        int foodSlot=chooseFood(actor,body.cargoSlot());
         boolean canRegenerate=actor.level().getGameRules().get(GameRules.NATURAL_HEALTH_REGENERATION)
-                && (food>=REGEN_FOOD || carrot>=0);
+                && (food>=REGEN_FOOD || foodSlot>=0);
         boolean startRecovery=recovering==null && actor.getHealth()<=RECOVER_AT && canRegenerate && tick>=nextAttempt;
-        boolean startMeal=hungry && carrot>=0 && tick>=nextAttempt;
+        boolean startMeal=hungry && foodSlot>=0 && tick>=nextAttempt;
         if (!(recovering!=null || startRecovery || startMeal) || !holding && !yieldWork.getAsBoolean()) {
             holding=false;
             return false;
@@ -140,11 +140,12 @@ final class LocalSurvival {
         if (startMeal && tick>=nextAttempt) {
             body.stop();
             int previous=actor.getInventory().getSelectedSlot();
-            int slot=HandInventory.hold(actor,carrot,body.cargoSlot());
+            int slot=HandInventory.hold(actor,foodSlot,body.cargoSlot());
             if (slot>=0) {
-                var pending=new Meal(actor,previous,slot,carrot,actor.getInventory().getItem(carrot),uses(actor),tick+MEAL_TIMEOUT);
+                var ingredient=actor.getInventory().getItem(slot).getItem();
+                var pending=new Meal(actor,previous,slot,foodSlot,actor.getInventory().getItem(foodSlot),ingredient,uses(actor,ingredient),tick+MEAL_TIMEOUT);
                 var result=actor.gameMode.useItem(actor,actor.level(),actor.getMainHandItem(),InteractionHand.MAIN_HAND);
-                if (result.consumesAction() && actor.isUsingItem() && actor.getUseItem().is(Items.GOLDEN_CARROT)) {
+                if (result.consumesAction() && actor.isUsingItem() && actor.getUseItem().is(ingredient)) {
                     meal=pending;
                     return true;
                 }
@@ -163,7 +164,7 @@ final class LocalSurvival {
     private void finishMeal() {
         if (meal==null) return;
         var actor=meal.actor();
-        if (actor.isUsingItem() && actor.getUseItem().is(Items.GOLDEN_CARROT)) actor.stopUsingItem();
+        if (actor.isUsingItem() && actor.getUseItem().is(meal.foodItem())) actor.stopUsingItem();
         meal.restoreHand();
         meal=null;
     }
@@ -190,8 +191,24 @@ final class LocalSurvival {
                     :SafeExcavation.safeStanding(actor.level(),actor,actor.blockPosition()));
     }
 
-    private static int uses(ServerPlayer actor) {
-        return actor.getStats().getValue(Stats.ITEM_USED.get(Items.GOLDEN_CARROT));
+    private static int chooseFood(ServerPlayer actor,java.util.function.IntPredicate cargo) {
+        int best=-1;
+        double score=-1;
+        for(int i=0;i<36;i++){
+            var stack=actor.getInventory().getItem(i);
+            if(cargo.test(i)||!CraftBatch.usable(stack))continue;
+            var food=stack.get(net.minecraft.core.component.DataComponents.FOOD);
+            var use=stack.get(net.minecraft.core.component.DataComponents.CONSUMABLE);
+            if(food==null||food.nutrition()<=0||use==null||!use.onConsumeEffects().isEmpty()
+                ||stack.is(Items.CHORUS_FRUIT)||stack.is(Items.SUSPICIOUS_STEW))continue;
+            double value=Math.min(20-actor.getFoodData().getFoodLevel(),food.nutrition())+food.saturation()*.65;
+            if(value>score){score=value;best=i;}
+        }
+        return best;
+    }
+
+    private static int uses(ServerPlayer actor,net.minecraft.world.item.Item item) {
+        return actor.getStats().getValue(Stats.ITEM_USED.get(item));
     }
 
     private static Map<String,Object> state(ServerPlayer actor) {

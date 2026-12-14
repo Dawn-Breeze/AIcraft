@@ -7,7 +7,7 @@ import java.util.Set;
 /** A receipt for a read is actionable only when it confirms this task's actual deposits. */
 final class DeliveryProof {
     static final String FIELD="delivery";
-    private static final int MAX_ITEMS=16;
+    private static final int MAX_ITEMS=32;
 
     private static boolean same(JsonObject batch,JsonObject args,String dimension) {
         return batch!=null && batch.get("dimension").getAsString().equals(dimension)
@@ -37,7 +37,7 @@ final class DeliveryProof {
             for (var entry:items.entrySet()) {
                 var id=net.minecraft.resources.Identifier.tryParse(entry.getKey());
                 if (id==null || required.has(id.toString())) throw new IllegalArgumentException("INVALID_DELIVERY_ITEM");
-                required.addProperty(id.toString(),Tools.integer(entry.getValue(),"deliveryItems",1,4096));
+                required.addProperty(id.toString(),Tools.integer(entry.getValue(),"deliveryItems",1,100000));
             }
             if (batch.has("required") && !batch.get("required").equals(required))
                 throw new IllegalArgumentException("DELIVERY_REQUIREMENTS_CHANGED");
@@ -49,7 +49,7 @@ final class DeliveryProof {
             var deposited=batch.getAsJsonObject("deposited");
             if (item==null || !required.has(item)) throw new IllegalArgumentException("EXPECTED_DECLARED_DELIVERY_ITEM");
             int done=deposited.has(item)?deposited.get(item).getAsInt():0;
-            if (done+Tools.integer(args.get("amount"),"amount",1,64)>required.get(item).getAsInt())
+            if (done+Tools.integer(args.get("amount"),"amount",1,100000)>required.get(item).getAsInt())
                 throw new IllegalArgumentException("DELIVERY_AMOUNT_EXCEEDED");
         }
         return batch;
@@ -72,7 +72,9 @@ final class DeliveryProof {
             batch.add("pendingPut",args.deepCopy());
             batch.add("outOfRangeJob",call.get("job"));
         }
-        if (!receipt.get("state").getAsString().equals("verified")) return;
+        if (!receipt.get("state").getAsString().equals("verified")
+                && !(tool.equals("inventory.put") && "PARTIAL_TRANSFER".equals(Warehouse.get(receipt,"code",""))
+                    && receipt.getAsJsonObject("evidence").get("moved").getAsInt()>0)) return;
         if (!tool.equals("inventory.put") && !tool.equals("inventory.inspect")) return;
         var ev=receipt.getAsJsonObject("evidence");
         if (!batch.get("pos").equals(ev.get("position")) || !batch.get("dimension").equals(ev.get("dimension"))) return;

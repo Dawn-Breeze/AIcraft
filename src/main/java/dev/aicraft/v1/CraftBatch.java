@@ -21,13 +21,12 @@ final class CraftBatch implements Work {
     private final ServerLevel world;
     private final Map<String,Integer> targets=new LinkedHashMap<>();
     private final Deque<BatchRecipes.Step> steps=new ArrayDeque<>();
-    private final String family;
     private BatchRecipes.Step fixed;
     private int reservedTables;
 
     // Project jobs already chose a validated recipe. Do not recursively re-plan using other finished goods.
     CraftBatch(RobotBody body,BatchRecipes.Step step,int keepTables){
-        this.body=body;actor=body.player();world=actor.level();family="";
+        this.body=body;actor=body.player();world=actor.level();
         table=nearbyTable();fixed=step;reservedTables=keepTables;
         targets.put(step.output(),stock().getOrDefault(step.output(),0)+step.count());
     }
@@ -35,7 +34,7 @@ final class CraftBatch implements Work {
     private boolean placeTable, started, changed;
     private String axe, missing;
     private int completed, stripped, before, ticks;
-    private enum Phase { TABLE, GRID, PLACE, STRIP, BREAK, PICKUP }
+    private enum Phase { MAKE_TABLE, TABLE, GRID, PLACE, STRIP, BREAK, PICKUP }
     private Phase phase;
     private Work current;
 
@@ -43,28 +42,15 @@ final class CraftBatch implements Work {
         this.body=body;
         actor=body.player();
         world=actor.level();
-        boolean group=args.has("family");
-        if (args.has("targets")==group || args.has("output") || args.has("recipe") || args.has("components")
-                || args.has("pickup") || args.has("idleTicks") || !group && args.has("amount")
+        if (!args.has("targets") || args.has("output") || args.has("recipe") || args.has("components")
+                || args.has("pickup") || args.has("idleTicks") || args.has("amount")
                 || args.has("delivery") && !"inventory".equals(Tools.string(args,"delivery",16)))
-            throw new IllegalArgumentException("BATCH_EXPECTS_TARGETS_OR_FAMILY_INVENTORY_ONLY");
-        if (group) {
-            family=Tools.string(args,"family",48).replaceFirst("^minecraft:","");
-            if (!family.matches("[a-z_]+") || !(exists(family+"_log") || exists(family+"_stem")))
-                throw new IllegalArgumentException("EXPECTED_WOOD_FAMILY e.g. oak");
-            int n=Tools.integer(args.get("amount"),"amount",1,64);
-            String raw=exists(family+"_log")?"log":"stem";
-            String bark=raw.equals("log")?"wood":"hyphae";
-            // Reserve raw products before converting any interchangeable log into planks.
-            for (String name:List.of(family+"_"+bark,"stripped_"+family+"_"+raw,"stripped_"+family+"_"+bark))
-                if (exists(name)) targets.put("minecraft:"+name,n);
-            for (String suffix:List.of("shelf","planks","stairs","slab","fence","fence_gate","door","trapdoor",
-                    "pressure_plate","button","sign","boat","chest_boat")) {
-                String name=family+"_"+suffix;
-                if (exists(name)) targets.put("minecraft:"+name,n);
-            }
-        } else {
-            family="";
+            throw new IllegalArgumentException("BATCH_EXPECTS_TARGETS_INVENTORY_ONLY");
+        targets.putAll(requested(args));
+        table=args.has("pos")?Tools.position(args,"pos"):nearbyTable();
+    }
+    static Map<String,Integer> requested(JsonObject args) {
+            var targets=new LinkedHashMap<String,Integer>();
             var requested=SkillBook.object(args,"targets");
             if (requested.isEmpty() || requested.size()>32) throw new IllegalArgumentException("EXPECTED_1_TO_32_TARGETS");
             for (var entry:requested.entrySet()) {
@@ -73,11 +59,8 @@ final class CraftBatch implements Work {
                         || targets.containsKey(id.toString())) throw new IllegalArgumentException("INVALID_OR_DUPLICATE_TARGET "+entry.getKey());
                 targets.put(id.toString(),Tools.integer(entry.getValue(),"target",1,256));
             }
-        }
-        table=args.has("pos")?Tools.position(args,"pos"):nearbyTable();
+            return targets;
     }
-
-    private static boolean exists(String name) { return BuiltInRegistries.ITEM.containsKey(Identifier.parse("minecraft:"+name)); }
 
     static boolean usable(ItemStack stack) {
         return !stack.isEmpty() && !PortableStorage.reserved(stack)
@@ -104,11 +87,12 @@ final class CraftBatch implements Work {
 
     private BlockPos emptyPad() {
         var feet=actor.blockPosition();
-        for (var d:Direction.Plane.HORIZONTAL) {
-            var p=feet.relative(d);
+        for (var cursor:BlockPos.withinManhattan(feet,4)) {
+            var p=cursor.immutable();
+            if (Math.abs(p.getY()-feet.getY())>1 || p.getX()==feet.getX() && p.getZ()==feet.getZ() || !world.noCollision(new net.minecraft.world.phys.AABB(p))) continue;
             var floor=WorldAccess.state(world,p.below());
             var state=WorldAccess.state(world,p);
-            if (!p.equals(table) && state!=null && state.isAir() && SafeExcavation.dry(floor)
+            if (!p.equals(table) && WorldGuard.risk(world,p).isEmpty() && state!=null && state.isAir() && SafeExcavation.dry(floor)
                     && floor.isFaceSturdy(world,p.below(),Direction.UP) && !floor.hasBlockEntity()
                     && world.mayInteract(actor,p) && world.getWorldBorder().isWithinBounds(p)
                     && WorldAccess.contact(actor,actor.getEyePosition(),p.below(),Direction.UP)!=null) return p;
@@ -138,7 +122,22 @@ final class CraftBatch implements Work {
         if (planner.missing()!=null) { missing=planner.missing(); return stop("BATCH_PLAN_INCOMPLETE"); }
         if (plan.stream().anyMatch(BatchRecipes.Step::table)) {
             if (table==null) {
-                if (initial.getOrDefault(TABLE,0)<1) return stop("CRAFTING_TABLE_REQUIRED");
+                if (initial.getOrDefault(TABLE,0)<1) {
+                    // Prove that one extra table and all final targets fit before spending any materials.
+                    if (emptyPad()==null) return stop("NO_SAFE_TABLE_SPACE");
+                    var all=new LinkedHashMap<String,Integer>();
+                    all.put(TABLE,1);
+                    targets.forEach((k,n)->all.merge(k,n,Integer::sum));
+                    var combined=planner.plan(initial,all);
+                    if (planner.missing()!=null || !fitsPlan(initial,combined)) return stop("CRAFTING_TABLE_REQUIRED");
+                    var prefix=planner.plan(initial,Map.of(TABLE,1));
+                    if (prefix.isEmpty() || prefix.stream().anyMatch(s->s.table()||s.strip())) return stop("CRAFTING_TABLE_REQUIRED");
+                    var args=new JsonObject();
+                    args.add("targets",AICraft.JSON.toJsonTree(Map.of(TABLE,1)));
+                    phase=Phase.MAKE_TABLE;
+                    current=new CraftBatch(body,args);
+                    return null;
+                }
                 initial.merge(TABLE,-1,Integer::sum);
                 plan=planner.plan(initial,targets);
                 if (planner.missing()!=null) { missing=planner.missing(); return stop("BATCH_PLAN_INCOMPLETE"); }
@@ -213,6 +212,11 @@ final class CraftBatch implements Work {
                 return stop(result.code());
             }
             changed=true;
+            if (phase==Phase.MAKE_TABLE) {
+                if (stock().getOrDefault(TABLE,0)<1) return stop("TABLE_NOT_IN_PACK");
+                started=false;
+                return null;
+            }
             if (phase==Phase.TABLE) { placeTable=false; return null; }
             var step=steps.getFirst();
             switch (phase) {
@@ -308,7 +312,6 @@ final class CraftBatch implements Work {
         result.put("completedSteps",completed);
         result.put("remainingSteps",steps.size());
         if (!steps.isEmpty()) result.put("output",steps.getFirst().output());
-        if (!family.isEmpty()) result.put("family",family);
         if (missing!=null) result.put("missingMaterials",missing);
         if (phase!=null) result.put("phase",phase.name());
         if (table!=null) result.put("workstation",WorldAccess.coords(table));

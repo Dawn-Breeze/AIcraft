@@ -30,7 +30,7 @@ final class Tools {
     private static List<String> alternatives(String id) {
         return switch (id) {
             case "knowledge.recipes" -> List.of("output","type");
-            case "craft.execute" -> List.of("output","targets","family");
+            case "craft.execute" -> List.of("output","targets");
             case "inventory.put","inventory.take","inventory.move" -> List.of("pos","entity");
             default -> null;
         };
@@ -75,8 +75,10 @@ final class Tools {
                 "", "center radius vertical block containers item components group limit", Tools::scan);
         register("world.locate_biome", "找指定群系样点，未加载处由原版生成器预测，样点用于选区。biomes 为 1..16 个 ID。center 默认脚位，radius 32..6400 默认2048，step 16..128 默认32，minY/maxY 限定采样高度。limit 1..6 默认3，spacing 是候选间距，exclude 为已搜区坐标数组。候选 pos 是群系样点，不能直接当作站位。",
                 "biomes", "center radius step minY maxY limit spacing exclude", BiomeLocate::new);
-        register("mine.prospect", "任务内自动前往 center 的 XZ 区域，按实际地形落脚后分批搜采。minY 和 maxY 都包含在搜索范围内，可覆盖整个维度的建造高度。矿石用精准采集，小型垂滴叶用剪刀，大型垂滴叶可采茎，树叶用剪刀或精准采集。amount 是剩余数量。chunkRadius 0..8 默认4，maxChunks 1..24 默认12，maxDig 0..3000 默认3000。直接调用可用 approach 和 nextCursor 继续。",
-                "center block minY maxY amount", "chunkRadius cursor maxChunks maxDig", Prospecting::new);
+        register(ResourceGoal.TOOL,"按背包最终数量自动搜矿、掘进、拾取。item 为期望掉落物，target 1..256，自动合并深层矿。默认当前位置上下 -48..+24，半径2区块。",
+                "item target","center minY maxY chunkRadius maxDig",(body,a)->new Prospecting(body,ResourceGoal.expand(body.player(),a),new JsonObject(),null,null,()->{}));
+        register("mine.prospect", "任务内自动前往 center 的 XZ 区域，按实际地形落脚后分批搜采。minY 和 maxY 都包含在搜索范围内，可覆盖整个维度的建造高度。采矿物本体用精准采集，普通掉落指定 drop，amount 1..256，小型垂滴叶用剪刀，大型垂滴叶可采茎，树叶用剪刀或精准采集。amount 是剩余数量。chunkRadius 0..8 默认4，maxChunks 1..24 默认12，maxDig 0..3000 默认3000。直接调用可用 approach 和 nextCursor 继续。",
+                "center block minY maxY amount", "chunkRadius cursor maxChunks maxDig drop", Prospecting::new);
         register("world.tally", "统计已加载容器库存，itemTotals 覆盖全部匹配容器。范围参数同 world.find。block 或 group 可限定容器类型，containers=true 查任意容器；item 和 components 筛物资",
                 "", "center radius vertical group block item components containers", Tools::tally);
         register("world.collect", "拾取附近已加载的掉落物。够不着时换安全脚位，必要时在掉落点附近开路或用背包方块垫脚。item 是物品 ID，count 为最低件数（默认1），radius 默认12、最大24，回执 collected 是实际拾取数。",

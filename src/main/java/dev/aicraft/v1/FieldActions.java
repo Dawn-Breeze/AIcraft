@@ -113,7 +113,7 @@ final class FieldActions {
             goal=a.has("count")?Tools.integer(a.get("count"),"count",1,64):pending.size();
         }
         boolean matches(Mob mob){
-            return mob instanceof Enemy&&mob.isAlive()&&!mob.hasCustomName()&&mob.blockPosition().distSqr(center)<=radius*radius
+            return mob instanceof Enemy&&mob.isAlive()&&!WorldGuard.protectedMob(mob)&&mob.blockPosition().distSqr(center)<=radius*radius
                     &&(type==null||BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).toString().equals(type));
         }
         void stopChild(){

@@ -43,6 +43,12 @@ final class MachineRuntime {
         return machines.keySet().stream().sorted(java.util.Comparator.<String,Boolean>comparing(k->!Warehouse.storage(machines.get(k).data))
             .thenComparing(k->!k.equals(prefer))).toList();
     }
+    JsonObject hall(String key){
+        var m=machines.get(key);
+        if(m==null||!"村民交易所".equals(Warehouse.get(m.data,"template",""))||!m.data.has("traders"))
+            throw new IllegalArgumentException("请先在村民交易所档案中扫描交易对象");
+        return m.data;
+    }
     int revision(String id){var m=machines.get(id);return m==null?-1:integer(m.data,"revision",0);}
     List<Warehouse.Zone> zones(String id){
         var m=machines.get(id);
@@ -206,7 +212,7 @@ final class MachineRuntime {
         try{
             Files.createDirectories(directory);
             var file=directory.resolve("machine-debug.jsonl");
-            if(Files.exists(file)&&Files.size(file)>=4*1024*1024)
+            if(Files.exists(file)&&Files.size(file)>=32L*1024*1024)
                 Files.move(file,directory.resolve("machine-debug.previous.jsonl"),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             var event=Map.of("time",java.time.Instant.now().toString(),"tick",tick,"kind",kind,"data",detail);
             Files.writeString(file,AICraft.JSON.toJson(event)+"\n",java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.APPEND);
@@ -261,9 +267,18 @@ final class MachineRuntime {
                 }
                 if(existing==null&&player.level()==level&&next.has("anchorConfirmed")&&Tools.position(next,"anchor").equals(player.blockPosition()))
                     next.add("walkSeed",AICraft.JSON.toJsonTree(WorldAccess.coords(player.blockPosition())));
-                if(existing!=null&&(!dim.equals(string(machine.data,"dimension",""))||!next.get("anchor").equals(machine.data.get("anchor"))))next.remove("walkSeed");
+                if(existing!=null&&(!dim.equals(string(machine.data,"dimension",""))||!next.get("anchor").equals(machine.data.get("anchor")))){
+                    next.remove("walkSeed");next.remove("traders");
+                }
+                if(!"村民交易所".equals(Warehouse.get(next,"template","")))next.remove("traders");
                 next.addProperty("warmup",ticks(form.get("warmup").getAsString(),true));
                 next.addProperty("normalTimeout",ticks(form.get("normalTimeout").getAsString(),true));
+            }
+            case "traders" -> {
+                if(!"村民交易所".equals(Warehouse.get(next,"template","")))throw new IllegalArgumentException("请先选择加工机器中的村民交易所");
+                var traders=VillagerTrade.scan(player,id);
+                if(traders.isEmpty())throw new IllegalArgumentException("在已登记平台附近未找到能触及的成年村民，原记录保留");
+                next.add("traders",traders);
             }
             case "platforms" -> {
                 var list=next.has(part)?next.getAsJsonArray(part):new JsonArray();
@@ -356,7 +371,7 @@ final class MachineRuntime {
                 if(part.equals("on")&&saved.size()==1&&next.getAsJsonArray("off").isEmpty()){
                     var only=step(saved.get(0).getAsString());
                     if(only.kind().equals("lever")){
-                        next.add("off",script("lever "+(only.powered()?"off ":"on ")+Warehouse.xyz(only.pos())));
+                        next.add("off",script(only.prefix()+"lever "+(only.powered()?"off ":"on ")+Warehouse.xyz(only.pos())));
                         next.addProperty("control","开关控制");
                     }else if(only.kind().equals("button"))next.addProperty("control","一键启动");
                 }
@@ -615,10 +630,11 @@ final class MachineRuntime {
             private JsonObject before;
             private final int revisionAtStart=revision(machine.id);
             private Work walk;
-            private int feedIndex;
+            private int feedIndex,alignmentTicks;
             private Work feed;
             @Override public void cancel(){
                 if(walk!=null)walk.cancel();
+                if(alignmentTicks>0&&body.get()!=null&&body.get().online())body.get().stop();
                 if(feed!=null)feed.cancel();
                 if(machines.get(machine.id)!=machine)return;
                 if(run!=null&&run.equals(string(machine.data,"run",""))&&machine.transitioning()&&!machine.remoteRun){
@@ -682,14 +698,24 @@ final class MachineRuntime {
                         cancel();return Receipt.partial("需先抵达机器维度",status(machine));
                     }
                     var hit=WorldAccess.contact(actor,actor.getEyePosition(),p,null);
-                    if(hit==null||!MachineAccess.stance(actor.level(),actor.blockPosition(),p)){
+                    var pose=action.pose();
+                    if(pose!=null&&actor.blockPosition().equals(BlockPos.containing(pose.feet()))){
+                        if(walk!=null){walk.cancel();walk=null;}
+                        if(!MachineAccess.stance(actor.level(),actor.blockPosition(),p)||++alignmentTicks>50){
+                            cancel();return Receipt.blocked("录制站位无效或无法对齐",Map.of("expected",pose.feet().toString(),"actual",actor.position().toString()));
+                        }
+                        if(!pose.align(b))return null;
+                        if(!action.contact(actor)){cancel();return Receipt.blocked("录制站位无法触及指定目标",status(machine));}
+                        alignmentTicks=0;
+                    }
+                    if(pose!=null&&!pose.reached(actor)||!action.contact(actor)||!MachineAccess.stance(actor.level(),actor.blockPosition(),p)){
                         if (machine.data.has("station")&&operation.equals("start")){
                             cancel();return Receipt.partial("合成站站位无法触及开关",status(machine));
                         }
                         if(walk==null){
                             trace("approach",Map.of("id",machine.id,"step",i,"feet",WorldAccess.coords(actor.blockPosition()),
                                 "target",WorldAccess.coords(p),"contact",hit!=null,"stance",MachineAccess.stance(actor.level(),actor.blockPosition(),p)));
-                            walk=MachineAccess.approach(b,p);
+                            walk=pose==null?MachineAccess.approach(b,p):new Navigation(b,BlockPos.containing(pose.feet()),Navigation.Mode.FEET,null).traversalOnly();
                         }
                         var result=walk.tick();if(result==null)return null;
                         walk.cancel();walk=null;
@@ -697,7 +723,7 @@ final class MachineRuntime {
                         return null;
                     }
                     if(walk!=null){walk.cancel();walk=null;}
-                    b.lookAt(hit.getLocation());machine.readyStep=i;
+                    b.lookAt(hit==null?Vec3.atCenterOf(p):hit.getLocation());machine.readyStep=i;
                 }
                 if (machine.transitioning()) return null;
                 boolean completed = operation.equals("start") ? machine.state().equals("running") : machine.state().equals("stopped");
@@ -712,7 +738,7 @@ final class MachineRuntime {
         if(!remote(machine.data))throw new IllegalArgumentException("远程控制已关闭，请让机器人到现场操作");
         if(machine.transitioning()&&!machine.remoteRun)throw new IllegalArgumentException("机器人正在执行现场操作");
         var steps=machine.data.getAsJsonArray(operation.equals("start")?"on":machine.data.has("shutdownPlan")?"shutdownPlan":"off");
-        for(var el:steps)if(Set.of("left","right").contains(step(el.getAsString()).kind()))throw new IllegalArgumentException("点击动作需要机器人到场");
+        for(var el:steps)if(el.getAsString().startsWith("pose ")||Set.of("left","right","entity").contains(step(el.getAsString()).kind()))throw new IllegalArgumentException("点击动作需要机器人到场");
         var run=begin(machine,operation,task,"");
         machine.remoteRun=true;return run;
     }
@@ -885,7 +911,7 @@ final class MachineRuntime {
             var b=body.get();if(b==null||!b.online())throw new IllegalStateException("操作员已离线");
             operator=b.player();
             if(operator.level()!=world||!world.mayInteract(operator,action.pos())||!operator.isWithinBlockInteractionRange(action.pos(),0)
-                ||!MachineAccess.stance(world,operator.blockPosition(),action.pos())||WorldAccess.contact(operator,operator.getEyePosition(),action.pos(),null)==null)return;
+                ||!MachineAccess.stance(world,operator.blockPosition(),action.pos())||!action.contact(operator))return;
         }
         if (world == null || action.pos() != null && WorldAccess.state(world, action.pos()) == null) {
             if (machine.waitDeadline == 0) machine.waitDeadline = tick + 200;
@@ -902,17 +928,36 @@ final class MachineRuntime {
     }
 
     void applyStep(ServerLevel world,ServerPlayer operator,Step action,BlockPos anchor){
+        var pose=action.pose();
+        boolean sneaking=operator!=null&&operator.isShiftKeyDown();
+        if(pose!=null&&operator==null)throw new IllegalStateException("需要到场执行精确操作");
+        try{
+        if(pose!=null){
+            pose.aim(operator);
+            if(!action.kind().equals("entity")&&(!(operator.pick(operator.blockInteractionRange(),1,false) instanceof net.minecraft.world.phys.BlockHitResult hit)
+                    ||hit.getType()!=net.minecraft.world.phys.HitResult.Type.BLOCK||!hit.getBlockPos().equals(action.pos())))throw new IllegalStateException("精确视线未命中目标，请检查站位和遮挡");
+        }
         switch (action.kind()) {
+            case "entity" -> {
+                var a=action.raw().split(" ");
+                var e=world.getEntity(java.util.UUID.fromString(a[2]));
+                if(operator==null||!action.contact(operator)||!net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().equals(a[1]))
+                    throw new IllegalStateException("指定实体已移动或更换");
+                if(!operator.getMainHandItem().isEmpty())throw new IllegalStateException("此实体操作需要空手");
+                if(!operator.interactOn(e,net.minecraft.world.InteractionHand.MAIN_HAND,new Vec3(Double.parseDouble(a[3]),Double.parseDouble(a[4]),Double.parseDouble(a[5]))).consumesAction())
+                    throw new IllegalStateException("实体未接受操作");
+            }
             case "command" -> {
                 runCommand(world, anchor, action.command(),operator);
             }
-            case "lever" -> {
+            case "lever","toggle" -> {
                 var state = WorldAccess.state(world, action.pos());
                 if (!(state.getBlock() instanceof LeverBlock lever)) throw new IllegalStateException("控制点已不是拉杆。");
-                if (state.getValue(BlockStateProperties.POWERED) != action.powered()) lever.pull(state, world, action.pos(), operator);
+                boolean desired=action.kind().equals("toggle")?!state.getValue(BlockStateProperties.POWERED):action.powered();
+                if (state.getValue(BlockStateProperties.POWERED) != desired) lever.pull(state, world, action.pos(), operator);
                 var verified = WorldAccess.state(world, action.pos());
                 if (verified == null || !verified.hasProperty(BlockStateProperties.POWERED)
-                        || verified.getValue(BlockStateProperties.POWERED) != action.powered()) throw new IllegalStateException("拉杆状态未确认。");
+                        || verified.getValue(BlockStateProperties.POWERED) != desired) throw new IllegalStateException("拉杆状态未确认。");
             }
             case "button" -> {
                 var state = WorldAccess.state(world, action.pos());
@@ -925,19 +970,23 @@ final class MachineRuntime {
             }
             case "left","right" -> {
                 var p=action.pos();var state=WorldAccess.state(world,p);
-                var fields=action.text().split("\\s+");
+                var fields=action.raw().split("\\s+");
                 if(operator==null)throw new IllegalStateException("点击动作需要机器人到场");
                 if(state==null||!WorldAccess.id(state).equals(fields[1])||world.getBlockEntity(p) instanceof net.minecraft.world.Container)
                     throw new IllegalStateException("目标方块已变化或属于容器");
                 var face=net.minecraft.core.Direction.byName(fields[2]);
+                if(pose!=null&&((net.minecraft.world.phys.BlockHitResult)operator.pick(operator.blockInteractionRange(),1,false)).getDirection()!=face)
+                    throw new IllegalStateException("精确视线命中面发生变化");
                 if(action.kind().equals("left"))state.attack(world,p,operator);
                 else{
                     var hit=new net.minecraft.world.phys.BlockHitResult(Vec3.atCenterOf(p).relative(face,.5),face,p,false);
+                    if(pose!=null)hit=(net.minecraft.world.phys.BlockHitResult)operator.pick(operator.blockInteractionRange(),1,false);
                     if(!state.useWithoutItem(world,operator,hit).consumesAction())throw new IllegalStateException("方块未接受空手交互");
                 }
             }
             default -> throw new IllegalStateException("未知机器动作。");
         }
+        }finally{if(pose!=null)operator.setShiftKeyDown(sneaking);}
     }
 
     private void advance(Machine machine, int index, long finished) {
@@ -1198,6 +1247,15 @@ final class MachineRuntime {
 
     static Step step(String input) {
         String value = text(input, 480);
+        if(value.startsWith("pose ")){
+            int index=value.indexOf(" | ");
+            if(index<0||value.indexOf(" | ",index+3)>=0)throw new IllegalArgumentException("站位格式错误");
+            var inner=step(value.substring(index+3));
+            if(inner.pos()==null)throw new IllegalArgumentException("此步骤不支持站位");
+            var step=new Step(inner.kind(),0,inner.pos(),inner.powered(),"",value);
+            step.pose();
+            return step;
+        }
         if(value.startsWith("/player "))value="command "+value;
         var split = value.split("\\s+", 3);
         if (split.length < 2) throw new IllegalArgumentException("步骤须指定 wait、lever、button 或 command。");
@@ -1210,12 +1268,19 @@ final class MachineRuntime {
                     throw new IllegalArgumentException("点击步骤需要方块 ID、操作面及目标坐标");
                 yield new Step(split[0],0,position(fields[3]),false,"",value);
             }
+            case "entity" -> {
+                var a=value.split(" ",7);
+                if(a.length!=7||!Set.of("minecraft:armor_stand","minecraft:item_frame","minecraft:glow_item_frame").contains(a[1]))throw new IllegalArgumentException("实体操作目标无效");
+                java.util.UUID.fromString(a[2]);
+                for(int i=3;i<=5;i++)if(!(Math.abs(Double.parseDouble(a[i]))<4))throw new IllegalArgumentException("实体命中点无效");
+                yield new Step("entity",0,position(a[6]),false,"",value);
+            }
             case "button" -> new Step("button", 0, position(value.substring(7).strip()), false, "", value);
             case "lever" -> {
-                if (split.length != 3 || !Set.of("on", "off").contains(split[1])) {
-                    throw new IllegalArgumentException("拉杆步骤用 lever on|off x y z。");
+                if (split.length != 3 || !Set.of("on", "off","toggle").contains(split[1])) {
+                    throw new IllegalArgumentException("拉杆步骤用 lever on|off|toggle x y z。");
                 }
-                yield new Step("lever", 0, position(split[2]), split[1].equals("on"), "", value);
+                yield new Step(split[1].equals("toggle")?"toggle":"lever", 0, position(split[2]), split[1].equals("on"), "", value);
             }
             case "command" -> {
                 String raw = value.substring(8).strip();
@@ -1228,7 +1293,46 @@ final class MachineRuntime {
         };
     }
 
-    record Step(String kind, int waitTicks, BlockPos pos, boolean powered, String command, String text) {}
+    record Step(String kind, int waitTicks, BlockPos pos, boolean powered, String command, String text) {
+        String raw(){return text.startsWith("pose ")?text.substring(text.indexOf(" | ")+3):text;}
+        String prefix(){return text.substring(0,text.length()-raw().length());}
+        Pose pose(){
+            if(!text.startsWith("pose "))return null;
+            var a=prefix().split(" ");
+            if(a.length!=8)throw new IllegalArgumentException("精确站位无效");
+            return new Pose(new Vec3(Double.parseDouble(a[1]),Double.parseDouble(a[2]),Double.parseDouble(a[3])),
+                Float.parseFloat(a[4]),Float.parseFloat(a[5]),Boolean.parseBoolean(a[6]));
+        }
+        boolean contact(ServerPlayer actor){
+            if(kind.equals("entity")){
+                var e=actor.level().getEntity(java.util.UUID.fromString(raw().split(" ")[2]));
+                return e!=null&&e.blockPosition().equals(pos)&&actor.isWithinEntityInteractionRange(e,0)&&actor.hasLineOfSight(e);
+            }
+            return WorldAccess.contact(actor,actor.getEyePosition(),pos,null)!=null;
+        }
+    }
+    record Pose(Vec3 feet,float yaw,float pitch,boolean sneak){
+        Pose{
+            if(!Double.isFinite(feet.lengthSqr())||!Float.isFinite(yaw)||!(Math.abs(pitch)<=90))throw new IllegalArgumentException("站位或视角无效");
+        }
+        boolean reached(ServerPlayer p){return p.position().distanceToSqr(feet)<=.12*.12;}
+        // Final sub-block positioning uses normal movement; never teleport to the recorded point.
+        boolean align(RobotBody body){
+            var actor=body.player();
+            body.stop();
+            if(!actor.onGround())return false;
+            if(reached(actor))return actor.getDeltaMovement().horizontalDistanceSqr()<.0004;
+            var delta=feet.subtract(actor.position());
+            if(Math.abs(delta.y)>.12)return false;
+            body.lookAt(feet.add(0,actor.getEyeHeight(),0));
+            body.input((float)Math.min(1,delta.horizontalDistance()*3),0,false,true,false,false,false);
+            return false;
+        }
+        void aim(ServerPlayer p){
+            if(!reached(p))throw new IllegalStateException("录制的精确站位无法到达 "+feet);
+            p.setYRot(yaw);p.setYHeadRot(yaw);p.setXRot(pitch);p.setShiftKeyDown(sneak);
+        }
+    }
 
     private static int integer(JsonObject data, String key, int fallback) { return data.has(key) ? data.get(key).getAsInt() : fallback; }
     private static String string(JsonObject data, String key, String fallback) { return data.has(key) ? data.get(key).getAsString() : fallback; }

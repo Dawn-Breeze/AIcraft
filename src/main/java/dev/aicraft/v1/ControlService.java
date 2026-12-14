@@ -24,6 +24,12 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         data.addProperty("projectState",partner.engineering.status);
         data.add("tasks",json(ledger.tasks()));data.addProperty("progress",ledger.progress());
         if(section.equals("tasks")){
+            if(ledger.goal!=null){
+                var g=ledger.goal;
+                if(g.has("metrics"))data.add("taskMetrics",g.get("metrics").deepCopy());
+                data.addProperty("nextOperations",g.has(TaskPlan.QUEUE)?g.getAsJsonArray(TaskPlan.QUEUE).size():0);
+                if(g.has(TaskPlan.FIELD)&&online)data.add("remaining",TaskPlan.missing(g.getAsJsonObject(TaskPlan.FIELD),g.getAsJsonObject(DeliveryProof.FIELD),body.player()));
+            }
             var questions=new JsonObject();
             for(var target:ledger.replyTargets(owner.getUUID().toString()))
                 if(!target.question().isBlank())questions.addProperty(target.id(),target.question());

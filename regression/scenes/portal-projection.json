@@ -1,0 +1,53 @@
+{
+  "id": "portal-projection",
+  "fixture": "natural",
+  "worldPreset": "flat_void",
+  "liveModelTest": true,
+  "liveExpect": {"main":{"terminal":"goal/completed","minRequests":1,"minDecisions":1}},
+  "observerNightVision": true,
+  "projection": {
+    "file": "方块结构/地狱门装饰.litematic",
+    "dimension": "minecraft:overworld",
+    "main": {"x":8,"y":-60,"z":8,"rotation":"NONE","mirror":"NONE","enabled":true},
+    "regions": {},
+    "only": "",
+    "chest": [3,-60,2],
+    "contents": [
+      {"slot":0,"item":"minecraft:deepslate_bricks","count":56},
+      {"slot":1,"item":"minecraft:deepslate_brick_stairs","count":48},
+      {"slot":2,"item":"minecraft:obsidian","count":48},
+      {"slot":3,"item":"minecraft:polished_blackstone_button","count":44},
+      {"slot":4,"item":"minecraft:polished_deepslate_stairs","count":36},
+      {"slot":5,"item":"minecraft:polished_deepslate_slab","count":20},
+      {"slot":6,"item":"minecraft:flowering_azalea_leaves","count":20},
+      {"slot":7,"item":"minecraft:polished_blackstone_pressure_plate","count":20},
+      {"slot":8,"item":"minecraft:deepslate_tile_stairs","count":18},
+      {"slot":9,"item":"minecraft:cracked_deepslate_bricks","count":18},
+      {"slot":10,"item":"minecraft:deepslate_brick_slab","count":14},
+      {"slot":11,"item":"minecraft:deepslate_tile_slab","count":12},
+      {"slot":12,"item":"minecraft:chiseled_deepslate","count":10},
+      {"slot":13,"item":"minecraft:cracked_deepslate_tiles","count":10},
+      {"slot":14,"item":"minecraft:stone_button","count":10},
+      {"slot":15,"item":"minecraft:deepslate_brick_wall","count":10},
+      {"slot":16,"item":"minecraft:soul_lantern","count":8},
+      {"slot":17,"item":"minecraft:deepslate_tile_wall","count":6},
+      {"slot":18,"item":"minecraft:deepslate_tiles","count":4},
+      {"slot":19,"item":"minecraft:flower_pot","count":4},
+      {"slot":20,"item":"minecraft:flowering_azalea","count":4},
+      {"slot":21,"item":"minecraft:polished_deepslate","count":2},
+      {"slot":22,"item":"minecraft:azalea_leaves","count":2}
+    ]
+  },
+  "steps": [
+    {"id":"starter-kit","op":"kitStatus","withinTicks":60,"expect":{"armorCount":4,"offhand":{"item":"minecraft:totem_of_undying"}}},
+    {"id":"import","op":"projectionStatus","withinTicks":400,"expect":{"ready":true,"blocks":210,"origin":[8,-60,8],"rotation":"NONE","mirror":"NONE"}},
+    {"id":"request-build","op":"liveActions","actions":[{"type":"queue","label":"main",
+      "text":"建造这个投影，原料在箱子里，自己去备货"}],
+      "expect":{"current":"main","taskCount":1}},
+    {"id":"wait-for-build","op":"liveStatus","withinTicks":60000,
+      "expect":{"current":"main","currentState":"complete","taskCount":0,"modelPending":false}},
+    {"id":"verify-built-site","op":"call","tool":"schematic.verify","args":{},"timeoutTicks":400,
+      "expect":{"state":"partial","evidence":{"verified":208,"missing":0,"manual":2,"conflicts":0,"unloaded":0}}},
+    {"id":"survived","op":"survivalPack","expect":{"alive":true,"deaths":0}}
+  ]
+}

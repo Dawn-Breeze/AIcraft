@@ -12,6 +12,32 @@ final class PlaceMemory {
     private record Key(String dimension, BlockPos pos, String kind) {}
     private final LinkedHashMap<Key,JsonObject> places = new LinkedHashMap<>();
 
+    private final LinkedHashMap<Key,String> placed=new LinkedHashMap<>();
+    void placement(JsonObject data){
+        var key=new Key(data.get("dimension").getAsString(),Tools.position(data,"pos"),"block");
+        placed.remove(key);
+        places.remove(key);
+        String id=data.get("block").getAsString();
+        if(!id.isEmpty())placed.put(key,id);
+        if(placed.size()>32768)placed.pollFirstEntry();
+    }
+    boolean placed(String dim,BlockPos p){return placed.containsKey(new Key(dim,p,"block"));}
+    int placementWeight(net.minecraft.server.level.ServerLevel world,BlockPos pos){
+        if(placed.isEmpty())return 0;
+        String dim=WorldAccess.dimension(world);
+        int weight=0;
+        for(var p:BlockPos.betweenClosed(pos.offset(-1,-1,-1),pos.offset(1,1,1))){
+            var key=new Key(dim,p,"block");
+            var id=placed.get(key);
+            if(id==null)continue;
+            var state=WorldAccess.state(world,p);
+            if(state==null)continue;
+            if(!WorldAccess.id(state).equals(id)){placed.remove(key);continue;}
+            weight+=p.equals(pos)?2:1;
+        }
+        return weight;
+    }
+
     void observe(JsonObject row) {
         var data = row.getAsJsonObject("data");
         if (!data.has("dimension")) return;
@@ -106,6 +132,34 @@ final class PlaceMemory {
         value.add("seq",row.get("seq"));
         places.put(key,value);
         if (places.size()>8192) places.remove(places.keySet().iterator().next());
+    }
+
+    // Recheck on the server thread. Never force-load chunks or treat a survey summary as current.
+    List<JsonObject> checked(net.minecraft.server.level.ServerLevel world,String dimension,BlockPos near,String block,String kind,int limit) {
+        var results=new java.util.ArrayList<JsonObject>();
+        for(var stored:recall(dimension,near,block,kind,Math.max(64,limit*4))){
+            var hit=stored.deepCopy();
+            String type=hit.get("kind").getAsString();
+            String freshness="historical";
+            if(world!=null && hit.has("block")){
+                var p=Tools.position(hit,type.equals("stand")?"support":"position");
+                var state=WorldAccess.state(world,p);
+                if(state!=null){
+                    if(!WorldAccess.id(state).equals(hit.get("block").getAsString())){
+                        places.remove(new Key(dimension,Tools.position(hit,"position"),type));
+                        continue;
+                    }
+                    freshness=type.equals("stand")?"support_only":"block_confirmed";
+                    hit.addProperty("checkedTick",world.getGameTime());
+                    String risk=WorldGuard.risk(world,p);
+                    if(!risk.isEmpty())hit.addProperty("protection",risk);
+                }else freshness="unloaded";
+            }
+            hit.addProperty("freshness",freshness);
+            results.add(hit);
+            if(results.size()==limit)break;
+        }
+        return results;
     }
 
     List<JsonObject> recall(String dimension,BlockPos near,String block,String kind,int limit) {

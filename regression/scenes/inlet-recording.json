@@ -1,0 +1,13 @@
+{
+  "id": "inlet-recording",
+  "start": [2,0,2],
+  "blocks": [{"pos":[4,0,3],"block":"minecraft:barrel"}],
+  "inventory": [],
+  "steps": [
+    {"id":"sample","op":"recordInlet","pos":[4,0,3],"fromEnd":1,
+     "expect":{"accepted":true,"method":"容器","correctBlock":true,"steps":""}},
+    {"id":"deposit-verified","op":"slot","pos":[4,0,3],"slot":0,"expect":{"item":"minecraft:cobblestone","count":5}},
+    {"id":"same-item-from-another-slot","op":"recordInlet","pos":[4,0,3],"fromEnd":2,"expect":{"accepted":false}},
+    {"id":"second-deposit-verified","op":"slot","pos":[4,0,3],"slot":0,"expect":{"item":"minecraft:cobblestone","count":10}}
+  ]
+}

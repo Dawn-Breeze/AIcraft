@@ -389,6 +389,15 @@ final class ContainerWork implements Work {
         var evidence=new LinkedHashMap<String,Object>();
         evidence.put("position",WorldAccess.coords(target.anchor));
         evidence.put("kind",target.kind);
+        evidence.put("dimension",WorldAccess.dimension(world));
+        if(move.fromPack() && move.item()!=null){
+            int count=0;
+            for(int i=0;i<target.container.getContainerSize();i++){
+                var at=target.container.getItem(i);
+                if(!at.isEmpty()&&move.item().equals(WorldAccess.item(at)))count+=at.getCount();
+            }
+            evidence.put("itemCountBefore",count);
+        }
         for(Container src:from)for(int i=0;i<ProjectStock.limit(src)&&n<move.amount();i++){
             var s=src.getItem(i);
             if(s.isEmpty()||PortableStorage.reserved(s)||!MachineAccess.accepts(world,target.anchor,s,move.fromPack())||src==actor.getInventory()&&body.cargoSlot().test(i)

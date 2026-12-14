@@ -53,6 +53,10 @@ public final class MachineAccess {
         }
         sites.computeIfAbsent(server,k->new LinkedHashMap<>()).put(id,new Site(areas,feet,dim,controls,zones(m)));
     }
+    static Set<Long> platform(ServerLevel level,String id){
+        var site=sites.getOrDefault(level.getServer(),Map.of()).get(id);
+        return site!=null&&site.dim.equals(WorldAccess.dimension(level))?site.feet:Set.of();
+    }
     static int feetCount(MinecraftServer server,String id){
         var site=sites.getOrDefault(server,Map.of()).get(id);
         return site==null?0:site.feet.size();
@@ -81,14 +85,31 @@ public final class MachineAccess {
         catch(IllegalArgumentException large){return scan(l,seed,8);}
     }
     private static void control(String step,Set<Long> out){
+        if(step.startsWith("pose ")&&step.contains(" | "))step=step.substring(step.indexOf(" | ")+3);
         String[] a=step.strip().split("\\s+");
-        if(a.length>=4&&Set.of("lever","button","left","right").contains(a[0]))
+        if(a.length>=4&&Set.of("lever","button","left","right","entity").contains(a[0]))
             try{out.add(pos(String.join(" ",Arrays.copyOfRange(a,a.length-3,a.length))).asLong());}catch(IllegalArgumentException ignored){}
     }
     private static Collection<Site> all(ServerLevel l){return sites.getOrDefault(l.getServer(),Map.of()).values();}
     private static boolean contains(Site s,String d,BlockPos p){
         if(s.dim.equals(d)&&(s.controls.contains(p.asLong())||s.feet.contains(p.asLong())||s.feet.contains(p.above().asLong())))return true;
         for(var a:s.areas)if(a.at(d,p))return true;
+        return false;
+    }
+    static boolean near(ServerLevel world,BlockPos p,int radius){
+        var dim=WorldAccess.dimension(world);
+        for(var site:all(world)){
+            for(var a:site.areas)if(a.dim.equals(dim)){
+                long x=Math.max(0,Math.max(a.a.getX()-p.getX(),p.getX()-a.b.getX()));
+                long y=Math.max(0,Math.max(a.a.getY()-p.getY(),p.getY()-a.b.getY()));
+                long z=Math.max(0,Math.max(a.a.getZ()-p.getZ(),p.getZ()-a.b.getZ()));
+                if(x*x+y*y+z*z<=radius*radius)return true;
+            }
+            if(site.dim.equals(dim)){
+                for(long control:site.controls)if(p.distSqr(BlockPos.of(control))<=radius*radius)return true;
+                if(site.areas.isEmpty())for(long foot:site.feet)if(p.distSqr(BlockPos.of(foot))<=radius*radius)return true;
+            }
+        }
         return false;
     }
     public static boolean protectedAt(ServerLevel l,BlockPos p){
@@ -123,7 +144,7 @@ public final class MachineAccess {
                 if(mode.equals("put")&&Set.of("存入","投料","运行补充","空盒供应").contains(a.role))return true;
             }
         }
-        return !guarded;
+        return !guarded && !WorldGuard.nearCircuit(l,p,1);
     }
     public static boolean path(ServerLevel l,BlockPos p){
         String d=WorldAccess.dimension(l);

@@ -134,8 +134,8 @@ final class SafeExcavation implements Work {
             var hazard=mineralHazard(state);
             if (hazard!=null) { blocker=hazard; return finish("UNSAFE_MINERAL_FACE"); }
             if (!room.getAsBoolean()) return finish("MINERAL_STORAGE_FULL");
-            if ((!plant || harvestTool!=null) && HandInventory.selectTool(actor,state,harvestTool,harvestMode(),3,true)<0)
-                return finish(harvestTool==null?"SILK_TOUCH_TOOL_UNAVAILABLE":"SHEARS_TOOL_UNAVAILABLE");
+            if ((harvestMode()!=HandInventory.Mining.AUTO || harvestTool!=null || state.requiresCorrectToolForDrops()) && HandInventory.selectTool(actor,state,harvestTool,harvestMode(),3,true)<0)
+                return finish(harvestTool!=null?"SHEARS_TOOL_UNAVAILABLE":harvestMode()==HandInventory.Mining.SILK_TOUCH?"SILK_TOUCH_TOOL_UNAVAILABLE":"NO_SUITABLE_TOOL");
             // A dry destination alone does not make a distant cave accessible on foot.
             var caveStance=skipWalk || origin.distSqr(target)>24*24 || Math.abs(origin.getY()-target.getY())>10
                     ? null : caveStance();
@@ -249,7 +249,9 @@ final class SafeExcavation implements Work {
     }
 
     private HandInventory.Mining harvestMode() {
-        return plant?HandInventory.Mining.AUTO:HandInventory.Mining.SILK_TOUCH;
+        if (plant || toSurface) return HandInventory.Mining.AUTO;
+        if (!item.equals(block)) return HandInventory.Mining.DROPS;
+        return ResourceGoal.requiresSilk(block)?HandInventory.Mining.SILK_TOUCH:HandInventory.Mining.AUTO;
     }
 
     private Receipt breakTick() {
@@ -580,6 +582,7 @@ final class SafeExcavation implements Work {
     }
 
     private static Blocker openingHazard(ServerLevel world,ServerPlayer actor,BlockPos pos,BlockState state) {
+        if (MachineAccess.near(world,pos,20)||WorldGuard.circuit(state))return blocker(pos,state,"PROTECTED_FACILITY");
         if (!dry(state)) return blocker(pos,state,state==null?"UNLOADED":"FLUID_OR_HAZARD");
         if (state.isAir() || state.hasBlockEntity() || state.getBlock() instanceof FallingBlock
                 || !world.getWorldBorder().isWithinBounds(pos) || !world.mayInteract(actor,pos)

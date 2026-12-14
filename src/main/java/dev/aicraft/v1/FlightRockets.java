@@ -79,7 +79,23 @@ final class FlightRockets {
     private static Fireworks boostSpec(ItemStack stack) {
         if (!stack.is(Items.FIREWORK_ROCKET) || PortableStorage.reserved(stack)) return null;
         var fireworks=stack.get(DataComponents.FIREWORKS);
-        return fireworks!=null && fireworks.explosions().isEmpty()?fireworks:null;
+        return fireworks!=null && fireworks.explosions().isEmpty() && fireworks.flightDuration()>=1
+                && fireworks.flightDuration()<=3 && !BoxedItems.named(stack)?fireworks:null;
+    }
+
+    static int grade(ItemStack stack){
+        var spec=boostSpec(stack);
+        return spec==null?0:spec.flightDuration();
+    }
+
+    static Map<Integer,Integer> grades(ServerPlayer actor) {
+        var counts=new java.util.TreeMap<Integer,Integer>();
+        for(int i=0;i<=36;i++){
+            var s=i==36?actor.getOffhandItem():actor.getInventory().getItem(i);
+            int level=grade(s);
+            if(level>0)counts.merge(level,s.getCount(),Integer::sum);
+        }
+        return counts;
     }
 
     static String shortfall(Stock stock,int budget,int minimum) {
@@ -92,6 +108,7 @@ final class FlightRockets {
         result.put("rocketBudget",budget);
         result.put("rocketBudgetRemaining",remaining);
         result.put("rocketInventory",stock(actor));
+        result.put("carriedByFlightDuration",grades(actor));
     }
 
     static Supply ready(ServerPlayer actor,int remaining) {

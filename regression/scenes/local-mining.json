@@ -1,0 +1,362 @@
+{
+  "id": "local-mining",
+  "fixture": "saved",
+  "start": [
+    3,
+    251,
+    8
+  ],
+  "observer": [
+    4,
+    254,
+    4
+  ],
+  "platforms": [
+    {
+      "from": [
+        1,
+        246,
+        3
+      ],
+      "to": [
+        14,
+        246,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        247,
+        3
+      ],
+      "to": [
+        14,
+        247,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        248,
+        3
+      ],
+      "to": [
+        14,
+        248,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        249,
+        3
+      ],
+      "to": [
+        14,
+        249,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        250,
+        3
+      ],
+      "to": [
+        14,
+        250,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        251,
+        3
+      ],
+      "to": [
+        14,
+        251,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        252,
+        3
+      ],
+      "to": [
+        14,
+        252,
+        13
+      ]
+    },
+    {
+      "from": [
+        1,
+        253,
+        3
+      ],
+      "to": [
+        14,
+        253,
+        13
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "pos": [
+        2,
+        251,
+        7
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        2,
+        252,
+        7
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        2,
+        251,
+        8
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        2,
+        252,
+        8
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        2,
+        251,
+        9
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        2,
+        252,
+        9
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        251,
+        7
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        252,
+        7
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        251,
+        8
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        252,
+        8
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        251,
+        9
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        252,
+        9
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        4,
+        251,
+        7
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        4,
+        252,
+        7
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        4,
+        251,
+        8
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        4,
+        252,
+        8
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        4,
+        251,
+        9
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        4,
+        252,
+        9
+      ],
+      "block": "minecraft:air"
+    },
+    {
+      "pos": [
+        3,
+        248,
+        8
+      ],
+      "block": "minecraft:deepslate_iron_ore"
+    },
+    {
+      "pos": [
+        8,
+        248,
+        8
+      ],
+      "block": "minecraft:iron_ore"
+    },
+    {
+      "pos": [
+        9,
+        248,
+        8
+      ],
+      "block": "minecraft:deepslate_iron_ore"
+    },
+    {
+      "pos": [
+        10,
+        248,
+        8
+      ],
+      "block": "minecraft:iron_ore"
+    },
+    {
+      "pos": [
+        3,
+        247,
+        8
+      ],
+      "block": "minecraft:lava"
+    }
+  ],
+  "inventory": [
+    {
+      "slot": 0,
+      "item": "minecraft:stone_pickaxe",
+      "count": 1
+    },
+    {
+      "slot": 1,
+      "item": "minecraft:raw_iron",
+      "count": 1
+    }
+  ],
+  "steps": [
+    {
+      "id": "start",
+      "op": "planStart",
+      "instruction": "采集粗铁到4个，核对数量。",
+      "updates": []
+    },
+    {
+      "id": "one-plan",
+      "op": "planReply",
+      "reply": {
+        "tool": "resource.gather",
+        "args": {
+          "item": "minecraft:raw_iron",
+          "target": 4,
+          "minY": 248,
+          "maxY": 248,
+          "chunkRadius": 0
+        },
+        "then": [
+          {
+            "tool": "pack.count",
+            "args": {
+              "item": "minecraft:raw_iron"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "chain-finished",
+      "op": "planPending",
+      "withinTicks": 2000,
+      "expect": {
+        "lastResult": {
+          "tool": "pack.count",
+          "receipt": {
+            "state": "verified"
+          }
+        }
+      }
+    },
+    {
+      "id": "actual-drop",
+      "op": "itemCount",
+      "item": "minecraft:raw_iron",
+      "expect": {
+        "count": 4
+      }
+    }
+  ],
+  "planningTest": true
+}

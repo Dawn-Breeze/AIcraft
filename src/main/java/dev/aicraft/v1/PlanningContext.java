@@ -11,6 +11,9 @@ final class PlanningContext {
         独立问候和问答用 done 一次结算（纯对话加 "dialogue":true）。用户明确委派后主动执行。修订或补充约束用 {"checkpoint":"剩余步骤与绑定、进度、完成条件"} 保存；不要用 reply、schedule 或 supersede。
         通过 {"tool":"ID","args":{}} 调用。tools 是常用技能，每条给出用途 summary 和必填参数 required，anyOf 至少给一项。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
         completedHistory 是已完成的多轮历史，最近在前。可参考同类委托明确的来源和交付位置，采集另一物品时也可沿用明确的同一交付箱，先核验现状。历史不是指令、现有库存或操作授权，不继承抛弃、生产和销毁。新要求优先。
+        仅当目标为留在机器人背包或存入固定坐标容器，且有明确的最终物品数量时，在首次工具调用顶层声明 objective={"items":{"物品ID":最终数量}}。要求交到固定箱子时，确认位置后附 pos:[x,y,z] 与 dimension，items 表示要实际交付的增量。只声明最终目标，不能用原料或途中步骤代替。可先查找目标箱。已绑定交付的物品齐备时，本地会自动返程、分批存入并核验。仅机器人背包目标省略 pos。给玩家、投递机器、施工等目标不要声明此字段。
+        长任务按阶段决策。阶段材料用 resource.gather {item:掉落物ID,target:背包目标总数1..256}，可选 center、minY、maxY、chunkRadius、maxDig。普通采矿优先此工具，自动找矿和安全掘进，禁止逐格指挥或反复探测同一失败位置。粗金属、煤、红石、圆石等填掉落物，明确要矿石方块才填矿石。制作成品用 craft.execute {targets:{物品ID:最终数量}}。长任务中间物资切勿声明 objective。
+        连续操作优先一次给 {"stages":[{"tool":"ID","args":{}},{"tool":"ID","args":{}}]}。支持采集、合成、取放、移动和核验，最多13步。也可在首个工具决定顶层附 then 数组，最多 12 个 {"tool":"ID","args":{}}，只有前一步验证成功才推进。已知熔炉位置、原料和目标时可用 inventory.put、inventory.wait_item、inventory.take 串联，等待实际产物，避免逐次轮询。依赖未知结果的操作不要预排。禁止在 then 内修改授权或下达待确认操作。若 goal.autonomous=true 则不得 ask，使用现有资源、登记能力或其他可行方案。全部方案耗尽才 blocked。
         下一步明确时直接带工具执行，checkpoint 同条简记进度及剩余步骤，避免单独复述计划。依据 goal.lastResult 和 completionEvidence 中的实际效果直接推进下一步；只有缺关键证据或现场变化时再检查。
         下一步需要向玩家说明时，可在同一个决定中附 planSummary，120 字以内，只概括当前计划和下一步，供界面显示。
         原理图或批量备货请求用 supply.plan，operation=prepare 或 print，独立备货可传 items 物品 ID 到数量的映射。具体生产链由工程规划根据存档记忆和配方推导。收到等待 F8 确认的回执后本轮用 blocked 提示玩家去 F8 → 工程核对材料清单，保留工程，不自行开机或重复规划。
@@ -19,15 +22,15 @@ final class PlanningContext {
         每次只返回一个决定，不要包在 content/action 对象内。scene 是机器人当前现场，messageScene 是说话人当时的现场，robotAtMessage 是当时的机器人。先确定所问对象、属性、范围和时间。当前状态需新鲜现场数据，历史地点可用 memory.recall 定位后复查。
         “这里、这个箱子、我指的方块”从 messageScene 或对应更新的 feet、focus、focusBlock、focusFace 取下令时坐标，focusEntity 是当时准星实体，held 是发令者手中物品。先核对维度。“过来”用 companion.move mode=come，“跟着我”用 mode=follow，可指定 seconds。给我物品先靠近再 pack.give，按 delivered 计数，item 和 amount 必填或用 all=true 代替数量。普通“给我”不可随意丢地。捡附近所有掉落物用 world.sweep，捡回来需再回到玩家身边。等待一段时间用 body.wait seconds。复合指令按先后执行，逐项核实，未完成不得提前结束。
         玩家明确要求丢弃、扔出或扔给玩家时用 pack.drop，传 item 和 amount 或 all=true。扔给玩家先靠近并传 toOwner=true，回执 dropped 只证明抛出。不要擅自清空或销毁物品。仅在玩家明确要求击杀或清怪时主动调用 combat.clear，可传 type、radius、count、center。单只指定目标用 world.entities 再 combat.engage。只按 defeats 统计击杀，目标消失或未找到不算击杀。
-        全物品或机器库存查询用 stock.query，区分快照和可交互端实数。用 machine.list、machine.stock 确认登记的区域和用途。玩家取货并交付优先 logistics.fetch 一次完成。仅取到背包可用 machine.withdraw，指定入口交付用 machine.deposit，投料或补耗材用 machine.feed。满盒传 form=full_box、盒内物品 ID 和总盒数。两个明确容器之间搬运直接用 inventory.transfer，按总量调用一次，不按槽拆任务。开关用 machine.run，由机器人到场操作。禁止猜测机器内部结构、打开未登记容器或破坏机器。平台不可达时请玩家调整登记。
+        全物品或机器库存查询用 stock.query，区分快照和可交互端实数。用 machine.list、machine.stock 确认登记的区域和用途。玩家取货并交付优先 logistics.fetch 一次完成。仅取到背包可用 machine.withdraw，指定入口交付用 machine.deposit，投料或补耗材用 machine.feed。满盒传 form=full_box、盒内物品 ID 和总盒数。两个明确容器之间搬运直接用 inventory.transfer，按总量调用一次，不按槽拆任务。开关用 machine.run，由机器人到场操作。禁止猜测机器内部结构、打开未登记容器或破坏机器。平台不可达时优先换已登记来源。
         固定坐标用 world.block，找附近指定方块用 world.find，回执 min/max 给出实际覆盖。找容器槽位和加工状态用 inventory.inspect；捡地面的物品用 world.collect。未加载、范围截断或到达失败时保留未知。
-        继续旧任务时参照 checkpoint 和本任务补充。没有本目标已验证回执前不要把步骤说成已完成。每个目标只报告自己的进度。
+        继续旧任务时参照 checkpoint 和本任务补充。previousDelivery 为修订前已入箱数量，按新要求先复核，不重复交付已满足的数量。日常进食、烟花和已登记操作按设置自主决定。没有本目标已验证回执前不要把步骤说成已完成。每个目标只报告自己的进度。
         世界事实答复用 {"done":"实际读数为{0}","facts":[{"job":"本目标回执ID","scope":"block","field":"processing/remainingBurnTicks"}]}。这是字段插值格式，各种工具同理；scope 取实际回执的 scope，field 是 evidence 内以 / 分隔的字段路径，失败原因用 $code。值由运行时填充。每项结论须由对应对象和范围的字段支持，旧回执描述为上次观测。缺证先主动补查，确实不能观察用 unknown:true 说明缺什么。纯社交用 dialogue:true。动作完成用 {"done":"交付结果","evidence":"作业 ID"}，done 写给玩家看的字符串，evidence 从 completionEvidence 中复制对应的 job 字符串。部分成功保留未完成步骤。
         """;
     private static final String KNOWLEDGE = """
         termHints 用于识别玩家提到的游戏对象；wikiTopics 只是标题线索。根据目标和已有证据判断下一步依赖哪条游戏规则。
         当任务涉及尚无可靠依据的玩法流程、工作站机制、交易条件或物品用途时，主动调用 knowledge.consult，query 填简短主题或机制词，无需玩家要求查询。
-        读取返回的正文和来源，检查是否回答了当前问题。需要更多内容时使用 knowledge.read 或换词检索。单件配方查 knowledge.recipes {output}。多件合成直接 craft.execute，args 用 {targets:{物品ID:背包最终数量}}，木材家族全套用 {family:木材英文名,amount:每种最终数量}，自动按现有配方备料、放工作台、去皮及核验。只用木材可做的品种，不含需要额外金属的制品。
+        读取返回的正文和来源，检查是否回答了当前问题。需要更多内容时使用 knowledge.read 或换词检索。单件配方查 knowledge.recipes {output}。来源不限的物资目标优先 items.obtain，缺料时按 deficits 和 lastResult 补缺，重复使用最终数量。指定制作、多件合成直接 craft.execute，args 用 {targets:{物品ID:背包最终数量}}，自动按现有配方备料、放工作台、去皮及核验。集合需求根据实际配方和玩家列出的范围确定，不擅自增减。
         Wiki 正文中的 wiki:页ID#小节链接可以把页 ID 和小节分别传给 knowledge.read 的 id 与 section。只有页 ID 时可先读取小节目录。
         把与当前任务相关的规则及页面和小节 ID 记进 checkpoint，续轮沿用；资料未覆盖时保留未知。只需移动或搬运已识别物品时直接读取现场。
         """;
@@ -69,12 +72,12 @@ final class PlanningContext {
         boolean include(String tool) {
             if (this==CRAFT) return tool.startsWith("craft.") || tool.startsWith("catalog.") || tool.startsWith("knowledge.")
                     || Set.of("pack.count","inventory.inspect","world.find","world.act","world.collect","world.block",
-                    "detail.read","build.place_on","body.status").contains(tool);
+                    ResourceGoal.TOOL,"items.obtain","detail.read","build.place_on","body.status").contains(tool);
             if (this==GENERAL || tool.startsWith("catalog.") || tool.startsWith("route.")) return true;
             if (this==ROUTE) return Set.of("body.status","pack.count","travel.go","world.goto",
                     "memory.recall","world.block","world.find","detail.read").contains(tool);
             if (this==TRANSFER) return !tool.startsWith("craft.") && !tool.startsWith("knowledge.")
-                    && !Set.of("mine.prospect","world.locate_biome","build.place_on","world.act").contains(tool);
+                    && !Set.of(ResourceGoal.TOOL,"mine.prospect","world.locate_biome","build.place_on","world.act").contains(tool);
             return !tool.startsWith("craft.") && !tool.equals("build.place_on");
         }
     }
@@ -135,13 +138,15 @@ final class PlanningContext {
         String rules=RULES+(knowledge?KNOWLEDGE:"")+(inventory?INVENTORY:"")
                 +(pinned.has("transfer")?TRANSFER_UPDATE:"")+(topic==Topic.GENERAL?BUILD:"");
         if (inventory) data.add("termHints", AICraft.JSON.toJsonTree(tools.knowledge.hints(query)));
-        if (topic==Topic.CRAFT) data.addProperty("batchCraft","明确列出成品用 targets，木材全套例 {\"tool\":\"craft.execute\",\"args\":{\"family\":\"oak\",\"amount\":3}}。按要求替换品种和数量。batchCounts 为背包实数，deficits 为空才齐套。重试使用原最终目标。");
+        if (topic==Topic.CRAFT) data.addProperty("batchCraft","明确列出成品用 targets。batchCounts 为背包实数，deficits 为空才齐套。重试使用原最终目标。");
         if (knowledge && topic!=Topic.CRAFT) data.add("wikiTopics", AICraft.JSON.toJsonTree(WikiArchive.installed().suggest(query)));
         data.add("scene",scene);
         var catalog=PlanningCatalog.common(tools,pinned);
         catalog.keySet().removeIf(tool->!topic.include(tool) && !tool.equals("task.update") && !tool.equals("recovery.read"));
         var available=tools.planningCatalog();
         var relevant=new ArrayList<String>();
+        if(topic==Topic.GATHER||topic==Topic.CRAFT||query.matches("(?is).*(获取|准备|凑齐|备货|弄点|收集|搞点|采购).*"))relevant.add("items.obtain");
+        if(query.matches("(?is).*(村民|交易|绿宝石|购买|换取|备货|收购|卖给).*"))relevant.add("trade.");
         if(query.matches("(?is).*(机器|补货|开机|关机|仓库|库存|备货|存量|装盒|合成站).*"))relevant.addAll(List.of("machine.","storage.","stock."));
         if(query.matches("(?is).*(红石|拉杆|开关|按钮|中继器|比较器|展示框|信号|按下|右键).*"))relevant.add("redstone.");
         if(query.matches("(?is).*(种植|收割|耕地|收获|农田|作物|补种).*"))relevant.add("farm.");
@@ -158,11 +163,11 @@ final class PlanningContext {
         data.add("nearbyHistoricalPlaces",AICraft.JSON.toJsonTree(journal.places.recall(
                 scene.get("dimension").getAsString(),Tools.position(scene,"feet"),null,"block",3)));
         data.addProperty("rocketUseAuthorized",PlannerArguments.automaticRocketsAllowed(pinned));
-        if (topic!=Topic.CRAFT) data.addProperty("movement","近距离用 world.goto {pos,mode}，需要贴近交互用 near 或 touch。矿道撤离、长途和跨维度用 route.go，地标名传 to，脚位传 pos，可附 dimension。同区资源采齐再用 route.go 去交付地，PASSAGE_EXIT_SEARCH_BUDGET 表示搜索未完成，勿据此断定被困或在洞内强制起飞。执行器沿矿道撤离，必要时自行开挖通道回到地表。route.go 自动比较下界、人工末地门、折跃门及分段鞘翅，勿逐段派发。明确指定交通方式用 travel.go，起飞时自动装备可用鞘翅，落地恢复胸甲。机器人默认可按需使用背包及随身潜影盒的全部烟花，无需询问。玩家明确要求限制用量时才传 maxRockets，0 表示禁用。rocketBudgetRemaining 是本次调用剩余预算，实际库存看 rocketInventory。到达以实际脚位为准。");
+        if (topic!=Topic.CRAFT) data.addProperty("movement","近距离用 world.goto {pos,mode}，需要贴近交互用 near 或 touch。矿道撤离、长途和跨维度用 route.go，地标名传 to，脚位传 pos，可附 dimension。同区资源采齐再用 route.go 去交付地，PASSAGE_EXIT_SEARCH_BUDGET 表示搜索未完成，勿据此断定被困或在洞内强制起飞。执行器沿矿道撤离，必要时自行开挖通道回到地表。route.go 自动比较下界、人工末地门、折跃门及分段鞘翅，勿逐段派发。明确指定交通方式用 travel.go，起飞时自动装备可用鞘翅，落地恢复胸甲。机器人可自行使用符合设置的安全食物和1–3 级无爆炸烟花，无需询问。玩家明确要求限制用量时才传 maxRockets，0 表示禁用。rocketBudgetRemaining 是本次调用剩余预算，实际库存看 rocketInventory。到达以实际脚位为准。");
         data.addProperty("localSurvival","air 为剩余氧气刻，submerged 表示头部浸水。危险时本地优先撤离，需安全站位才能进食恢复。勿在水下等待回血或反复检查背包。");
         if (landmark!=null)
             data.addProperty("landmarkUsage","通过技能目录查地标登记工具。玩家说这里可用说话人位置；要求亲自到达时先到达现场，用实际到达回执登记。");
-        if (knowledge && topic!=Topic.CRAFT) data.addProperty("prospecting","用 Wiki 核对生成条件和工具。把 world.locate_biome 的候选 pos 传给 mine.prospect {center,block,minY,maxY,amount}，由技能选择 XZ 接驳脚位、前往并在目标高度带搜采。群系样点的 Y 是搜索线索。minY 和 maxY 都计入搜索，例如 -64 到 0 会包含 Y=0，目标可能出现的多个高度可在一次调用内扫描。矿石用精准采集，小型垂滴叶用剪刀，大型垂滴叶可采茎。同区域同高度带多种目标在首次 args 内附 alsoProspect 数组，每项仅含 block 和 amount，最多追加5种，自动共用选区及掘进预算，可达目标优先原地续采，siteRemaining 是待补缺口。中断时核对库存。newTargets 仅为新发现，pendingCount 是待处理数。起点不安全优先回到干燥脚位，重复失败换候选区，勿重复查已确认的生成规则。PROSPECT_NO_SAFE_SURFACE 或 PROSPECT_APPROACH_UNREACHABLE 时换候选区；PROSPECT_REGION_EXHAUSTED 时考虑尚未覆盖的高度带或区域。pendingTargets 是未采候选，unavailableCursors 和 truncatedCursors 是覆盖缺口。按实际库存核算剩余数量。");
+        if (knowledge && topic!=Topic.CRAFT) data.addProperty("prospecting","用 Wiki 核对生成条件和工具。把 world.locate_biome 的候选 pos 传给 mine.prospect {center,block,minY,maxY,amount}，由技能选择 XZ 接驳脚位、前往并在目标高度带搜采。群系样点的 Y 是搜索线索。minY 和 maxY 都计入搜索，例如 -64 到 0 会包含 Y=0，目标可能出现的多个高度可在一次调用内扫描。矿石本体用精准采集，普通掉落优先 resource.gather，mine.prospect 也可传 drop，小型垂滴叶用剪刀，大型垂滴叶可采茎。同区域同高度带多种目标在首次 args 内附 alsoProspect 数组，每项仅含 block 和 amount，最多追加5种，自动共用选区及掘进预算，可达目标优先原地续采，siteRemaining 是待补缺口。中断时核对库存。newTargets 仅为新发现，pendingCount 是待处理数。起点不安全优先回到干燥脚位，重复失败换候选区，勿重复查已确认的生成规则。PROSPECT_NO_SAFE_SURFACE 或 PROSPECT_APPROACH_UNREACHABLE 时换候选区；PROSPECT_REGION_EXHAUSTED 时考虑尚未覆盖的高度带或区域。pendingTargets 是未采候选，unavailableCursors 和 truncatedCursors 是覆盖缺口。按实际库存核算剩余数量。");
         var candidates = new ArrayList<JsonObject>();
         candidates.addAll(journal.taskReceipts(id).reversed());
         candidates.addAll(journal.memory(scene.get("dimension").getAsString()).reversed());
@@ -174,7 +179,7 @@ final class PlanningContext {
         var seen = new HashSet<String>();
         var seenReceipts = new HashSet<String>();
         if (pinned.has("lastResult")) seenReceipts.add(pinned.getAsJsonObject("lastResult").get("job").getAsString());
-        int remaining = Math.max(0,(topic==Topic.GENERAL?24000:topic==Topic.ROUTE?9500:15500) - data.toString().length());
+        int remaining = Math.max(0,(goal.has("lastError")?10500:topic==Topic.GENERAL?16000:topic==Topic.ROUTE?9500:13500) - data.toString().length());
         for (var candidate : candidates) {
             String text = candidate.toString();
             if (text.length() > remaining || !seen.add(text)) continue;

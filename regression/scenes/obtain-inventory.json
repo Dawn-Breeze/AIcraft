@@ -1,0 +1,21 @@
+{
+  "id": "obtain-inventory",
+  "start": [2, 0, 2],
+  "blocks": [{"pos":[4,0,4],"block":"minecraft:andesite"}],
+  "inventory": [{"slot": 0, "item": "minecraft:birch_log", "count": 5}],
+  "steps": [
+    {"id":"observe","op":"call","tool":"world.block","args":{"pos":{"$pos":[4,0,4]}},"timeoutTicks":20,"expect":{"state":"verified","evidence":{"block":"minecraft:andesite"}}},
+    {"id":"fresh","op":"call","tool":"memory.recall","args":{"block":"minecraft:andesite","kind":"block","limit":1},"timeoutTicks":20,"expect":{"state":"verified","evidence":{"results":[{"freshness":"block_confirmed"}]}}},
+    {"id":"replace","op":"setBlock","pos":[4,0,4],"block":"minecraft:stone"},
+    {"id":"stale","op":"call","tool":"memory.recall","args":{"block":"minecraft:andesite","kind":"block","limit":1},"timeoutTicks":20,"expect":{"state":"verified","evidence":{"results":[]}}},
+    {"id":"wood-to-products","op":"call","tool":"items.obtain",
+     "args":{"targets":{"minecraft:chest":1,"minecraft:stick":4}},
+     "timeoutTicks":420,"expect":{"state":"verified","evidence":{"deficits":{}}}},
+    {"id":"repeat-unchanged","op":"call","tool":"items.obtain",
+     "args":{"targets":{"minecraft:chest":1,"minecraft:stick":4}},
+     "timeoutTicks":20,"expect":{"state":"verified","evidence":{"history":[]}}},
+    {"id":"no-available-source","op":"call","tool":"items.obtain",
+     "args":{"targets":{"minecraft:chest":1,"minecraft:slime_ball":5},"craft":false},
+     "timeoutTicks":40,"expect":{"state":"blocked","code":"OBTAIN_INCOMPLETE","evidence":{"deficits":{"minecraft:slime_ball":5}}}}
+  ]
+}

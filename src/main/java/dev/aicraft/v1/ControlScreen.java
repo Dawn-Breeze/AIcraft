@@ -56,13 +56,15 @@ public final class ControlScreen extends Screen {
     private Minecraft recordingClient;
     private net.minecraft.server.MinecraftServer recordingServer;
 
-    private void record(String k){
+    private void record(String k){record(k,false);}
+    private void record(String k,boolean sample){
+        boolean precise=val("$precision").equals("精确");
         var mc=minecraft;var server=mc.getSingleplayerServer();var uuid=mc.player.getUUID();
         String dim=page.equals("zones")?val("dimension"):value(obj("machines").getAsJsonObject(id),"dimension",dimension());
         busy=true;
         server.execute(()->{
             try{
-                MachineRecording.start(server.getPlayerList().getPlayer(uuid),dim);
+                MachineRecording.start(server.getPlayerList().getPlayer(uuid),dim,sample,precise);
                 mc.execute(()->{
                     busy=false;
                     if(mc.gui.screen()!=this||server!=mc.getSingleplayerServer()){server.execute(MachineRecording::clear);return;}
@@ -81,13 +83,19 @@ public final class ControlScreen extends Screen {
         if(mc.getSingleplayerServer()!=server||mc.player==null)return;
         var uuid=mc.player.getUUID();
         server.execute(()->{
-            String steps="",error="";
-            try{steps=MachineRecording.finish(server.getPlayerList().getPlayer(uuid));}
+            MachineRecording.Result captured=null;String error="";
+            try{captured=MachineRecording.finish(server.getPlayerList().getPlayer(uuid));}
             catch(Exception ex){error=ex.getMessage();}
-            String result=steps,msg=error;
+            String result=captured==null?"":captured.steps(),msg=error;
+            var inlet=captured==null?null:captured.inlet();
             mc.execute(()->{
                 if(mc.getSingleplayerServer()!=server||mc.player==null)return;
-                if(!result.isBlank()){
+                if(inlet!=null){
+                    change("method",inlet.method());change("entityType",inlet.entityType());
+                    change("a",inlet.pos());change("b",inlet.pos());change("stand",inlet.stand());change("look",inlet.look());
+                    change("after",result);change("button","");
+                    notice="入口已识别 · "+inlet.method()+" "+inlet.pos()+" · 检查接收类型后保存";
+                }else if(!result.isBlank()){
                     change(recordingKey,result);
                     notice="已录制 "+result.lines().count()+" 步 · 点击步骤编辑，保存后生效";
                 }else notice=msg.isBlank()?"没有录到操作，原流程已保留":msg;
@@ -103,9 +111,11 @@ public final class ControlScreen extends Screen {
         return switch(a.kind()){
             case "wait" -> "等待  "+seconds(a.waitTicks())+" 秒";
             case "command" -> a.command();
+            case "toggle" -> "切换拉杆  "+Warehouse.xyz(a.pos());
+            case "entity" -> "实体交互  "+a.raw().split(" ")[1]+"  "+Warehouse.xyz(a.pos());
             case "lever" -> "拉杆 · "+(a.powered()?"通电  ":"断电  ")+Warehouse.xyz(a.pos());
             case "button" -> "按下按钮  "+Warehouse.xyz(a.pos());
-            case "left","right" -> (a.kind().equals("left")?"左击  ":"右击  ")+raw.substring(raw.indexOf(' ')+1);
+            case "left","right" -> (a.kind().equals("left")?"左击  ":"右击  ")+a.raw().substring(a.raw().indexOf(' ')+1);
             default -> raw;
         };
     }
@@ -114,11 +124,11 @@ public final class ControlScreen extends Screen {
     }
     private void editFlow(String k,int index,String raw){
         flowReturn=page;flowKey=k;flowIndex=index;flowOld=raw;
-        edits.remove("$edit");
+        edits.remove("$edit");edits.remove("$lever");
         page="flow";pages.remove(key());rebuildWidgets();
     }
     private void closeFlow(){
-        edits.remove("$edit");page=flowReturn;rebuildWidgets();
+        edits.remove("$edit");edits.remove("$lever");page=flowReturn;rebuildWidgets();
     }
     private void flowEditor(){
         var steps=flowLines(flowKey);
@@ -126,6 +136,11 @@ public final class ControlScreen extends Screen {
         line("步骤 "+(flowIndex+1)+"  /  "+(existing?"编辑":"新增"),MINT);
         boolean pause=flowOld.startsWith("wait ");
         boolean cmd=flowOld.startsWith("command ");
+        boolean lever=flowOld.startsWith("lever ")||flowOld.startsWith("pose ")&&flowOld.contains(" | lever ");
+        if(lever){
+            var old=MachineRuntime.step(flowOld);
+            choose("$lever","拉杆操作",old.kind().equals("toggle")?"切换":old.powered()?"开启":"关闭","开启","关闭","切换");
+        }
         if(pause){
             field("$edit","等待（秒）",seconds(MachineRuntime.step(flowOld).waitTicks()));
             hint("支持小数，最小间隔 0.05 秒。");
@@ -141,6 +156,11 @@ public final class ControlScreen extends Screen {
         }
         submit("应用到流程",()->{
             String raw=val("$edit");
+            if(lever){
+                var parsed=MachineRuntime.step(raw);
+                if(!parsed.raw().startsWith("lever "))throw new IllegalArgumentException("请保留拉杆目标");
+                raw=parsed.prefix()+"lever "+switch(val("$lever")){case "开启"->"on ";case "关闭"->"off ";default->"toggle ";}+Warehouse.xyz(parsed.pos());
+            }
             if(pause){
                 int ticks;
                 try{ticks=new java.math.BigDecimal(raw).multiply(java.math.BigDecimal.valueOf(20)).intValueExact();}
@@ -153,7 +173,12 @@ public final class ControlScreen extends Screen {
             change(flowKey,String.join("\n",steps));closeFlow();
         });
     }
+    private Line precisionLine;
     private void flow(String k,String title,String initial){
+        if(lines.stream().noneMatch(v->v==precisionLine)){
+            choose("$precision","录制精度","标准","标准","精确");
+            precisionLine=lines.getLast();
+        }
         edits.putIfAbsent(k,initial);
         var rows=flowLines(k);
         line(title+"    "+rows.size()+" 步",MINT);
@@ -588,6 +613,11 @@ public final class ControlScreen extends Screen {
                 row(new Action((reply?"待回复":paused?"已暂停":"▶ 正在执行")+"    "+value(current,"instruction",""),paused||reply?4:1,()->go("task",k)));
                 String progress=reply?value(obj("questions"),k,"等待回复"):str("progress");
                 line(progress.isBlank()?state(status):progress,paused||reply?GOLD:MINT);
+                if(data.has("taskMetrics")){
+                    var stats=obj("taskMetrics");
+                    hint("模型 "+value(stats,"requests","0")+" 次 · 等待 "+value(stats,"waitMs","0")+" ms · 操作 "+value(stats,"operations","0")+" · 异常 "+value(stats,"exceptions","0")+" · 待执行 "+str("nextOperations"));
+                }
+                if(data.has("remaining"))for(var e:obj("remaining").entrySet())hint("尚需 "+e.getKey()+" × "+e.getValue());
                 row(primary("＋ 新任务",()->go("compose","")),reply?action("回复",()->go("task",k)):
                     paused?action("继续",()->send("resume",args("id",k),null)):action("暂停",()->quick("stop")),
                     action("详情",()->go("task",k)),deleteTask(k,true));
@@ -1017,6 +1047,8 @@ public final class ControlScreen extends Screen {
                 }
             }
             if(val("role").equals("存入")){
+                row(primary("用快捷栏第 9 格演示存入",()->record("after",true)));
+                hint("将样例移入一个容器或对准入口投出，再演示后续操作，按 F8 结束。样例会实际转移。");
                 optionalField("priority","杂物优先级",value(o,"priority","0"));
                 if(advanced)hint("0 不用于杂物；正数越小越优先。支持 全部、仅标准满盒、除标准满盒，或空格分隔以下类别。");
                 if(advanced){
@@ -1048,7 +1080,7 @@ public final class ControlScreen extends Screen {
     }
     private void goEntry(int n){reset();entryIndex=n;pages.remove(key());rebuildWidgets();}
     private void saveEntry(JsonObject form){
-        var entry=new JsonObject();edits.forEach(entry::addProperty);
+        var entry=new JsonObject();edits.forEach((k,v)->{if(!k.startsWith("$"))entry.addProperty(k,v);});
         if(page.equals("zones")){
             if(val("a").isBlank()||val("b").isBlank())throw new IllegalArgumentException("请先读取投影选框或选择准星单点");
             if(val("role").equals("保护范围"))entry.keySet().retainAll(Set.of("name","role","dimension","a","b"));
@@ -1095,7 +1127,14 @@ public final class ControlScreen extends Screen {
             }
             case "machine"->{
                 boolean storage=Warehouse.storage(m);
-                boolean controls=!storage||!m.getAsJsonArray("on").isEmpty()||m.has("plans");
+                boolean hall=value(m,"template","").equals("村民交易所");
+                boolean controls=!hall&&(!storage||!m.getAsJsonArray("on").isEmpty()||m.has("plans"));
+                if(hall){
+                    line("已登记 "+(m.has("traders")?m.getAsJsonArray("traders").size():0)+" 名村民",MINT);
+                    hint("从操作平台向外识别，需视线可达。重新扫描会替换本交易所的名单。");
+                    row(primary("扫描并登记平台附近村民",()->{form.addProperty("part","traders");saveMachine(form);}),
+                        action("查看已知报价",()->tool("trade.list",args("id",id))));
+                }
                 String mode=Warehouse.control(m);
                 line(value(m,"template","生产")+"   ·   "+state(value(m,"state",""))+"   ·   "+(MachineRuntime.remote(m)?"远程已开启":"仅现场操作"),MINT);
                 if(value(m,"feetCount","0").equals("0"))link("尚未识别站位 · 站在平台上补充",()->{entryIndex=-1;go("platforms",id);});
@@ -1152,9 +1191,10 @@ public final class ControlScreen extends Screen {
                 if(id.isEmpty())hint("站在操作平台上保存即可自动识别维度和站位。");
                 String prior=value(m,"template","生产");
                 String group=value(m,"category",Warehouse.storage(m)?"存储":Set.of("加工","复杂配方合成站","大型熔炉组","自动合成机").contains(prior)?"加工":"生产");
-                choose("category","机器类别",group,"生产","加工","存储");
+                choose("category","机器类别",group,"生产","加工","存储","辅助");
                 String[] samples=switch(val("category")){
-                    case "加工"->new String[]{"加工","大型熔炉组","复杂配方合成站","自动合成机","自定义"};
+                    case "辅助"->new String[]{"辅助","自定义"};
+                    case "加工"->new String[]{"加工","村民交易所","大型熔炉组","复杂配方合成站","自动合成机","自定义"};
                     case "存储"->new String[]{"存储","全物品","多物品存储","大宗存储","普通仓库","自定义"};
                     default->new String[]{"生产","刷石机","树场","刷怪塔","刷铁机","自定义"};
                 };
@@ -1339,6 +1379,12 @@ public final class ControlScreen extends Screen {
             titleText+="  /  随身物资";
             choose("enabled","自动补给 · 空闲及工程间隙",value(o,"enabled","false").equals("true")?"开":"关","开","关");
             choose("autoJunk","空闲处理杂物与名称规则",value(o,"autoJunk","false").equals("true")?"开":"关","开","关");
+            choose("autonomous","完全自主 · 不向玩家提问",value(o,"autonomous","false").equals("true")?"开":"关","开","关");
+            choose("emeralds","允许交易消耗绿宝石",value(o,"emeralds","true").equals("true")?"开":"关","开","关");
+            field("emeraldReserve","随身绿宝石保留数",value(o,"emeraldReserve","0"));
+            String[] grades={"任意","一级","二级","三级"};
+            choose("rocketGrade","烟花补给等级",grades[Integer.parseInt(value(o,"rocketGrade","0"))],grades);
+            hint("飞行使用无爆炸效果的 1–3 级烟花。自动进食从背包选择普通食物，补给食物可修改下方 ID。");
             multi("levels","每行 · 物品 ID 最低 警告 目标 [区域名]",value(o,"levels",""),8000);
             hint("低于警告时在 32 格内顺路补充，低于最低时主动前往。请在机器区域中设置机器人补给。");
             field("stack","空盒堆叠 1–64",value(o,"stack","1"));
@@ -1352,6 +1398,10 @@ public final class ControlScreen extends Screen {
             hint(str("coverage"));
             submit("保存补给规则",()->{
                 var form=args("enabled",val("enabled").equals("开"),"autoJunk",val("autoJunk").equals("开"));
+                form.addProperty("autonomous",val("autonomous").equals("开"));
+                form.addProperty("emeralds",val("emeralds").equals("开"));
+                form.addProperty("rocketGrade",List.of(grades).indexOf(val("rocketGrade")));
+                form.addProperty("emeraldReserve",Integer.parseInt(val("emeraldReserve")));
                 for(String k:List.of("levels","names","stack","emptyLimit","protect","junk"))form.addProperty(k,val(k));
                 Runnable commit=()->execute("gear",form);
                 if(val("names").contains("销毁"))ask("确认启用精确名称销毁规则",commit);else commit.run();

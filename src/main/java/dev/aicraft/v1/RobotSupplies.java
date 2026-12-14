@@ -19,7 +19,8 @@ final class RobotSupplies {
     static final String STACK="aicraft:empty_bundle";
     static class Options {
         boolean enabled=false,autoJunk=false;
-        int emptyLimit=4,stack=1;
+        int emptyLimit=4,stack=1,rocketGrade=0,emeraldReserve=0;
+        boolean autonomous=false,emeralds=true;
         String levels="golden_carrot 4 16 64\nfirework_rocket 8 32 192\ntotem_of_undying 1 2 3",names="",junk="",protect="";
     }
     record Level(String id,int min,int warn,int goal,String zone){}
@@ -38,6 +39,7 @@ final class RobotSupplies {
         catch(RuntimeException ex){configure(new Options(),false);message="配置错误，自动补给已关闭";}
     }
     void configure(Options o,boolean persist){
+        if(o.rocketGrade<0||o.rocketGrade>3||o.emeraldReserve<0)throw new IllegalArgumentException("烟花等级 0–3，绿宝石保留数量不能为负数");
         if(o.stack<1||o.stack>64||o.emptyLimit<2||o.emptyLimit>36)throw new IllegalArgumentException("空盒堆叠 1–64，清理阈值 2–36");
         var parsed=new ArrayList<Level>();var map=new LinkedHashMap<String,String>();var trash=new HashSet<String>();var kept=new HashSet<String>();
         for(String line:o.levels.lines().toList()){
@@ -125,12 +127,21 @@ final class RobotSupplies {
         }
         return false;
     }
-    static int held(ServerPlayer p,String id){
+    private boolean matchesSupply(ItemStack v,String id){
+        if(v.isEmpty()||!WorldAccess.item(v).equals(id)||PortableStorage.reserved(v))return false;
+        if(v.is(Items.FIREWORK_ROCKET)){
+            int grade=FlightRockets.grade(v);
+            return grade>0&&(options.rocketGrade==0||options.rocketGrade==grade);
+        }
+        return CraftBatch.usable(v)||bundled(v);
+    }
+    int held(ServerPlayer p,String id){
         int n=0;
         for(int i=0;i<36;i++){
             var v=p.getInventory().getItem(i);
-            if(!v.isEmpty()&&WorldAccess.item(v).equals(id)&&(CraftBatch.usable(v)||bundled(v)))n+=v.getCount();
+            if(matchesSupply(v,id))n+=v.getCount();
         }
+        if(p.getOffhandItem().is(Items.FIREWORK_ROCKET)&&matchesSupply(p.getOffhandItem(),id))n+=p.getOffhandItem().getCount();
         if(p.getOffhandItem().is(Items.TOTEM_OF_UNDYING)&&id.equals("minecraft:totem_of_undying"))n++;
         return n;
     }
@@ -180,9 +191,15 @@ final class RobotSupplies {
             else travel=RouteTravel.toContainer(d.routes,body,new RouteBook.Point("@service",z.dimension,WorldAccess.coords(pos),null,""),null);
             message="前往 "+z.name;return false;
         }
+        ItemStack supplyStack(Container c,String id){
+            for(int i=0;i<c.getContainerSize();i++)if(matchesSupply(c.getItem(i),id)&&!bundled(c.getItem(i)))return c.getItem(i).copyWithCount(1);
+            return ItemStack.EMPTY;
+        }
         boolean serve(Level r,int remain,boolean required){
-            var item=AssemblyStation.stack(r.id);
-            for(var bag:PortableStorage.bags(p()))if(bag!=p().getInventory()&&moveItem(bag,p().getInventory(),item,remain,false,false)>0)return true;
+            for(var bag:PortableStorage.bags(p()))if(bag!=p().getInventory()){
+                var item=supplyStack(bag,r.id);
+                if(!item.isEmpty()&&moveItem(bag,p().getInventory(),item,remain,false,false)>0)return true;
+            }
             for(var e:entries){
                 var z=e.zone;if(!z.role.equals("机器人补给")||!z.supports(r.id)||!r.zone.isBlank()&&!r.zone.equals(z.name))continue;
                 var level=MachineFiles.level(d.server,z.dimension);
@@ -192,7 +209,8 @@ final class RobotSupplies {
                     continue;
                 }
                 for(var b:scan(level,z,false)){
-                    if(loose(b.c(),item)==0)continue;
+                    var item=supplyStack(b.c(),r.id);
+                    if(item.isEmpty())continue;
                     if(!approach(z,b.p(),false,required)){if(travel!=null)return true;continue;}
                     if(moveItem(b.c(),p().getInventory(),item,remain,false,false)>0){changes++;return true;}
                 }

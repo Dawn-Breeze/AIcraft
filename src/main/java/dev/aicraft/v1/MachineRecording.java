@@ -1,6 +1,12 @@
 package dev.aicraft.v1;
 
 import java.util.*;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.core.registries.BuiltInRegistries;
 import com.mojang.brigadier.ParseResults;
 import net.minecraft.commands.*;
 import net.minecraft.core.*;
@@ -17,19 +23,88 @@ public final class MachineRecording {
     private final String dimension;
     private final List<String> steps=new ArrayList<>();
     private int last=-1;
-    private boolean overflow;
+    private boolean overflow,precise;
+    record Inlet(String method,String pos,String entityType,String stand,String look){}
+    record Result(String steps,Inlet inlet){}
+    private Inlet inlet,candidate;
+    private ItemStack sample=ItemStack.EMPTY;
+    private AbstractContainerMenu menu;
+    private int before,slotCount,carried;
+    private String error="";
+    private boolean same(ItemStack stack){return ItemStack.isSameItemSameComponents(stack,sample);}
+    private int deposited(){
+        int total=0;
+        for(var s:menu.slots)if(s.container!=owner.getInventory()&&same(s.getItem()))total+=s.getItem().getCount();
+        return total;
+    }
+    private void accept(Inlet next){
+        if(inlet!=null&&!inlet.equals(next))error="样例流向多个入口，请仅演示一个入口";
+        if(inlet==null&&!steps.isEmpty())error="请先存入样例，再演示存入后的操作";
+        inlet=next;
+        last=owner.level().getServer().getTickCount();
+    }
+    public static void clicked(Player player,AbstractContainerMenu menu,boolean after){
+        var r=current;
+        if(r==null||player!=r.owner||r.menu!=menu||r.sample.isEmpty()||!r.active(r.owner)||r.candidate==null)return;
+        var slot=player.getInventory().getItem(8);
+        int count=r.same(slot)?slot.getCount():0;
+        int hand=r.same(menu.getCarried())?menu.getCarried().getCount():0;
+        if(!after){
+            r.before=r.deposited();r.slotCount=count;r.beforeHand=hand;return;
+        }
+        int moved=r.deposited()-r.before;
+        int out=r.slotCount-count;
+        if(out>0&&hand>r.beforeHand&&r.beforeHand==0&&out==hand)r.carried=hand;
+        if(moved>0&&((moved==out&&hand==r.beforeHand)||(r.carried==r.beforeHand&&moved==r.beforeHand-hand&&out==0))){
+            r.accept(r.candidate);
+        }else if(moved!=0)r.error="请只从快捷栏第 9 格向入口转移样例，不要混入同类物品";
+        if(hand>r.carried||hand==0)r.carried=0;
+        else r.carried=hand;
+    }
+    private int beforeHand;
+    private void opened(BlockPos pos,String type){
+        if(sample.isEmpty()||owner.containerMenu==owner.inventoryMenu)return;
+        menu=owner.containerMenu;
+        candidate=new Inlet(type.isEmpty()?"容器":"实体容器",Warehouse.xyz(pos),type,"","");
+        carried=0;
+    }
+    public static void interacted(Player player,Entity entity,Vec3 point){
+        var r=current;
+        if(r==null||player!=r.owner||!r.active(r.owner))return;
+        String type=BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+        if(entity instanceof net.minecraft.world.Container){
+            r.opened(entity.blockPosition(),type);return;
+        }
+        if(point==null)return;
+        if(entity instanceof net.minecraft.world.entity.decoration.ArmorStand||entity instanceof net.minecraft.world.entity.decoration.ItemFrame){
+            r.add("entity "+type+" "+entity.getUUID()+" "+point.x+" "+point.y+" "+point.z+" "+Warehouse.xyz(entity.blockPosition()));
+        }
+    }
+    public static void thrown(ServerPlayer p,ItemStack stack){
+        var r=current;
+        if(r==null||!r.active(p)||r.sample.isEmpty()||!r.same(stack)||p.getInventory().getSelectedSlot()!=8||p.containerMenu!=p.inventoryMenu)return;
+        var hit=p.pick(p.blockInteractionRange(),0,false);
+        if(!(hit instanceof net.minecraft.world.phys.BlockHitResult b)||hit.getType()!=net.minecraft.world.phys.HitResult.Type.BLOCK){
+            r.error="定向投递时请对准实际入口方块";return;
+        }
+        var pos=Warehouse.xyz(b.getBlockPos());
+        r.accept(new Inlet(p.level().getBlockState(b.getBlockPos()).is(Blocks.END_PORTAL)?"末地物流":"定向投递",pos,"",Warehouse.xyz(p.blockPosition()),pos));
+    }
 
     private MachineRecording(ServerPlayer player){
         owner=player;
         dimension=WorldAccess.dimension(player.level());
     }
-    static void start(ServerPlayer player,String dim){
+    static void start(ServerPlayer player,String dim,boolean sample,boolean precise){
         AICraft.instance.localPartner(player);
         if(!WorldAccess.dimension(player.level()).equals(dim))throw new IllegalArgumentException("请先进入目标维度");
+        if(sample&&player.getInventory().getItem(8).isEmpty())throw new IllegalArgumentException("请先把样例物品放入快捷栏第 9 格");
         current=new MachineRecording(player);
+        current.precise=precise;
+        if(sample)current.sample=player.getInventory().getItem(8).copy();
         current.hint();
     }
-    static String finish(ServerPlayer player){
+    static Result finish(ServerPlayer player){
         var session=current;
         current=null;
         if(session==null||!session.active(player))throw new IllegalStateException("录制中断，原流程已保留");
@@ -37,7 +112,9 @@ public final class MachineRecording {
             "dimension",session.dimension,"steps",session.steps.size(),"overflow",session.overflow,
             "actions",session.steps.stream().map(line->line.split(" ",2)[0]).toList()));
         if(session.overflow)throw new IllegalStateException("超过 24 步，原流程已保留，请缩短录制");
-        return String.join("\n",session.steps);
+        if(!session.error.isEmpty())throw new IllegalStateException(session.error);
+        if(!session.sample.isEmpty()&&session.inlet==null)throw new IllegalStateException("未确认第 9 格样例的去向，原设置已保留");
+        return new Result(String.join("\n",session.steps),session.inlet);
     }
     static void tick(MinecraftServer server){
         var r=current;
@@ -50,9 +127,13 @@ public final class MachineRecording {
         return owner==p&&!p.level().getServer().isPublished()&&WorldAccess.dimension(p.level()).equals(dimension);
     }
     private void hint(){
-        owner.sendOverlayMessage(Component.literal("● 正在录制机器操作   "+(overflow?"超出步数":steps.size()+" 步")+"   F8 结束并编辑"));
+        owner.sendOverlayMessage(Component.literal((sample.isEmpty()?"● 正在录制机器操作   ":inlet==null?"● 请存入快捷栏第 9 格样例   ":"● 入口已确认，演示后续动作   ")+(overflow?"超出步数":steps.size()+" 步")+"   F8 结束并编辑"));
     }
     private void add(String line){
+        if(precise&&!line.startsWith("command ")){
+            Vec3 pos=owner.position();
+            line="pose "+pos.x+" "+pos.y+" "+pos.z+" "+owner.getYRot()+" "+owner.getXRot()+" "+owner.isShiftKeyDown()+" | "+line;
+        }
         int now=owner.level().getServer().getTickCount();
         int pause=now-last;
         if(last==now&&!steps.isEmpty()&&steps.getLast().equals(line))return;
@@ -64,7 +145,8 @@ public final class MachineRecording {
         var r=current;
         if(r==null||!r.active(player))return;
         var world=player.level();var state=world.getBlockState(pos);
-        if(world.getBlockEntity(pos) instanceof net.minecraft.world.Container||state.isAir())return;
+        if(world.getBlockEntity(pos) instanceof net.minecraft.world.Container){r.opened(pos,"");return;}
+        if(state.isAir())return;
         String xyz=Warehouse.xyz(pos);
         if(state.getBlock() instanceof LeverBlock)r.add("lever "+(state.getValue(BlockStateProperties.POWERED)?"on ":"off ")+xyz);
         else if(state.getBlock() instanceof ButtonBlock)r.add("button "+xyz);

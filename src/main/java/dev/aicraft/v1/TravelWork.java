@@ -85,7 +85,7 @@ final class TravelWork implements Work {
         result.put("elytra",flightStatus);
         if (!flightCourse.isEmpty()) result.put("flightCourse",flightCourse.stream().map(TravelWork::xyz).toList());
         result.put("usablePearls",quantity(Items.ENDER_PEARL));
-        result.put("usableRockets",quantity(Items.FIREWORK_ROCKET));
+        result.put("usableRockets",FlightRockets.stock(actor).availableTotal());
         FlightRockets.report(result,actor,maxRockets,maxRockets);
         return Receipt.verified(result);
     }

@@ -82,11 +82,14 @@ final class BatchRecipes {
         int need=count-have;
         var saved=new HashMap<>(stock);
         int mark=plan.size();
+        String priorMissing=missing;
+        boolean cycleOnly=false;
         try {
             stock.put(item,0);
             if (item.matches("minecraft:stripped_[a-z_]+_(log|stem)")) {
                 String raw=item.replace("minecraft:stripped_","minecraft:");
                 if (consume(raw,need)) {
+                    missing=priorMissing;
                     plan.add(new Step(item,need,need,"",List.of(raw),false));
                     return true;
                 }
@@ -102,7 +105,7 @@ final class BatchRecipes {
                     var choices=new ArrayList<>(options);
                     choices.sort(Comparator.comparingInt((String s)->rank(s,item,runs)).thenComparing(String::compareTo));
                     for (String input:choices) {
-                        if (expanding.contains(input)) continue;
+                        if (expanding.contains(input)) { cycleOnly=true; continue; }
                         if (consume(input,runs)) { chosen=input; break; }
                         if (visits>8192) break;
                     }
@@ -110,12 +113,13 @@ final class BatchRecipes {
                     inputs.add(chosen);
                 }
                 if (inputs.size()==r.slots().size()) {
+                    missing=priorMissing;
                     stock.put(item,runs*r.yield()-need);
                     plan.add(new Step(item,runs*r.yield(),runs,r.id(),List.copyOf(inputs),r.table()));
                     return true;
                 }
             }
-            if (missing==null) missing=item;
+            if (missing==null && !cycleOnly) missing=item;
             restore(saved,mark);
             return false;
         } finally { expanding.remove(item); }

@@ -16,7 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Inventory changes owned by a single body on the server thread. */
 final class HandInventory {
-    enum Mining { AUTO, HELD, SILK_TOUCH, FORTUNE }
+    enum Mining { AUTO, HELD, SILK_TOUCH, FORTUNE, DROPS }
 
     private record ToolChoice(int slot, int reserve, int drops, float speed) {
         boolean betterThan(ToolChoice other) {
@@ -44,6 +44,7 @@ final class HandInventory {
             if (left < (allowLastUses ? 1 : minimum)) continue;
             int silk = EnchantmentHelper.getItemEnchantmentLevel(silkTouch, stack);
             int fortuneLevel = EnchantmentHelper.getItemEnchantmentLevel(fortune, stack);
+            if (mode == Mining.DROPS && silk != 0) continue;
             if (mode == Mining.SILK_TOUCH && silk == 0 || mode == Mining.FORTUNE && fortuneLevel == 0) continue;
             float speed = stack.getDestroySpeed(state);
             if (speed <= 1 && item == null && !state.requiresCorrectToolForDrops()) continue;
@@ -53,7 +54,7 @@ final class HandInventory {
             }
             int drops = switch (mode) {
                 case AUTO -> silk == 0 ? 1 : 0;
-                case FORTUNE -> fortuneLevel;
+                case FORTUNE, DROPS -> fortuneLevel;
                 default -> 0;
             };
             var choice = new ToolChoice(slot, left >= minimum ? 1 : 0, drops, speed);

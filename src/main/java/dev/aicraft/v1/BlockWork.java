@@ -56,6 +56,9 @@ final class BlockWork implements Work {
     @Override public Receipt tick() {
         var state = WorldAccess.state(world, target);
         if (state == null || actor.level() != world) return Receipt.blocked("TARGET_UNAVAILABLE");
+        if (MachineAccess.protectedAt(world,target)||WorldGuard.circuit(state)
+                ||operation==Operation.PLACE && MachineAccess.near(world,target,20))
+            return Receipt.blocked("FACILITY_PROTECTED",evidence(state));
         if (operation==Operation.USE && state.is(net.minecraft.world.level.block.Blocks.NETHER_PORTAL))
             return Receipt.blocked("USE_ROUTE_CROSS",evidence(state));
         if (before == null) before = state;

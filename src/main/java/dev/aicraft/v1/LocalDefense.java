@@ -66,7 +66,7 @@ final class LocalDefense implements Work {
         if(actor.isFallFlying() || actor.containerMenu!=actor.inventoryMenu || actor.isUsingItem() && !actor.getUseItem().is(Items.SHIELD))
             return List.of();
         var threats=actor.level().getEntitiesOfClass(Mob.class,actor.getBoundingBox().inflate(12),mob->
-                mob instanceof Enemy && mob.isAlive() && (mob.getTarget()==actor
+                mob instanceof Enemy && mob.isAlive() && !WorldGuard.protectedMob(mob) && (mob.getTarget()==actor
                         && (actor.hasLineOfSight(mob) || actor.distanceToSqr(mob)<=16)
                         || recentlyAttackedBy(actor,mob) && actor.distanceToSqr(mob)<=100));
         if (screened==null || screened.isEmpty()) return threats;
@@ -100,7 +100,7 @@ final class LocalDefense implements Work {
         Mob order=null;
         if (requested!=null) {
             var entity=actor.level().getEntity(requested);
-            if (entity instanceof Mob mob && mob instanceof Enemy && mob.isAlive() && actor.distanceToSqr(mob)<=144) {
+            if (entity instanceof Mob mob && mob instanceof Enemy && mob.isAlive() && !WorldGuard.protectedMob(mob) && actor.distanceToSqr(mob)<=144) {
                 order=mob;
                 if (!threats.contains(mob)) threats.add(mob);
             } else return Receipt.blocked("HOSTILE_TARGET_UNAVAILABLE",progress());

@@ -166,7 +166,9 @@ final class Journal {
 
     private void remember(JsonObject row,long offset) {
         String kind = row.get("kind").getAsString();
+        if (!row.has("data") || !row.get("data").isJsonObject()) return;
         var data = row.getAsJsonObject("data");
+        if (kind.equals("world/placement")) places.placement(data);
         if (kind.equals("task/tracked")) {
             trackedTask = data;
             retain(goals, data.get("id").getAsString(), data, 48);
@@ -305,8 +307,8 @@ final class Journal {
                     "truncated","slotCount","emptySlots","itemTotalsScope","moved","count","item","totals",
                     "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",
                     "unloadedChunks","lastPathIssue","groundResult","rejectedLegs","candidates","approach",
-                    "nextCursor","scannedChunks","unavailableCursors","truncatedCursors","found","collected","requested","excavated",
-                    "footingRecovery","batchCounts","deficits","missingMaterials","family","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
+                    "nextCursor","scannedChunks","unavailableCursors","truncatedCursors","found","collected","requested","remaining","targetCount","excavated",
+                    "footingRecovery","batchCounts","deficits","missingMaterials","lastResult","obtained","emeraldsSpent","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
                     "air","health","food","submerged","inWater","localSearch","mineEntrance","availableCount","portable")) {
                 if (source.has(key) && source.get(key).toString().length()<700) e.add(key,source.get(key));
             }

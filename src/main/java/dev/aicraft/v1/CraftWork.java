@@ -48,8 +48,8 @@ public final class CraftWork implements Work {
         String options="pos recipe components pickup";
         tools.register("craft.plan","按当前存档工作台配方查询。output 为物品 ID，amount 为要生产的件数。pos 是工作台坐标，省略使用随身 2x2；pickup=true 把脚边掉落物样本计入材料估算。","output amount",options,
                 (body,args) -> Work.immediate(() -> new CraftWork(body,args).plan()));
-        tools.register("craft.execute","单件传 output,amount,delivery 或批量传 targets={物品ID:最终数量} 或木材 family,amount。批量只入背包，可指定工作台 pos，按需在身边放置工作台和原木去皮。单件使用原版网格配方生产至少 amount 件 output。delivery=inventory 入包或 drop 向前抛出新产物。需要工作台请传 pos。pickup=true 按需拾取脚边原料，idleTicks 指定断料时等补给的上限。返回实际合成、入包与抛出数量。","",options+" output amount delivery targets family idleTicks",(body,args) -> {
-                    if (args.has("targets") || args.has("family")) return new CraftBatch(body,args);
+        tools.register("craft.execute","单件传 output,amount,delivery 或批量传 targets={物品ID:最终数量}。批量只入背包，可指定工作台 pos，按需在身边放置工作台和原木去皮。单件使用原版网格配方生产至少 amount 件 output。delivery=inventory 入包或 drop 向前抛出新产物。需要工作台请传 pos。pickup=true 按需拾取脚边原料，idleTicks 指定断料时等补给的上限。返回实际合成、入包与抛出数量。","",options+" output amount delivery targets idleTicks",(body,args) -> {
+                    if (args.has("targets")) return new CraftBatch(body,args);
                     for (String key:List.of("output","amount","delivery"))
                         if (!args.has(key)) throw new IllegalArgumentException("MISSING "+key);
                     return new CraftWork(body,args);

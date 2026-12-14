@@ -21,7 +21,7 @@ final class PlanningCatalog {
             "catalog.search","catalog.describe","detail.read",
             "body.status","pack.count","pack.equip","pack.drop","pack.give","world.sweep","body.wait","companion.move","combat.engage","combat.clear","machine.assemble","machine.stock","machine.list","logistics.fetch","machine.withdraw","machine.deposit","machine.run","machine.feed","stock.query","pack.service",
             "world.block","world.find","world.entities","world.collect","world.goto","world.act","world.locate_biome",
-            "mine.prospect","route.go","route.list","travel.go","memory.recall",
+            ResourceGoal.TOOL,"items.obtain","trade.buy","mine.prospect","route.go","route.list","travel.go","memory.recall",
             "inventory.inspect","inventory.take","inventory.put","inventory.move","inventory.transfer",
             "knowledge.lookup","knowledge.consult","knowledge.read","knowledge.recipes",
             "craft.plan","craft.execute","build.place_on","supply.plan","supply.status","schematic.inspect","schematic.verify");

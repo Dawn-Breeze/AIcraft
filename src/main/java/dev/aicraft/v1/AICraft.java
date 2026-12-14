@@ -31,6 +31,12 @@ public final class AICraft implements ModInitializer {
     private final Map<MinecraftServer, Partner> partners = new IdentityHashMap<>();
 
     static AICraft instance;
+    static Partner partner(MinecraftServer server){
+        return instance==null?null:instance.partners.get(server);
+    }
+    static Partner partner(ServerPlayer player){
+        return instance==null?null:instance.partners.get(player.level().getServer());
+    }
     Partner localPartner(ServerPlayer owner) {
         if (!allowed(owner)) throw new IllegalArgumentException("LOCAL_WORLD_OWNER_REQUIRED");
         var partner = partners.get(owner.level().getServer());
@@ -70,12 +76,15 @@ public final class AICraft implements ModInitializer {
         PlayerBlockBreakEvents.BEFORE.register((level,player,pos,state,entity)->{
             if(!(player instanceof ServerPlayer actor))return true;
             var owner=partners.get(actor.level().getServer());
-            return owner==null||!owner.owns(actor)||!MachineAccess.protectedAt(actor.level(),pos);
+            return owner==null||!owner.owns(actor)||!WorldGuard.denyBreak(actor,pos);
         });
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
             if (player instanceof ServerPlayer actor) {
                 var partner = partners.get(actor.level().getServer());
-                if (partner != null) partner.recordBreak(actor,pos,WorldAccess.id(state));
+                if (partner != null) {
+                    WorldGuard.forgetPlacement(actor,pos);
+                    partner.recordBreak(actor,pos,WorldAccess.id(state));
+                }
             }
         });
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, selection) -> {

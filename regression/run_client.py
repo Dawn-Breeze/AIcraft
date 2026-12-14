@@ -89,6 +89,16 @@ class RegressionClient:
             shutil.copy2(jar, copied)
             if fingerprint(copied) != self.fingerprints[jar.name]:
                 raise RuntimeError(f"测试期间 JAR 已发生变化 · {jar.name}")
+        if "projection" in scenario:
+            refs = REPO.parent / "refs"
+            for mod in ("litematica-fabric-26.3-0.29.2.jar", "malilib-fabric-26.3-0.30.3.jar"):
+                shutil.copy2(refs / mod, instance / "mods")
+            relative = Path(scenario["projection"]["file"])
+            if relative.anchor or ".." in relative.parts or relative.suffix != ".litematic":
+                raise ValueError("Invalid schematic path")
+            target = instance / "schematics" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(refs / "schematics" / relative, target)
         world = prepare_fresh(instance / "saves", scenario, seed, no_monsters) if fresh else prepare(template, instance / "saves", scene)
         if fresh:
             print(f"原版新世界 · 种子 {seed} · {instance}", flush=True)
