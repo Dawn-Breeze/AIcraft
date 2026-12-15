@@ -87,7 +87,7 @@ public final class MachineAccess {
     private static void control(String step,Set<Long> out){
         if(step.startsWith("pose ")&&step.contains(" | "))step=step.substring(step.indexOf(" | ")+3);
         String[] a=step.strip().split("\\s+");
-        if(a.length>=4&&Set.of("lever","button","left","right","entity").contains(a[0]))
+        if(a.length>=4&&Set.of("lever","button","left","right","entity","walk").contains(a[0]))
             try{out.add(pos(String.join(" ",Arrays.copyOfRange(a,a.length-3,a.length))).asLong());}catch(IllegalArgumentException ignored){}
     }
     private static Collection<Site> all(ServerLevel l){return sites.getOrDefault(l.getServer(),Map.of()).values();}
@@ -147,6 +147,7 @@ public final class MachineAccess {
         return !guarded && !WorldGuard.nearCircuit(l,p,1);
     }
     public static boolean path(ServerLevel l,BlockPos p){
+        if(RecordedWalk.active(l,p))return true;
         String d=WorldAccess.dimension(l);
         for(var s:all(l))if(contains(s,d,p)&&(!s.dim.equals(d)||!s.feet.contains(p.asLong()))){
             if(s.dim.equals(d)&&s.feet.contains(p.below().asLong())&&l.isLoaded(p.below())&&l.getBlockState(p.below()).getBlock() instanceof SlabBlock)continue;

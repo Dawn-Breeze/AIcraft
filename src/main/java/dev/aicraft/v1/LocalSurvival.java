@@ -36,6 +36,7 @@ final class LocalSurvival {
     private WaterWork rescue;
     private int retrySwim, rescueTicks, shoreRetries;
     private boolean catchingBreath;
+    private int swimFailures,releaseUntil;
 
     boolean rescueTick(RobotBody body,int tick,Runnable suspend,BiConsumer<String,Map<String,Object>> report) {
         if (body==null || !body.online() || !body.player().isAlive()) {
@@ -57,7 +58,11 @@ final class LocalSurvival {
             }
         }
         if (rescue==null) {
-            if (!WaterWork.danger(actor) || safeToStop(actor)) return false;
+            if (!WaterWork.danger(actor) || safeToStop(actor)){swimFailures=0;releaseUntil=0;return false;}
+            if(tick<releaseUntil){
+                if(actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER))body.input(0,0,false,false,true,false,false);
+                return false;
+            }
             if (tick<retrySwim) {
                 // Keep floating while waiting for the next local search, including in deep shafts.
                 if (!actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)) return false;
@@ -78,6 +83,11 @@ final class LocalSurvival {
         retrySwim=tick+12;
         catchingBreath=actor.isInWater() && !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER);
         String code=result==null?"WATER_ESCAPE_TIMEOUT":result.code();
+        if(!actor.isInWater())swimFailures=0;
+        else if(++swimFailures>=3){
+            releaseUntil=tick+100;swimFailures=0;catchingBreath=false;
+            if(!code.equals("WATER_INLET_UNSEALED"))code="WATER_ESCAPE_STALLED";
+        }
         var evidence=result!=null && result.evidence() instanceof Map<?,?> m?m:Map.of();
         report.accept("survival/water_result",Map.of("code",code,"body",state(actor),"dry",!actor.isInWater(),
                 "seal",evidence.containsKey("sealed")?evidence.get("sealed"):evidence.containsKey("inlet")?evidence.get("inlet"):""));
@@ -178,6 +188,7 @@ final class LocalSurvival {
         if (rescue!=null) rescue.cancel();
         rescue=null;
         retrySwim=0;
+        swimFailures=releaseUntil=0;
         catchingBreath=false;
         yieldToDefense();
         recovering=null;
@@ -191,7 +202,7 @@ final class LocalSurvival {
                     :SafeExcavation.safeStanding(actor.level(),actor,actor.blockPosition()));
     }
 
-    private static int chooseFood(ServerPlayer actor,java.util.function.IntPredicate cargo) {
+    static int chooseFood(ServerPlayer actor,java.util.function.IntPredicate cargo) {
         int best=-1;
         double score=-1;
         for(int i=0;i<36;i++){

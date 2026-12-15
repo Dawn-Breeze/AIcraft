@@ -227,13 +227,14 @@ final class BreakWork implements Work {
 
     private static Set<UUID> itemIds(ServerLevel world, BlockPos pos) {
         var ids = new HashSet<UUID>();
-        for (var item : world.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(DROP_RADIUS))) ids.add(item.getUUID());
+        for (var item : world.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(DROP_RADIUS))) if(!Discard.marked(item))ids.add(item.getUUID());
         return ids;
     }
 
     private List<Map<String, Object>> newDrops(ServerLevel world, BlockPos pos, Set<UUID> known) {
         var drops = new ArrayList<Map<String, Object>>();
         for (var item : world.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(DROP_RADIUS))) {
+            if(Discard.marked(item))continue;
             if (known != null && known.contains(item.getUUID())) continue;
             var record = new LinkedHashMap<String, Object>();
             String id=WorldAccess.item(item.getItem());

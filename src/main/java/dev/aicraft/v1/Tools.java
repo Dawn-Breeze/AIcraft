@@ -86,7 +86,7 @@ final class Tools {
         register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）默认0，默认按需使用随身烟花，可用 maxRockets 或 allowElytra 限制。near 可用 radius 1..4、vertical 0..3。",
                 "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
         register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
-                "pos op", "face block item tool toolMode facing properties", Tools::act);
+                "pos op", "face block item tool toolMode facing properties temporary", Tools::act);
         register("inventory.inspect", "查看指定容器槽位，省略目标时查看自己的背包和装备。传 pos 或 entity 时会先走到可交互距离内。工作站同时返回方块状态和加工状态。",
                 "", "pos entity", (body, args) -> {
                     if (args.size()==0) return Work.immediate(() -> Work.Receipt.verified(WorldAccess.body(body.player())));
@@ -110,7 +110,7 @@ final class Tools {
         register("inventory.take", "从容器取物品到背包。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时按 item 和可选 components 自动挑来源槽；也可以是 {row,column}，合成器按 3x3、箱子按 9 列解释。背包自动找同物品且组件相同的可叠加槽，否则第一个可用空槽。amount 1..100000，自动跨槽，item 指定物品 ID",
                 "amount", "pos entity slot item components", Tools::take);
         register("inventory.put", "把背包物品放进容器。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时自动挑第一个可放位置（跳过合成器禁用槽）；也可以是 {row,column}。来源自动挑匹配 item 和可选 components 的背包槽。放进被禁用的合成器槽会返回 SLOT_DISABLED。amount 1..100000，自动跨槽，item 建议指定",
-                "amount", "pos entity slot item components", Tools::put);
+                "amount", "pos entity slot item components purpose", Tools::put);
         register("inventory.move", "精确移动一个槽的指定数量。from/to 为零基槽、容器角色名或从一开始的 {row,column}（合成器 3x3、箱子 9 列、熔炉 3 槽一格），fromPack/toPack 布尔。背包快捷栏 0..8、主栏 9..35（行列按 9 列解释）。容器槽按 kind/roles 解释，双箱视为一个 54 槽容器。pos=[x,y,z] 或 entity=UUID。item 和 components 可核验来源",
                 "from to fromPack toPack amount", "pos entity item components", Tools::move);
         register("inventory.wait_item", "只读等待已加载容器槽位中匹配 item 和 components 的物品达到 minCount（默认1）；item=minecraft:air 等待槽位为空。stableTicks 要求连续满足，requireChange=true 要先观察到槽内容变化。传 pos 或 entity、slot、item、timeoutTicks（1..12000）。",

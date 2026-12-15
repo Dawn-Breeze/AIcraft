@@ -267,7 +267,7 @@ final class AssemblyStation implements Work {
                     if(!near(pos(cfg.packStand),true)){deadline=time()+cfg.timeout*20;return null;}
                     var item=stack(job.output);var box=pos(cfg.box);face(box);
                     if(!close(actor(),box))return stop("装盒位置超出交互距离");
-                    for(var e:level.getEntitiesOfClass(ItemEntity.class,actor().getBoundingBox().inflate(1,.6,1),e->same(e.getItem(),item)&&!e.hasPickUpDelay()))e.playerTouch(actor());
+                    for(var e:level.getEntitiesOfClass(ItemEntity.class,actor().getBoundingBox().inflate(1,.6,1),e->!Discard.marked(e)&&same(e.getItem(),item)&&!e.hasPickUpDelay()))e.playerTouch(actor());
                     if(level.getBlockState(box).getBlock() instanceof ShulkerBoxBlock){
                         var c=at(level,box);
                         if(c==null||!safe(c))return stop("装盒目标不可用");

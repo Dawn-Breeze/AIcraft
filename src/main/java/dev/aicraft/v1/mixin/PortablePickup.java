@@ -2,6 +2,11 @@ package dev.aicraft.v1.mixin;
 
 import dev.aicraft.v1.PortableStorage;
 import dev.aicraft.v1.CraftWork;
+import dev.aicraft.v1.Discard;
+import dev.aicraft.v1.RobotLook;
+import net.minecraft.world.entity.player.Player;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
@@ -12,6 +17,14 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(ItemEntity.class)
 abstract class PortablePickup {
+    @Inject(method="playerTouch",at=@At("HEAD"),cancellable=true,order=900)
+    private void aicraft$ignoreDiscard(Player player,CallbackInfo ci){
+        if(player instanceof ServerPlayer && RobotLook.forPlayer(player.getUUID())!=null && Discard.marked((ItemEntity)(Object)this))ci.cancel();
+    }
+    @Inject(method="tryToMerge",at=@At("HEAD"),cancellable=true)
+    private void aicraft$keepMarker(ItemEntity other,CallbackInfo ci){
+        if(Discard.marked(other)!=Discard.marked((ItemEntity)(Object)this))ci.cancel();
+    }
     @Redirect(method = "playerTouch", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Inventory;add(Lnet/minecraft/world/item/ItemStack;)Z"))
     private boolean aicraft$overflowIntoPortableStorage(Inventory inventory,ItemStack stack) {
         boolean accepted = inventory.add(stack);

@@ -10,20 +10,30 @@ final class BatchRecipes {
     record Step(String output,int count,int runs,String recipe,List<String> inputs,boolean table) {
         boolean strip() { return recipe.isEmpty(); }
     }
-    private record Recipe(String id,int yield,List<List<String>> slots,boolean table) {}
-    private final Map<String,List<Recipe>> recipes=new HashMap<>();
+    record Recipe(String id,int yield,List<List<String>> slots,boolean table) {}
+    final Map<String,List<Recipe>> recipes=new HashMap<>();
     private final Map<String,Integer> stock=new HashMap<>();
     private final List<Step> plan=new ArrayList<>();
     private final Set<String> expanding=new HashSet<>();
+    final ServerPlayer actor;
     private int visits;
     private String missing;
+    Map<String,Integer> shortages=Map.of();
 
-    BatchRecipes(ServerPlayer actor) {
+    private final Map<String,Integer> cooking=new HashMap<>();
+    boolean cooks(String id){return cooking.containsKey(id);}
+    int cookTicks(Step step){return cooking.getOrDefault(step.recipe(),0);}
+    BatchRecipes(ServerPlayer actor){this(actor,false);}
+    BatchRecipes(ServerPlayer actor,boolean processing) {
+        this.actor=actor;
         var world=actor.level();
         var ctx=SlotDisplayContext.fromLevel(world);
         for (var h:world.recipeAccess().getRecipes()) {
-            if (!(h.value() instanceof CraftingRecipe r) || !(r instanceof ShapedRecipe || r instanceof ShapelessRecipe)
+            var r=h.value();
+            boolean smelt=processing && r instanceof SmeltingRecipe;
+            if (!(smelt || r instanceof ShapedRecipe || r instanceof ShapelessRecipe)
                     || r.placementInfo().isImpossibleToPlace()) continue;
+            if(smelt)cooking.put(h.id().identifier().toString(),((SmeltingRecipe)r).cookingTime());
             var ingredients=r.placementInfo().ingredients();
             if (ingredients.isEmpty() || ingredients.size()>9) continue;
             boolean table=ingredients.size()>4 || r instanceof ShapedRecipe s && (s.getWidth()>2 || s.getHeight()>2);
@@ -36,7 +46,7 @@ final class BatchRecipes {
                         new Recipe(h.id().identifier().toString(),item.getCount(),slots,table));
             }
         }
-        recipes.values().forEach(list->list.sort(Comparator.comparing(Recipe::id)));
+        recipes.values().forEach(list->list.sort(Comparator.<Recipe,Boolean>comparing(r->cooking.containsKey(r.id())).thenComparing(Recipe::id)));
     }
 
     String missing() { return visits>8192?"BATCH_SEARCH_LIMIT":missing; }
@@ -45,11 +55,17 @@ final class BatchRecipes {
         stock.clear();
         stock.putAll(initial);
         plan.clear();
-        visits=0;
+        shortages=Map.of();visits=0;
         missing=null;
         // Reserving each final product here prevents spending it twice as an ingredient.
         for (var entry:targets.entrySet()) {
-            if (!consume(entry.getKey(),entry.getValue())) { if (missing==null) missing=entry.getKey(); return List.of(); }
+            if (!consume(entry.getKey(),entry.getValue())) {
+                // A failed path (e.g. a dye conversion) is not a required material.
+                var demand=new ResourcePlanner(this).requirements(initial,targets);
+                shortages=demand.required();
+                missing=shortages.isEmpty()?entry.getKey():shortages.keySet().iterator().next();
+                return List.of();
+            }
         }
         missing=null;
         var combined=new ArrayList<Step>();
@@ -97,6 +113,7 @@ final class BatchRecipes {
             for (var r:recipes.getOrDefault(item,List.of())) {
                 if (visits>8192) break;
                 restore(saved,mark);
+                missing=priorMissing;
                 stock.put(item,0);
                 int runs=Math.ceilDiv(need,r.yield());
                 var inputs=new ArrayList<String>();
@@ -106,6 +123,7 @@ final class BatchRecipes {
                     choices.sort(Comparator.comparingInt((String s)->rank(s,item,runs)).thenComparing(String::compareTo));
                     for (String input:choices) {
                         if (expanding.contains(input)) { cycleOnly=true; continue; }
+                        missing=priorMissing;
                         if (consume(input,runs)) { chosen=input; break; }
                         if (visits>8192) break;
                     }
@@ -119,6 +137,7 @@ final class BatchRecipes {
                     return true;
                 }
             }
+            missing=priorMissing;
             if (missing==null && !cycleOnly) missing=item;
             restore(saved,mark);
             return false;

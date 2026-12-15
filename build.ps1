@@ -69,6 +69,7 @@ try {
     }
     $sourceInputs = @('src', 'build.ps1', 'generate-knowledge.py', 'import-wiki.py', 'pack-wiki-markdown.py', 'wiki-pages-26.3.tsv', 'README.md', 'engineering-ui.svg', 'control-center.svg') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $sourceInputs += (Join-Path $PSScriptRoot 'DEVLOG.md')
     $sourceInputs += $regressionSources
     Compress-Archive -LiteralPath $sourceInputs -DestinationPath (Join-Path $stage "$name-sources.zip")
     $outputs = @("$name.jar", "$name-sources.zip")

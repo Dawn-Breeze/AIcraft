@@ -81,7 +81,12 @@ final class MachineDeposit implements Work {
             if(actionIndex<actions.size()){
                 var action=actions.get(actionIndex);
                 var p=action.pos();
-                if(p!=null){
+                if(action.kind().equals("walk")){
+                    if(actor.level()!=world || !RecordedWalk.valid(world,action))return fail("存入路径已变化");
+                    if(!actor.blockPosition().equals(p)||!actor.onGround()){
+                        travel=new RecordedWalk(body,action);return null;
+                    }
+                }else if(p!=null){
                     if(action.pose()!=null){
                         var stand=BlockPos.containing(action.pose().feet());
                         if(!stand.equals(actor.blockPosition()))return approach(stand,true);
@@ -94,7 +99,7 @@ final class MachineDeposit implements Work {
                     if(!world.mayInteract(actor,p)||!actor.isWithinBlockInteractionRange(p,0))return fail("无法触及存入后操作目标");
                     body.lookAt(Vec3.atCenterOf(p));
                 }
-                if(entity&&actions.subList(0,actionIndex).stream().allMatch(a->a.kind().equals("wait"))){
+                if(entity&&actions.subList(0,actionIndex).stream().allMatch(a->a.kind().equals("wait")||a.kind().equals("walk"))){
                     var carts=scan(world,zone,true);
                     if(carts.size()!=1||!carts.getFirst().key().equals(loadedKey))return fail("操作前实体已变化，请检查入口");
                 }

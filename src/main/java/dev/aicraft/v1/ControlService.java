@@ -23,6 +23,10 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         data.addProperty("project",partner.engineering.name);
         data.addProperty("projectState",partner.engineering.status);
         data.add("tasks",json(ledger.tasks()));data.addProperty("progress",ledger.progress());
+        if(section.equals("model") && ledger.goal!=null && ledger.goal.has("metrics")){
+            data.add("usage",ledger.goal.get("metrics").deepCopy());
+            data.addProperty("cacheWarm",CacheUsage.warm(ledger.goal));
+        }
         if(section.equals("tasks")){
             if(ledger.goal!=null){
                 var g=ledger.goal;

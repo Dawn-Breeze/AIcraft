@@ -88,9 +88,13 @@ final class RobotBody implements Baritone.Actuator {
             if (savedLevel!=null && actor.isAlive() && savedLevel.getWorldBorder().isWithinBounds(savedFeet)
                     && !savedLevel.isOutsideBuildHeight(savedFeet)) {
                 savedLevel.getChunk(savedFeet.getX()>>4,savedFeet.getZ()>>4);
-                if (WorldAccess.standable(savedLevel,actor,savedFeet)) {
+                if (WorldAccess.spawnClear(savedLevel,actor,actor.position())) position=actor.position();
+                else {
+                    var nearby=WorldAccess.spawnPosition(savedLevel,actor,savedFeet,false);
+                    if (nearby!=null) position=Vec3.atBottomCenterOf(nearby);
+                }
+                if (position!=null) {
                     level=savedLevel;
-                    position=actor.position();
                     yaw=actor.getYRot();
                     pitch=actor.getXRot();
                 }
@@ -98,7 +102,7 @@ final class RobotBody implements Baritone.Actuator {
             if (!actor.isAlive()) actor.setHealth(actor.getMaxHealth());
         }
         if (position==null) {
-            var start=WorldAccess.spawnPosition(owner);
+            var start=WorldAccess.spawnPosition(level,actor,owner.blockPosition(),true);
             if (start==null) throw new IllegalStateException("NO_STANDABLE_SPAWN");
             position=Vec3.atBottomCenterOf(start);
         }
@@ -111,7 +115,7 @@ final class RobotBody implements Baritone.Actuator {
             actor.getAbilities().flying = false;
             actor.teleportTo(level, position.x, position.y, position.z, Set.of(), yaw, pitch, true);
             wire.acknowledge(actor);
-            actor.setOnGround(WorldAccess.standable(level, actor, actor.blockPosition()));
+            actor.setOnGround(actor.getY()==actor.blockPosition().getY() && WorldAccess.spawnClear(level,actor,actor.position()));
             return new RobotBody(server, actor, wire, portableStorage,cargoSlot,routes);
         } catch (RuntimeException error) {
             if (server.getPlayerList().getPlayer(id) == actor) server.getPlayerList().remove(actor);

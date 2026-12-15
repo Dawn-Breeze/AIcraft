@@ -66,6 +66,31 @@ final class Warehouse {
         }
     }
     static class Plan {
+        String outcome="运行",slot="chest";
+        int threshold=1,waitSeconds=300;
+        void validateOutcome(){
+            if(!Set.of("运行","背包数量","经验等级","饱食度","装备耐久").contains(outcome)
+                    ||threshold<1||waitSeconds<1||waitSeconds>7200
+                    ||outcome.equals("背包数量")&&product.isBlank()
+                    ||outcome.equals("饱食度")&&threshold>20
+                    ||outcome.equals("装备耐久")&&(threshold>100||Arrays.stream(net.minecraft.world.entity.EquipmentSlot.values())
+                        .noneMatch(s->s.getName().equals(slot))))
+                throw new IllegalArgumentException("请核对完成条件、目标值、物品与超时（1–7200 秒）");
+        }
+        int observed(net.minecraft.server.level.ServerPlayer player){
+            return switch(outcome){
+                case "背包数量" -> ProjectStock.loose(player.getInventory(),AssemblyStation.stack(product));
+                case "经验等级" -> player.experienceLevel;
+                case "饱食度" -> player.getFoodData().getFoodLevel();
+                case "装备耐久" -> {
+                    var eq=Arrays.stream(net.minecraft.world.entity.EquipmentSlot.values()).filter(s->s.getName().equals(slot)).findFirst().orElseThrow();
+                    var stack=player.getItemBySlot(eq);
+                    yield stack.isDamageableItem() && (product.isEmpty()||WorldAccess.item(stack).equals(product))
+                            ? (int)(100L*(stack.getMaxDamage()-stack.getDamageValue())/stack.getMaxDamage()):-1;
+                }
+                default -> 1;
+            };
+        }
         String name="",product="",on="",off="",control="独立启停",destination="",notes="",run="";
     }
     static List<Zone> zones(JsonObject m){

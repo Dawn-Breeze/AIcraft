@@ -21,7 +21,7 @@ final class RedstoneSkills {
                 (body,args) -> Work.immediate(() -> Work.Receipt.verified(RedstoneInteraction.signals(body.player().level(),Tools.position(args,"pos")))));
         tools.register("build.faces","枚举目标空位 pos 四周和上下的可点击支撑块及其朝向目标的面。visibleNow 只表示当前眼位触及且射线可见，具体物品能否安装由放置试算决定。","pos","",
                 (body,args) -> Work.immediate(() -> faces(body,Tools.position(args,"pos"))));
-        tools.register("build.place_on","点 support 方块的 face 面放置 item。face=north 表示成品在支撑块北侧。支持容器表面、墙面/地面/天花板按钮与拉杆、立式/壁挂火把；中继器和比较器可传成品原版 facing。可选 supportBlock 校验支撑块 ID。","support face item","supportBlock facing properties",RedstoneSkills::place);
+        tools.register("build.place_on","点 support 方块的 face 面放置 item。face=north 表示成品在支撑块北侧。支持容器表面、墙面/地面/天花板按钮与拉杆、立式/壁挂火把；中继器和比较器可传成品原版 facing。可选 supportBlock 校验支撑块 ID。","support face item","supportBlock facing properties temporary",RedstoneSkills::place);
         tools.register("redstone.press","对 pos 的原版按钮按一次，验证 powered 从 false 变为 true。已按下时报告 BUTTON_ALREADY_POWERED。","pos","",
                 (body,args) -> new Control(body,Tools.position(args,"pos"),"powered","true",1));
         tools.register("redstone.configure","设置中继器 delay（1..4 整数）或比较器 mode（compare/subtract），两者选一。逐次原版右键，回读直到达标。","pos","delay mode",

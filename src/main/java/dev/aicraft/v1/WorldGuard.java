@@ -15,7 +15,9 @@ public final class WorldGuard {
     private static final Map<Mob,Sample> motion=new WeakHashMap<>();
     public static void placed(ServerPlayer actor,BlockPos p,BlockState state){
         var partner=AICraft.partner(actor);
-        if(partner==null||partner.owns(actor))return;
+        if(partner==null)return;
+        partner.facilities.forget(actor.level(),p);
+        if(partner.owns(actor))return;
         partner.audit("world/placement",Map.of("dimension",WorldAccess.dimension(actor.level()),
                 "pos",WorldAccess.coords(p),"block",WorldAccess.id(state)));
     }

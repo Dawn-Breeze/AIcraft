@@ -15,7 +15,7 @@ final class PlanningBudget {
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Set<String> BLOCKERS = Set.of("NO_ROUTE", "NO_KNOWN_CONNECTION", "NO_REACHABLE_ROUTE",
             "NO_NEW_PREFIX", "NAVIGATION_STALLED", "EFFECT_UNCONFIRMED", "SKILL_STEP_INCOMPLETE", "TRANSFER_NO_ROUTE",
-            "TARGET_HAS_NO_SUPPORT", "NO_INTERACTION_STANCE");
+            "TARGET_HAS_NO_SUPPORT", "NO_INTERACTION_STANCE", "PROGRESS_STALLED", "WATER_ESCAPE_STALLED", "FOOD_RESERVE_EMPTY");
 
     private PlanningBudget() {}
 
@@ -33,6 +33,21 @@ final class PlanningBudget {
         }
 
         var used = state.getAsJsonArray("escalations");
+        int idle=TaskActivity.idle(goal);
+        var metrics=goal.getAsJsonObject("metrics");
+        long turns=metrics!=null&&metrics.has("requests")?metrics.get("requests").getAsLong():0;
+        long progress=0;
+        if(metrics!=null)for(String k:List.of("objectiveAdvances","goalsMet","changes"))
+            if(metrics.has(k))progress+=metrics.get(k).getAsLong();
+        long prior=state.has("lastAdvance")?state.get("lastAdvance").getAsLong():0;
+        long previousReview=state.has("strategyReview")?state.get("strategyReview").getAsLong():-20;
+        if(progress>=prior+4){
+            used=new JsonArray();state.add("escalations",used);state.addProperty("lastAdvance",progress);
+        }
+        if(!first && (idle>=5||goal.has("replan")||goal.has("stalled")) && turns-previousReview>=12){
+            state.addProperty("strategyReview",turns);
+            return new Turn("reassess_goals",state);
+        }
         var interrupted = goal.getAsJsonObject("action");
         String reason = "world_action_recovery";
         String key = interrupted != null && goal.has("recoveryScene") ? interrupted.get("job").getAsString() : null;
@@ -46,7 +61,7 @@ final class PlanningBudget {
             used.add(key);
             return new Turn(reason,state);
         }
-        if (!first) return ROUTINE;
+        if (!first) return state.equals(previous)?ROUTINE:new Turn("",state);
         if (revision > 0) return new Turn("intent_revised",state);
         if (goal.get("learning").getAsBoolean()) return new Turn("skill_learning",state);
         return new Turn(MULTI_STAGE.matcher(goal.get("instruction").getAsString()).find() ? "multi_stage_or_cross_dimension" : "",state);

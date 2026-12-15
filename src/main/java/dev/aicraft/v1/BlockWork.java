@@ -68,19 +68,32 @@ final class BlockWork implements Work {
         var arrived = navigate.tick();
         if (arrived == null || !arrived.state().equals("verified")) return arrived;
         if (!world.mayInteract(actor, clicked) || !world.mayInteract(actor, target)) return Receipt.blocked("ACTION_DENIED", evidence(state));
-        var hand = heldHand();
+        if(operation==Operation.USE && item!=null && !item.equals(WorldAccess.item(actor.getMainHandItem()))
+                && !item.equals(WorldAccess.item(actor.getOffhandItem()))){
+            try(var swap=new HandInventory.Temporary(body,item)){
+                return swap.ready()?apply(InteractionHand.MAIN_HAND,state):Receipt.blocked("ITEM_NOT_HELD",evidence(state));
+            }
+        }
+        return apply(heldHand(),state);
+    }
+    private Receipt apply(InteractionHand hand,BlockState state){
         if (hand == null) return Receipt.blocked("ITEM_NOT_HELD", evidence(state));
         var hit = navigate.contact();
         var held = actor.getItemInHand(hand);
+        if(hand==InteractionHand.MAIN_HAND && body.cargoSlot().test(actor.getInventory().getSelectedSlot()))return Receipt.blocked("CARGO_PROTECTED");
         if (PortableStorage.reserved(held)) return Receipt.blocked("PORTABLE_GEAR_PROTECTED",evidence(state));
         int restocked = 0;
         if (operation == Operation.PLACE && held.getMaxStackSize() > 1 && held.getCount() == 1) {
             var inventory = actor.getInventory();
             int slot = hand == InteractionHand.MAIN_HAND ? inventory.getSelectedSlot() : Inventory.SLOT_OFFHAND;
-            HandInventory.restock(inventory, slot, held.getMaxStackSize(), source -> true);
+            HandInventory.restock(inventory, slot, held.getMaxStackSize(), source -> true,body.cargoSlot());
             restocked = held.getCount() - 1;
         }
         int quantity = held.getCount();
+        var original=held.copy();
+        var adjacent=clicked.relative(hit.getDirection());
+        var neighbor=WorldAccess.state(world,adjacent);
+        if(operation==Operation.USE && !Adventure.safeUse(actor,clicked,state,adjacent,held))return Receipt.blocked("UNSAFE_USE");
         if (operation == Operation.PLACE) {
             var placement = new BlockPlaceContext(actor, hand, held, hit);
             if (!(held.getItem() instanceof BlockItem) || !placement.canPlace() || !placement.getClickedPos().equals(target)) {
@@ -100,6 +113,11 @@ final class BlockWork implements Work {
                 }
                 prediction=predictedPlacement(block,hand,held,hit);
                 if (prediction==null) return Receipt.blocked("PLACEMENT_STATE_REJECTED",evidence(state));
+                if(prediction.getBlock() instanceof net.minecraft.world.level.block.AbstractBedBlock){
+                    var head=target.relative(prediction.getValue(net.minecraft.world.level.block.AbstractBedBlock.FACING));
+                    var other=WorldAccess.state(world,head);
+                    if(other==null||!other.isAir()||!world.mayInteract(actor,head)||!WorldGuard.risk(world,head).isEmpty())return Receipt.blocked("BED_HEAD_UNSAFE");
+                }
             }
             var result = RobotBody.use(actor, hit, hand);
             var after = WorldAccess.state(world, target);
@@ -121,7 +139,17 @@ final class BlockWork implements Work {
                 if (after==before && !spent && !result.consumesAction()) return Receipt.blocked("PLACEMENT_REFUSED",evidence);
                 return Receipt.partial("EFFECT_UNCONFIRMED",evidence);
             }
-            boolean verified=result.consumesAction() && (after!=null && after!=before || opened || remaining!=quantity);
+            var neighborAfter=WorldAccess.state(world,adjacent);
+            boolean changed=neighbor!=null && neighborAfter!=null && neighbor!=neighborAfter;
+            boolean stackChanged=!net.minecraft.world.item.ItemStack.matches(original,actor.getItemInHand(hand));
+            if(changed)evidence.put("adjacentChange",Map.of("pos",WorldAccess.coords(adjacent),"before",neighbor.toString(),"after",neighborAfter.toString()));
+            evidence.put("stackChanged",stackChanged);
+            evidence.put("heldItemAfter",WorldAccess.item(actor.getItemInHand(hand)));
+            if(state.getBlock() instanceof net.minecraft.world.level.block.AbstractBedBlock || state.is(net.minecraft.world.level.block.Blocks.RESPAWN_ANCHOR)){
+                evidence.put("spawn",Perception.spawn(actor));
+                if(actor.isSleeping())actor.stopSleepInBed(true,true);
+            }
+            boolean verified=result.consumesAction() && (after!=null && after!=before || opened || stackChanged || changed || Adventure.bound(actor,target,state));
             return verified ? Receipt.verified(evidence) : Receipt.blocked("EFFECT_UNCONFIRMED", evidence);
         } finally {
             actor.setShiftKeyDown(wasSneaking);
@@ -165,14 +193,14 @@ final class BlockWork implements Work {
         if (item.equals(WorldAccess.item(actor.getOffhandItem())) && !PortableStorage.reserved(actor.getOffhandItem())) return InteractionHand.OFF_HAND;
         var inventory = actor.getInventory();
         for (int slot = 0; slot < 9; slot++) {
-            if (PortableStorage.reserved(inventory.getItem(slot)) || !item.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
+            if (body.cargoSlot().test(slot) || PortableStorage.reserved(inventory.getItem(slot)) || !item.equals(WorldAccess.item(inventory.getItem(slot)))) continue;
             inventory.setSelectedSlot(slot);
             return InteractionHand.MAIN_HAND;
         }
         if (operation == Operation.PLACE) {
             for (int slot = 9; slot < 36; slot++) {
                 var stack = inventory.getItem(slot);
-                if (!PortableStorage.reserved(stack) && item.equals(WorldAccess.item(stack)) && HandInventory.hold(actor, slot) >= 0)
+                if (!PortableStorage.reserved(stack) && item.equals(WorldAccess.item(stack)) && HandInventory.hold(actor, slot,body.cargoSlot()) >= 0)
                     return InteractionHand.MAIN_HAND;
             }
         }

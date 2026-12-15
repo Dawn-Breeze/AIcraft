@@ -27,12 +27,13 @@ final class CraftBatch implements Work {
     // Project jobs already chose a validated recipe. Do not recursively re-plan using other finished goods.
     CraftBatch(RobotBody body,BatchRecipes.Step step,int keepTables){
         this.body=body;actor=body.player();world=actor.level();
-        table=nearbyTable();fixed=step;reservedTables=keepTables;
+        table=nearbyTable(actor);fixed=step;reservedTables=keepTables;
         targets.put(step.output(),stock().getOrDefault(step.output(),0)+step.count());
     }
     private BlockPos table, pad;
     private boolean placeTable, started, changed;
     private String axe, missing;
+    private Map<String,Integer> initialCounts,shortages=Map.of();
     private int completed, stripped, before, ticks;
     private enum Phase { MAKE_TABLE, TABLE, GRID, PLACE, STRIP, BREAK, PICKUP }
     private Phase phase;
@@ -47,7 +48,7 @@ final class CraftBatch implements Work {
                 || args.has("delivery") && !"inventory".equals(Tools.string(args,"delivery",16)))
             throw new IllegalArgumentException("BATCH_EXPECTS_TARGETS_INVENTORY_ONLY");
         targets.putAll(requested(args));
-        table=args.has("pos")?Tools.position(args,"pos"):nearbyTable();
+        table=args.has("pos")?Tools.position(args,"pos"):nearbyTable(actor);
     }
     static Map<String,Integer> requested(JsonObject args) {
             var targets=new LinkedHashMap<String,Integer>();
@@ -74,12 +75,13 @@ final class CraftBatch implements Work {
         return result;
     }
 
-    private BlockPos nearbyTable() {
+    static BlockPos nearbyTable(ServerPlayer actor) {
+        var world=actor.level();
         var feet=actor.blockPosition();
         BlockPos found=null;
         for (var pos:BlockPos.betweenClosed(feet.offset(-5,-2,-5),feet.offset(5,2,5))) {
             var state=WorldAccess.state(world,pos);
-            if (state!=null && state.is(Blocks.CRAFTING_TABLE) && (found==null || feet.distSqr(pos)<feet.distSqr(found)))
+            if (state!=null && state.is(Blocks.CRAFTING_TABLE) && !MachineAccess.protectedAt(world,pos) && (found==null || feet.distSqr(pos)<feet.distSqr(found)))
                 found=pos.immutable();
         }
         return found;
@@ -102,7 +104,7 @@ final class CraftBatch implements Work {
 
     private Receipt prepare() {
         started=true;
-        var initial=stock();
+        var initial=stock();if(initialCounts==null)initialCounts=Map.copyOf(initial);
         if (deficits(initial).isEmpty()) return Receipt.verified(progress());
         if(fixed!=null){
             if(fixed.table()&&table==null){
@@ -119,7 +121,7 @@ final class CraftBatch implements Work {
         }
         var planner=new BatchRecipes(actor);
         var plan=planner.plan(initial,targets);
-        if (planner.missing()!=null) { missing=planner.missing(); return stop("BATCH_PLAN_INCOMPLETE"); }
+        if (planner.missing()!=null) { missing=planner.missing(); shortages=planner.shortages; return stop("BATCH_PLAN_INCOMPLETE"); }
         if (plan.stream().anyMatch(BatchRecipes.Step::table)) {
             if (table==null) {
                 if (initial.getOrDefault(TABLE,0)<1) {
@@ -140,7 +142,7 @@ final class CraftBatch implements Work {
                 }
                 initial.merge(TABLE,-1,Integer::sum);
                 plan=planner.plan(initial,targets);
-                if (planner.missing()!=null) { missing=planner.missing(); return stop("BATCH_PLAN_INCOMPLETE"); }
+                if (planner.missing()!=null) { missing=planner.missing(); shortages=planner.shortages; return stop("BATCH_PLAN_INCOMPLETE"); }
                 table=emptyPad();
                 if (table==null) return stop("NO_SAFE_TABLE_SPACE");
                 placeTable=true;
@@ -217,7 +219,7 @@ final class CraftBatch implements Work {
                 started=false;
                 return null;
             }
-            if (phase==Phase.TABLE) { placeTable=false; return null; }
+            if (phase==Phase.TABLE) { FacilityManager.deployed(body,table); placeTable=false; return null; }
             var step=steps.getFirst();
             switch (phase) {
                 case GRID -> {
@@ -308,6 +310,10 @@ final class CraftBatch implements Work {
         targets.keySet().forEach(id->counts.put(id,now.getOrDefault(id,0)));
         var result=new LinkedHashMap<String,Object>();
         result.put("batchCounts",counts);
+        var gained=new LinkedHashMap<String,Integer>();
+        counts.forEach((id,n)->gained.put(id,initialCounts!=null?n-initialCounts.getOrDefault(id,0):0));
+        result.put("netChange",gained);
+        if(!shortages.isEmpty())result.put("shortages",shortages);
         result.put("deficits",deficits(now));
         result.put("completedSteps",completed);
         result.put("remainingSteps",steps.size());

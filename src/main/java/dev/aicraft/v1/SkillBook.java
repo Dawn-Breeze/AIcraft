@@ -73,6 +73,7 @@ final class SkillBook {
             var step = raw.getAsJsonObject();
             String tool = Tools.string(step, "tool", 64);
             if (tool.equals(TransferWork.TOOL)) throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK");
+            if (tool.equals("pack.clean")) throw new IllegalArgumentException("CLEAN_REQUIRES_DIRECT_DECISION");
             var arguments = object(step, "args");
             tools.validateShape(tool, arguments.keySet());
             resolve(arguments, params);

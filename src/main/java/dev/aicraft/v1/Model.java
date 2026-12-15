@@ -21,7 +21,14 @@ final class Model {
     static final String ID = "deepseek-flash";
     private static final String GO_MODEL = "deepseek-v4.1-flash";
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
-    record Config(boolean go,String model,String thinking,String effort,boolean jsonMode) {}
+    record Config(boolean go,String model,String thinking,String effort,boolean jsonMode,int contextTokens) {
+        Config(boolean go,String model,String thinking,String effort,boolean jsonMode){
+            this(go,model,thinking,effort,jsonMode,32768);
+        }
+        Config {
+            if(contextTokens<8192||contextTokens>2097152)throw new IllegalArgumentException("上下文请输入 8192～2097152 之间的整数");
+        }
+    }
     private static Path configFile() { return FabricLoader.getInstance().getConfigDir().resolve("aicraft-model.json"); }
     private static Config defaults(boolean go) { return new Config(go,go?GO_MODEL:ID,"off","high",true); }
     private static String provider(boolean go) { return go ? "opencode-go" : "deepseek"; }
@@ -45,7 +52,7 @@ final class Model {
             if(!Set.of("off","auto","on").contains(thinking) || !Set.of("low","high","max").contains(effort))
                 throw new IllegalArgumentException("INVALID_MODEL_THINKING_CONFIGURATION");
             boolean jsonMode=settings.has("jsonMode")?Tools.bool(settings,"jsonMode"):!go || model.equals(GO_MODEL);
-            return new Config(go,model,thinking,effort,jsonMode);
+            return new Config(go,model,thinking,effort,jsonMode,settings.has("contextTokens")?settings.get("contextTokens").getAsInt():32768);
     }
     static Config currentConfig() { return config(); }
     static Config profile(boolean go) {
@@ -79,6 +86,7 @@ final class Model {
         result.addProperty("thinking",cfg.thinking);
         result.addProperty("effort",cfg.effort);
         result.addProperty("jsonMode",cfg.jsonMode);
+        result.addProperty("contextTokens",cfg.contextTokens);
         return result;
     }
     private static void atomicWrite(Path file,String value) throws java.io.IOException {
@@ -126,8 +134,9 @@ final class Model {
     static Request request(List<Map<String, String>> messages,String session,String complexity,boolean shorterRetry) {
         var cfg=config();
         boolean deep=cfg.thinking.equals("on") || cfg.thinking.equals("auto") && !complexity.isEmpty() && !shorterRetry;
+        int requested=deep?(shorterRetry?12288:8192):shorterRetry?4096:2400;
         return request(cfg,messages,session,complexity,deep,
-                deep?(shorterRetry?12288:8192):shorterRetry?4096:2400,deep?120:40);
+                Math.min(requested,cfg.contextTokens()/3),deep?120:40);
     }
 
     static CompletableFuture<String> routeMessage(List<Map<String,String>> messages,String session) {
@@ -148,7 +157,7 @@ final class Model {
         var builder=HttpRequest.newBuilder(URI.create(cfg.go ?
                     "https://opencode.ai/inference/go/openai/v1/chat/completions":"https://api.deepseek.com/chat/completions"))
                 .timeout(Duration.ofSeconds(timeout)).header("Authorization","Bearer "+key(cfg))
-                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/4.1.0");
+                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.1.1");
         if(cfg.go) builder.header("x-opencode-session",session);
         var request=builder.POST(HttpRequest.BodyPublishers.ofString(AICraft.JSON.toJson(payload))).build();
         var result=HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
@@ -171,6 +180,12 @@ final class Model {
         var result = new LinkedHashMap<String,Object>();
         if (response.get("usage") instanceof JsonObject counts) {
             addTokenCount(result,counts,"prompt_tokens","inputTokens");
+            if(counts.get("prompt_tokens_details") instanceof JsonObject details)
+                addTokenCount(result,details,"cached_tokens","cacheReadTokens");
+            addTokenCount(result,counts,"prompt_cache_hit_tokens","cacheReadTokens");
+            addTokenCount(result,counts,"prompt_cache_miss_tokens","cacheMissTokens");
+            addTokenCount(result,counts,"cache_read_input_tokens","cacheReadTokens");
+            addTokenCount(result,counts,"cache_creation_input_tokens","cacheWriteTokens");
             addTokenCount(result,counts,"completion_tokens","outputTokens");
             if (counts.get("completion_tokens_details") instanceof JsonObject details)
                 addTokenCount(result,details,"reasoning_tokens","reasoningTokens");

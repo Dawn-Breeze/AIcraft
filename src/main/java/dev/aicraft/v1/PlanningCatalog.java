@@ -18,6 +18,7 @@ final class PlanningCatalog {
     private record Ranked(Match match,int score) {}
 
     private static final Set<String> COMMON=Set.of(
+            "facility.recover","pack.clean","world.use_item","world.traverse","body.set_spawn","world.open_loot","combat.attack","combat.shoot",
             "catalog.search","catalog.describe","detail.read",
             "body.status","pack.count","pack.equip","pack.drop","pack.give","world.sweep","body.wait","companion.move","combat.engage","combat.clear","machine.assemble","machine.stock","machine.list","logistics.fetch","machine.withdraw","machine.deposit","machine.run","machine.feed","stock.query","pack.service",
             "world.block","world.find","world.entities","world.collect","world.goto","world.act","world.locate_biome",

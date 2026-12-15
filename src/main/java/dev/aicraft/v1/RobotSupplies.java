@@ -163,6 +163,48 @@ final class RobotSupplies {
     boolean critical(ServerPlayer p){
         return options.enabled&&levels.stream().anyMatch(r->held(p,r.id)<r.min);
     }
+    private static boolean receiver(List<Entry> zones,ItemStack s){
+        return zones.stream().anyMatch(e->e.zone.role.equals("存入")&&e.zone.accepts(s));
+    }
+    JsonObject pressure(ServerPlayer actor){
+        int free=0;var accepted=new TreeSet<String>();var entries=zones();
+        for(int i=0;i<36;i++){
+            var s=actor.getInventory().getItem(i);
+            if(s.isEmpty())free++;
+            else if(receiver(entries,s))accepted.add(WorldAccess.item(s));
+        }
+        return AICraft.JSON.toJsonTree(Map.of("freeSlots",free,"usedSlots",36-free,"hasReceiver",accepted)).getAsJsonObject();
+    }
+    boolean protectedMaterial(ItemStack s){
+        String id=WorldAccess.item(s);
+        return PortableStorage.reserved(s)||d.protectedKey(id)||protect.contains(id)||s.isDamageableItem()||s.has(DataComponents.EQUIPPABLE)
+                ||s.has(DataComponents.CONTAINER)||s.has(DataComponents.BUNDLE_CONTENTS)||BoxedItems.shulker(s)||bundled(s)
+                ||d.plan!=null&&d.plan.materials.containsKey(d.material(s))&& !"done".equals(d.order.stage);
+    }
+    Work.Receipt clean(RobotBody body,JsonObject args,java.util.function.Predicate<String> reserved){
+        String id=Tools.optionalId(args,"item");int n=Tools.integer(args.get("amount"),"amount",1,64);
+        var p=body.player();var pack=p.getInventory();
+        if(!body.online()||!p.isAlive()||p.isUsingItem()||p.isFallFlying()||p.containerMenu!=p.inventoryMenu||d.running!=null||d.analyzing||!d.pending.isEmpty())return Work.Receipt.blocked("BODY_BUSY");
+        int free=pressure(p).get("freeSlots").getAsInt();
+        if(free>4)return Work.Receipt.blocked("PACK_NOT_FULL");
+        if(reserved.test(id))return Work.Receipt.blocked("TASK_MATERIAL_PROTECTED");
+        var entries=zones();var slots=new ArrayList<Integer>();int available=0;
+        for(int i=35;i>=0;i--){
+            var s=pack.getItem(i);
+            if(body.cargoSlot().test(i)||!CraftBatch.usable(s)||!id.equals(WorldAccess.item(s))||protectedMaterial(s))continue;
+            if(receiver(entries,s))return Work.Receipt.blocked("REGISTERED_RECEIVER");
+            available+=s.getCount();slots.add(i);
+        }
+        if(available<n)return Work.Receipt.blocked("INSUFFICIENT_UNPROTECTED_ITEMS");
+        int dropped=0;
+        for(int i:slots){
+            int count=Math.min(n-dropped,pack.getItem(i).getCount());
+            if(!Discard.toss(p,i,count))break;
+            dropped+=count;if(dropped==n)break;
+        }
+        var ev=Map.of("item",id,"dropped",dropped,"requested",n,"freeBefore",free,"freeAfter",pressure(p).get("freeSlots"));
+        return dropped==n?Work.Receipt.verified(ev):dropped==0?Work.Receipt.blocked("DROP_FAILED",ev):Work.Receipt.partial("DROP_INCOMPLETE",ev);
+    }
     boolean needed(ServerPlayer p){
         if(!options.enabled||d.server.getTickCount()<next)return false;
         next=d.server.getTickCount()+100;
@@ -178,7 +220,7 @@ final class RobotSupplies {
         final List<Entry> entries=zones();
         final Set<String> failed=new HashSet<>();
         Work travel;String traveling="";MachineDeposit deposit;String depositKey;
-        boolean clearing;int changes;
+        boolean clearing,receiverBlocked;int changes,discarded;
         Service(RobotBody b,boolean f){body=b;force=f;}
         ServerPlayer p(){return body.player();}
         boolean approach(Zone z,BlockPos pos,boolean feet,boolean required){
@@ -299,15 +341,31 @@ final class RobotSupplies {
                 var s=pack.getItem(i);
                 if(clearing&&slots>options.emptyLimit/2&&empty(s)){
                     if(store(i,s,true))return null;
-                }else if((force||options.autoJunk)&&spare(s)&&store(i,s,false))return null;
+                }else if((force||options.autoJunk)&&spare(s)){
+                    if(store(i,s,false))return null;
+                    if(receiver(zones(),s)){receiverBlocked=true;continue;}
+                    var partner=AICraft.partner(actor);
+                    if(options.enabled && options.autoJunk && discarded<4 && !body.cargoSlot().test(i) && !protectedMaterial(s)
+                            && (CraftBatch.usable(s)||rule(s)!=null) && !"销毁".equals(rule(s)) && !d.analyzing && d.pending.isEmpty()
+                            && partner!=null && partner.idleForDiscard() && !actor.isUsingItem()){
+                        String id=WorldAccess.item(s);int n=s.getCount();
+                        if(Discard.toss(actor,i,n)){
+                            discarded++;changes++;d.log("gear.discard",Map.of("item",id,"count",n));return null;
+                        }
+                    }
+                }
             }
             next=d.server.getTickCount()+(changes==0?600:200);
+            if(receiverBlocked){
+                message="存入区暂不可用，已保留未存入的物品";
+                return changes==0?Receipt.blocked("RECEIVER_UNAVAILABLE",progress()):Receipt.partial("RECEIVER_UNAVAILABLE",progress());
+            }
             message=clearing&&slots>options.emptyLimit/2?"没有可用的空盒入口":"补给整理结束 · "+changes+" 次转移";
             return Receipt.verified(progress());
         }
         final Set<String> resuming=new HashSet<>(),required=new HashSet<>();
         public void cancel(){if(deposit!=null)deposit.cancel();if (travel!=null)travel.cancel();}
         public boolean allowsTransit(String dim){return deposit!=null&&deposit.allowsTransit(dim)||travel!=null&&travel.allowsTransit(dim);}
-        public Object progress(){return Map.of("status",message,"changes",changes);}
+        public Object progress(){return Map.of("status",message,"changes",changes,"discardedStacks",discarded);}
     }
 }

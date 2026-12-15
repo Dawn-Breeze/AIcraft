@@ -54,6 +54,7 @@ final class DropRecovery implements Work {
     }
 
     @Override public Receipt tick() {
+        if(Discard.marked(item))return Receipt.blocked("DISCARDED_DROP");
         if (++elapsed>420 || steps>=MAX_STEPS) return Receipt.blocked(obstruction);
         if (breaking!=null) return breakTick();
         if (walk!=null) return walkTick();
@@ -168,6 +169,7 @@ final class DropRecovery implements Work {
     }
 
     private boolean canPlace(BlockPos pos) {
+        if(!SafePlacement.allowed(player,pos))return false;
         var state=WorldAccess.state(world,pos);
         if (supports.size()>=MAX_SUPPORTS || state==null || !state.isAir() || pos.distSqr(item.blockPosition())>7*7
                 || pos.equals(item.blockPosition()) || !world.mayInteract(player,pos)
@@ -179,34 +181,21 @@ final class DropRecovery implements Work {
     }
 
     private int supportSlot(BlockPos pos) {
-        var inventory=player.getInventory();
-        int best=-1, score=-1;
-        for (int slot=0;slot<36;slot++) {
-            var stack=inventory.getItem(slot);
-            if (PortableStorage.reserved(stack) || !(stack.getItem() instanceof BlockItem type)) continue;
-            var state=type.getBlock().defaultBlockState();
-            if (!SafeExcavation.dry(state) || state.hasBlockEntity() || state.isSignalSource()
-                    || state.is(Blocks.TNT) || state.getBlock() instanceof FallingBlock
-                    || !Block.isShapeFullBlock(state.getCollisionShape(world,pos))) continue;
-            int priority=SafeExcavation.natural(state) || state.is(Blocks.COBBLESTONE) || state.is(Blocks.COBBLED_DEEPSLATE)
-                    ?128:state.is(BlockTags.PLANKS) || state.is(BlockTags.WOOL)?64:0;
-            int weight=priority+stack.getCount();
-            if (weight>score) { score=weight; best=slot; }
-        }
-        return best;
+        return SafePlacement.slot(body,pos);
     }
 
     private boolean place(BlockPos pos) {
-        if (!canPlace(pos)) return false;
+        if (!canPlace(pos)||!SafePlacement.clear(player,pos)) return false;
         int slot=supportSlot(pos);
         if (slot<0) return false;
         for (var side : Direction.values()) {
             var anchor=pos.relative(side);
+            if(!SafePlacement.anchor(player,anchor,side.getOpposite()))continue;
             var state=WorldAccess.state(world,anchor);
             if (!SafeExcavation.dry(state) || state.hasBlockEntity() || state.getBlock() instanceof FallingBlock
                     || !state.isFaceSturdy(world,anchor,side.getOpposite())) continue;
             var hit=WorldAccess.contact(player,player.getEyePosition(),anchor,side.getOpposite());
-            if (hit==null || HandInventory.hold(player,slot)<0) continue;
+            if (hit==null || HandInventory.hold(player,slot,body.cargoSlot())<0) continue;
             body.lookAt(hit.getLocation());
             boolean crouching=player.isShiftKeyDown();
             player.setShiftKeyDown(true);

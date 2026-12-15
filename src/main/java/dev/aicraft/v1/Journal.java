@@ -243,7 +243,8 @@ final class Journal {
                     if (raw != null && raw.isJsonObject()) {
                         var evidence = raw.getAsJsonObject();
                         for (String field : List.of("item","output","position","fromDimension","toDimension","amount",
-                                "delivered","remaining","inTransit","deliveries","crafted","stored","ejected","moved","feet")) {
+                                "delivered","remaining","inTransit","deliveries","crafted","stored","ejected","moved","feet",
+                                "collected","placed","opened","spawn","entity","observedDamage","defeated","dropped","adjacentChange")) {
                             var value = evidence.get(field);
                             if (value != null && value.toString().length() <= 500) effect.add(field,value);
                         }
@@ -288,7 +289,7 @@ final class Journal {
     static JsonObject compact(JsonObject data) {
         var receipt = data.getAsJsonObject("receipt");
         var summary = new JsonObject();
-        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision")) {
+        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision","returnFor")) {
             if (data.has(field)) summary.add(field, data.get(field));
         }
         if (receipt==null) {
@@ -302,7 +303,9 @@ final class Journal {
         if (receipt.get("evidence").isJsonObject()) {
             var source = receipt.getAsJsonObject("evidence");
             var e = new JsonObject();
-            for (String key : List.of("position","entity","min","max","dimension","loaded","kind","block","properties",
+            for (String key : List.of("changed","equipped","slot","completedSteps","position","entity","min","max","dimension","loaded","kind","block","properties",
+                    "spawn","set","pos","opened","accepted","before","after","adjacentChange","stackChanged","heldItemAfter","newNearby",
+                    "placed","dropped","freeBefore","freeAfter","observedDamage","defeated","removed","ticksWithoutGain","repeatedFooting",
                     "processing","gameTime","throughGameTime","matched","observedCells","scanComplete","unknownInventories",
                     "truncated","slotCount","emptySlots","itemTotalsScope","moved","count","item","totals",
                     "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",

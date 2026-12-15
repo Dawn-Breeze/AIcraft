@@ -70,7 +70,7 @@ public final class CraftWork implements Work {
 
     private List<ItemEntity> ground(java.util.function.Predicate<ItemEntity> filter,int max) {
         var result=new ArrayList<ItemEntity>();
-        world.getEntities(EntityTypeTest.forClass(ItemEntity.class),actor.getBoundingBox().inflate(1,.5,1),filter,result,max);
+        world.getEntities(EntityTypeTest.forClass(ItemEntity.class),actor.getBoundingBox().inflate(1,.5,1),e->!Discard.marked(e)&&filter.test(e),result,max);
         return result;
     }
     private Choice select(int width) {

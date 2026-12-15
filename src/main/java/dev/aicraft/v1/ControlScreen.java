@@ -58,13 +58,15 @@ public final class ControlScreen extends Screen {
 
     private void record(String k){record(k,false);}
     private void record(String k,boolean sample){
-        boolean precise=val("$precision").equals("精确");
+        boolean path=val("$precision").equals("精确＋路径")&&!k.equals("$station");
+        boolean precise=path||val("$precision").equals("精确");
         var mc=minecraft;var server=mc.getSingleplayerServer();var uuid=mc.player.getUUID();
         String dim=page.equals("zones")?val("dimension"):value(obj("machines").getAsJsonObject(id),"dimension",dimension());
         busy=true;
         server.execute(()->{
             try{
                 MachineRecording.start(server.getPlayerList().getPlayer(uuid),dim,sample,precise);
+                MachineRecording.mode(path,k.equals("$station"));
                 mc.execute(()->{
                     busy=false;
                     if(mc.gui.screen()!=this||server!=mc.getSingleplayerServer()){server.execute(MachineRecording::clear);return;}
@@ -88,9 +90,13 @@ public final class ControlScreen extends Screen {
             catch(Exception ex){error=ex.getMessage();}
             String result=captured==null?"":captured.steps(),msg=error;
             var inlet=captured==null?null:captured.inlet();
+            var station=captured==null?Map.<String,String>of():captured.station();
             mc.execute(()->{
                 if(mc.getSingleplayerServer()!=server||mc.player==null)return;
-                if(inlet!=null){
+                if(!station.isEmpty()){
+                    station.forEach(this::change);
+                    notice="已识别九路顺序与工作台，请复核装盒方式后保存";
+                }else if(inlet!=null){
                     change("method",inlet.method());change("entityType",inlet.entityType());
                     change("a",inlet.pos());change("b",inlet.pos());change("stand",inlet.stand());change("look",inlet.look());
                     change("after",result);change("button","");
@@ -109,6 +115,7 @@ public final class ControlScreen extends Screen {
     private String stepTitle(String raw){
         var a=MachineRuntime.step(raw);
         return switch(a.kind()){
+            case "walk" -> "经过  "+Warehouse.xyz(a.pos());
             case "wait" -> "等待  "+seconds(a.waitTicks())+" 秒";
             case "command" -> a.command();
             case "toggle" -> "切换拉杆  "+Warehouse.xyz(a.pos());
@@ -176,7 +183,7 @@ public final class ControlScreen extends Screen {
     private Line precisionLine;
     private void flow(String k,String title,String initial){
         if(lines.stream().noneMatch(v->v==precisionLine)){
-            choose("$precision","录制精度","标准","标准","精确");
+            choose("$precision","录制精度","标准","标准","精确","精确＋路径");
             precisionLine=lines.getLast();
         }
         edits.putIfAbsent(k,initial);
@@ -615,6 +622,8 @@ public final class ControlScreen extends Screen {
                 line(progress.isBlank()?state(status):progress,paused||reply?GOLD:MINT);
                 if(data.has("taskMetrics")){
                     var stats=obj("taskMetrics");
+                    hint("本地阶段 · 完成 "+value(stats,"goalsMet","0")+" · 受阻 "+value(stats,"goalsBlocked","0")+" · 已接收 "+value(stats,"goalsAccepted","0")+" · 获取子步骤 "+value(stats,"localSteps","0"));
+                    hint("实际变化 "+value(stats,"effects","0")+" · 新观察 "+value(stats,"observations","0")+" · 等待 "+value(stats,"waits","0"));
                     hint("模型 "+value(stats,"requests","0")+" 次 · 等待 "+value(stats,"waitMs","0")+" ms · 操作 "+value(stats,"operations","0")+" · 异常 "+value(stats,"exceptions","0")+" · 待执行 "+str("nextOperations"));
                 }
                 if(data.has("remaining"))for(var e:obj("remaining").entrySet())hint("尚需 "+e.getKey()+" × "+e.getValue());
@@ -680,10 +689,22 @@ public final class ControlScreen extends Screen {
     private void model(){
         if(model==null)model=Model.currentConfig();
         line("当前使用   "+Model.label(),MINT);
+        if(data.get("usage") instanceof JsonObject totals){
+            for(String k:List.of("snapshot","delta")){
+                if(totals.has(k+"Input"))hint((k.equals("snapshot")?"初始及压缩快照":"追加轮次")+" · "+value(totals,k+"s","0")+" 次 · 命中 "
+                        +String.format(java.util.Locale.ROOT,"%.1f%%",100.0*totals.get(k+"Hits").getAsLong()/totals.get(k+"Input").getAsLong()));
+            }
+            hint("本任务规划 · 输入 "+value(totals,"inputTokens","未知")+" · 输出 "+value(totals,"outputTokens","未知")+" Token");
+            long measured=totals.has("cacheMeasuredInput")?totals.get("cacheMeasuredInput").getAsLong():0;
+            hint(measured>0?"已上报缓存的输入命中率 "+String.format(java.util.Locale.ROOT,"%.1f%%",100.0*totals.get("cacheMeasuredHits").getAsLong()/measured)
+                    +" · 近期上下文 "+(flag("cacheWarm")?"扩展":"常规"):"服务商暂未返回缓存用量");
+        }
         row(action("服务商   ‹   "+(model.go()?"OpenCode Go":"DeepSeek")+"   ›",()->leave(()->{
             var next=Model.profile(!model.go());reset();model=next;dirty=true;notice="保存后切换服务商";rebuildWidgets();
         })));
         field("model","模型 ID",model.model());
+        field("contextTokens","会话上限 · Token",String.valueOf(model.contextTokens()));
+        hint("按模型设置，默认 32768。长任务可设 100000。接近上限时重建当前任务快照。");
         choose("thinking","思考模式",model.thinking(),"off","auto","on");
         choose("effort","推理强度",model.effort(),"low","high","max");
         choose("json","JSON 模式",String.valueOf(model.jsonMode()),"true","false");
@@ -708,10 +729,11 @@ public final class ControlScreen extends Screen {
         }
         submit("保存并使用该配置",()->{
             try{
-                Model.saveSettings(new Model.Config(model.go(),val("model"),val("thinking"),val("effort"),Boolean.parseBoolean(val("json"))),
+                Model.saveSettings(new Model.Config(model.go(),val("model"),val("thinking"),val("effort"),Boolean.parseBoolean(val("json")),Integer.parseInt(val("contextTokens").strip())),
                         val("model"),secret.strip());
                 reset();notice="模型已保存";rebuildWidgets();
-            }catch(java.io.IOException e){fail(e);}
+            }catch(NumberFormatException e){fail(new IllegalArgumentException("上下文上限请输入整数"));}
+            catch(java.io.IOException|IllegalArgumentException e){fail(e);}
         });
         hint("密钥仅保存在本机。服务商分别保存配置。已发出的模型请求不受影响。");
     }
@@ -959,6 +981,8 @@ public final class ControlScreen extends Screen {
         if(page.equals("station")){
             var cfg=m.has("station")?AICraft.JSON.fromJson(m.get("station"),AssemblyStation.Config.class):new AssemblyStation.Config();
             line("九路输入 · 配方按行排列，空格留空",MINT);
+            row(primary("录制九路示范",()->record("$station")));
+            hint("按配方顺序给九路各放等量满盒，再打开工作台和可选装盒位，F8 返回复核。");
             row(primary("读取投影子选区",()->selection("a","b")));
             field("a","输入角 A",cfg.a);field("b","输入角 B",cfg.b);
             choose("axis","排序轴",cfg.axis,"X","Y","Z");choose("direction","顺序",cfg.direction,"正序","逆序");
@@ -1001,7 +1025,15 @@ public final class ControlScreen extends Screen {
         form.addProperty("index",entryIndex);
         if(plan)field("name","名称",value(o,"name",""));
         if(plan){
-            field("product","产物 ID",value(o,"product",""));
+            choose("outcome","完成条件",value(o,"outcome","运行"),"运行","背包数量","经验等级","饱食度","装备耐久");
+            field("product",val("outcome").equals("装备耐久")?"装备 ID · 可留空":"产物 ID",value(o,"product",""));
+            if(!val("outcome").equals("运行")){
+                if(val("outcome").equals("装备耐久"))
+                    choose("slot","核验槽位",value(o,"slot","chest"),"head","chest","legs","feet","mainhand","offhand");
+                field("threshold",val("outcome").equals("装备耐久")?"剩余耐久 %":"目标值",value(o,"threshold",val("outcome").equals("装备耐久")?"95":"1"));
+                field("waitSeconds","等待上限（秒）",value(o,"waitSeconds","300"));
+                hint("机器人现场启动后持续核对实际结果，达标或超时均保留机器运行状态。");
+            }
             choose("control","控制方式",value(o,"control",Warehouse.control(m)),Warehouse.MODES);
             var dest=new ArrayList<String>();dest.add("");for(var k:obj("machines").keySet())if(!k.equals(id))dest.add(k);
             choose("destination","输出机器 · 空为本机",value(o,"destination",""),dest.toArray(String[]::new));

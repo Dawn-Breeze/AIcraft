@@ -59,6 +59,8 @@ final class GoalLedger {
                 }
                 var saved = goal.remove("backlog");
                 if (saved != null) for (var task : saved.getAsJsonArray()) backlog.add(task.getAsJsonObject());
+                if(!finished()) migrate(goal);
+                backlog.forEach(GoalLedger::migrate);
             }
         } catch(IOException e) { throw new IllegalStateException("GOAL_READ_FAILED",e); }
         publish();
@@ -71,7 +73,33 @@ final class GoalLedger {
     boolean queuePaused() { return goal!=null && goal.has("queuePaused"); }
     boolean transferHoldsCargo() {
         var transfer = activeTransfer();
-        return transfer != null && (transfer.has("carry") || transfer.has("pending"));
+        return transfer != null && (transfer.has("carry") || transfer.has("pending")
+                || transfer.has("extraCargo")&&!transfer.getAsJsonObject("extraCargo").isEmpty());
+    }
+    private final Map<String,java.util.Set<String>> mentioned=new java.util.LinkedHashMap<>();
+    private boolean mentions(String text,String id,Knowledge knowledge){
+        if(text.isBlank())return false;
+        if(text.contains(id)||text.contains(id.substring(id.indexOf(':')+1)))return true;
+        if(mentioned.size()>=128)mentioned.clear();
+        return mentioned.computeIfAbsent(text,k->{
+            var ids=new java.util.HashSet<String>();
+            for(var group:knowledge.hints(k).groups())for(var hit:group.matches())for(var term:hit.candidates())
+                if(term.kinds().contains("item"))ids.add(term.id());
+            return ids;
+        }).contains(id);
+    }
+    boolean reservedMaterial(String id,Knowledge knowledge){
+        if(goal!=null&&!finished()&&reserved(goal,id,knowledge))return true;
+        for(var task:backlog)if(reserved(task,id,knowledge))return true;
+        return false;
+    }
+    private boolean reserved(JsonObject task,String id,Knowledge knowledge){
+        for(String field:List.of(TaskPlan.FIELD,DeliveryProof.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING,ProspectBatch.FIELD,ProspectBatch.REMAINING,
+                Prospecting.DEFERRED,"stage","checkpoint","transfer","uncertainWrite"))
+            if(task.has(field)&&task.get(field).toString().contains(id))return true;
+        if(mentions(task.get("instruction").getAsString(),id,knowledge))return true;
+        for(var update:task.getAsJsonArray("updates"))if(mentions(Warehouse.get(update.getAsJsonObject(),"text",""),id,knowledge))return true;
+        return false;
     }
     boolean transferReservesSlot(int slot) {
         var transfer = activeTransfer();
@@ -142,11 +170,59 @@ final class GoalLedger {
                 && candidate.question().equals(target.question()));
     }
 
+    private static void migrate(JsonObject t){
+        if(!t.has("pauseCode") && !t.has("manualPause") && "paused".equals(Warehouse.get(t,"state",""))
+                && "附近威胁尚未解除，任务进度已保存。".equals(Warehouse.get(t,"reason",""))){
+            t.addProperty("pauseCode","THREAT_PERSISTS");
+            t.addProperty("resumeOnThreatClear",true);
+        }
+        // Old review requests have no effects. Recheck the underlying evidence on completion.
+        t.remove("openEnded");
+        if(t.has(DeliveryProof.FIELD)&&!t.getAsJsonObject(DeliveryProof.FIELD).has("required")&&!t.getAsJsonObject(DeliveryProof.FIELD).has("pendingPut"))
+            t.remove(DeliveryProof.FIELD);
+        t.remove("completionReview");
+    }
+    private static boolean waitingForSafety(JsonObject t){
+        return t!=null && "paused".equals(Warehouse.get(t,"state","")) && t.has("resumeOnThreatClear")
+                && t.get("resumeOnThreatClear").getAsBoolean() && !t.has("question") && !t.has("cancelRequested")
+                && !t.has("manualPause") && !t.has("transfer") && "THREAT_PERSISTS".equals(Warehouse.get(t,"pauseCode",""));
+    }
+    boolean needsSafetyCheck(){
+        return !queuePaused() && goal!=null && !goal.has("manualPause") && (waitingForSafety(goal)||backlog.stream().anyMatch(GoalLedger::waitingForSafety));
+    }
+    private static void clearPause(JsonObject t){
+        t.remove("reason");t.remove("pauseCode");t.remove("resumeOnThreatClear");
+    }
+    boolean restoreSafety(){
+        boolean current=waitingForSafety(goal);
+        if(current){clearPause(goal);goal.addProperty("state","active");}
+        for(var t:backlog)if(waitingForSafety(t)){
+            clearPause(t);
+            t.addProperty("state",t.has("priority")?"urgent":"queued");
+            t.addProperty("nonPreempting",true);
+        }
+        save();return current;
+    }
+    void bodyLost(JsonObject death){
+        if(goal!=null&&!finished())Progress.bodyLost(goal,death);
+        for(var task:backlog)Progress.bodyLost(task,death);
+        if(goal!=null)saveCheckpoint();
+    }
+    void respawned(JsonObject death){
+        for(var task:backlog)if(task.has("lastDeath") && !task.getAsJsonObject("lastDeath").has("after"))task.add("lastDeath",death.deepCopy());
+        if(goal!=null && goal.has("lastDeath") && !goal.getAsJsonObject("lastDeath").has("after"))goal.add("lastDeath",death.deepCopy());
+        if(goal!=null)saveCheckpoint();
+    }
+    JsonObject pendingDeath(){
+        if(goal!=null && goal.has("lastDeath") && !goal.getAsJsonObject("lastDeath").has("after"))return goal.getAsJsonObject("lastDeath");
+        for(var task:backlog)if(task.has("lastDeath")&&!task.getAsJsonObject("lastDeath").has("after"))return task.getAsJsonObject("lastDeath");
+        return null;
+    }
     void retryAutomaticPause(String id) {
         var task=currentVisible() && id.equals(id())?goal:queued(id);
-        if (!task.get("state").getAsString().equals("paused") || task.has("manualPause") || task.has("action")) return;
+        if (!task.get("state").getAsString().equals("paused") || task.has("manualPause") || task.has("action") || waitingForSafety(task)) return;
         task.addProperty("state",task==goal?"active":task.has("priority")?"urgent":"queued");
-        task.remove("reason");
+        clearPause(task);
         save();
     }
 
@@ -178,6 +254,7 @@ final class GoalLedger {
         }
         task.remove(TaskPlan.FIELD);
         task.remove(TaskPlan.QUEUE);
+        for(String key:List.of(GoalScheduler.ACTIVE,GoalScheduler.PENDING,GoalScheduler.RESULTS,"materialBlocks","recentQuestions"))task.remove(key);
         task.remove("deliveryBlocked");
         task.remove(DeliveryProof.FIELD);
         task.remove(ProspectBatch.FIELD);
@@ -185,6 +262,7 @@ final class GoalLedger {
         task.remove("lastError");
         task.remove("connectionRetries");
         task.remove("failedApproaches");
+        for(String field:List.of("bestRemaining","activityLog","stage","stageHistory","completionReview","idleRounds","replan","stalled"))task.remove(field);
         if (task.get("state").getAsString().equals("waiting_input"))
             task.addProperty("state", current ? "active" : task.has("priority") ? "urgent" : "queued");
         task.addProperty("unreadUpdate", true);
@@ -213,6 +291,8 @@ final class GoalLedger {
             backlog.add(0,goal);
         }
         goal=next;
+        clearPause(goal);
+        goal.remove("manualPause");goal.remove("nonPreempting");
         goal.addProperty("state","active");
         save();
         return true;
@@ -226,7 +306,7 @@ final class GoalLedger {
             String state=t.get("state").getAsString();
             if (state.equals("waiting_input")) return false;
             if (id!=null) return id.equals(t.get("id").getAsString());
-            return urgentOnly?state.equals("urgent"):!state.equals("paused");
+            return urgentOnly?state.equals("urgent")&&!t.has("nonPreempting"):!state.equals("paused");
         }).min(java.util.Comparator.comparing(t -> !t.get("state").getAsString().equals("urgent"))).orElse(null);
     }
     String readyWhileWaiting() {
@@ -244,6 +324,8 @@ final class GoalLedger {
     }
     void promote(String id) {
         var task=queued(id);
+        task.remove("nonPreempting");
+        if(waitingForSafety(task)||task.has("manualPause")){task.addProperty("priority",true);save();return;}
         if (!task.has("question")) task.addProperty("state","urgent");
         task.addProperty("priority",true);
         backlog.remove(task);
@@ -278,6 +360,8 @@ final class GoalLedger {
     String instruction() { return goal.get("instruction").getAsString(); }
     final java.util.ArrayDeque<String> recent=new java.util.ArrayDeque<>();
     void state(String state) {
+        if(state.equals("active"))clearPause(goal);
+        else if(!state.equals("paused")){goal.remove("pauseCode");goal.remove("resumeOnThreatClear");}
         if(state.equals("complete")&&!finished()){
             remember();
             recent.addFirst(instruction());

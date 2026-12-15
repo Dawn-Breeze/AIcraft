@@ -38,6 +38,8 @@ final class LocalDefense implements Work {
     private UUID target;
     private BlockPos targetPosition, moveTo;
     private Navigation movement;
+    private int stalledRounds;
+    void continuation(int rounds){stalledRounds=rounds;}
 
     LocalDefense(RobotBody body,Set<UUID> screened) {
         this(body,null,screened);
@@ -263,6 +265,19 @@ final class LocalDefense implements Work {
             if (score<=separation+1 || !safeStance(feet)) continue;
             separation=score;
             best=feet;
+        }
+        if(best==null && stalledRounds>0){
+            // Change the search envelope when narrow terrain blocked several consecutive exits.
+            double bestScore=Double.NEGATIVE_INFINITY;
+            var origin=actor.blockPosition();
+            for(int radius=3;radius<=Math.min(12,5+stalledRounds*2);radius+=3)
+                for(int k=0;k<12;k++)for(int dy=-2;dy<=2;dy++){
+                    double angle=(k+stalledRounds*.27)*Math.PI/6;
+                    var pos=origin.offset((int)Math.round(Math.cos(angle)*radius),dy,(int)Math.round(Math.sin(angle)*radius));
+                    if(!actor.level().hasChunkAt(pos)||!MachineAccess.path(actor.level(),pos)||!safeStance(pos))continue;
+                    double score=threats.stream().mapToDouble(m->m.position().distanceToSqr(Vec3.atBottomCenterOf(pos))).min().orElse(0);
+                    if(score>bestScore && score>separation){best=pos;bestScore=score;}
+                }
         }
         return best;
     }

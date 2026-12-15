@@ -83,7 +83,7 @@ final class CompanionActions {
             radius=a.has("radius")?Tools.integer(a.get("radius"),"radius",1,24):12;
             var id=a.has("item")?ProjectDesk.itemId(Tools.string(a,"item",128)):null;
             var bounds=new net.minecraft.world.phys.AABB(center,center).inflate(radius);
-            drops.addAll(p.level().getEntitiesOfClass(ItemEntity.class,bounds,e->e.isAlive()&&e.distanceToSqr(center)<=radius*radius
+            drops.addAll(p.level().getEntitiesOfClass(ItemEntity.class,bounds,e->!Discard.marked(e)&&e.isAlive()&&e.distanceToSqr(center)<=radius*radius
                     &&(id==null||WorldAccess.item(e.getItem()).equals(id))));
             drops.sort(Comparator.comparingDouble(p::distanceToSqr));
             if(drops.size()>128){truncated=true;drops.subList(128,drops.size()).clear();}

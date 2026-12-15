@@ -15,9 +15,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -186,15 +186,23 @@ final class WorldAccess {
                 && at.getFluidState().isEmpty() && above.getFluidState().isEmpty() && world.noCollision(actor, area);
     }
 
-    static BlockPos spawnPosition(ServerPlayer owner) {
+    static boolean spawnClear(ServerLevel world, ServerPlayer actor, Vec3 position) {
+        var feet = BlockPos.containing(position);
+        var floor = feet.below();
+        var support = state(world, floor);
+        // A full collision surface (e.g. leaves) can carry a player even if it cannot support attachments.
+        if (!SafeExcavation.dry(support) || !Block.isShapeFullBlock(support.getCollisionShape(world, floor))
+                || !SafeExcavation.dry(state(world, feet)) || !SafeExcavation.dry(state(world, feet.above()))) return false;
+        var box = actor.getDimensions(net.minecraft.world.entity.Pose.STANDING).makeBoundingBox(position);
+        return world.noCollision(actor, box) && world.getEntities(actor, box, e -> !e.isSpectator() && e.isAlive()).isEmpty();
+    }
+
+    static BlockPos spawnPosition(ServerLevel world, ServerPlayer actor, BlockPos origin, boolean nearOwner) {
         BlockPos best = null;
         double nearest = Double.POSITIVE_INFINITY;
-        var origin = owner.blockPosition();
-        for (BlockPos candidate : BlockPos.betweenClosed(origin.offset(-3, -1, -3), origin.offset(3, 1, 3))) {
+        for (BlockPos candidate : BlockPos.betweenClosed(origin.offset(-3, -8, -3), origin.offset(3, 3, 3))) {
             double distance = candidate.distSqr(origin);
-            if (distance < 2 || distance >= nearest || !standable(owner.level(), owner, candidate)) continue;
-            var box = new AABB(candidate);
-            if (!owner.level().getEntities(owner, box).isEmpty()) continue;
+            if (nearOwner && distance < 2 || distance >= nearest || !spawnClear(world, actor, Vec3.atBottomCenterOf(candidate))) continue;
             best = candidate.immutable();
             nearest = distance;
         }

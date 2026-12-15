@@ -16,6 +16,29 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Inventory changes owned by a single body on the server thread. */
 final class HandInventory {
+    static final class Temporary implements AutoCloseable {
+        private final Inventory inv;
+        private final int selected,source,hand;
+        private final ItemStack displaced;
+        Temporary(RobotBody body,String item){
+            this(body,find(body.player(),body.cargoSlot(),s->!s.isEmpty()&&WorldAccess.item(s).equals(item)));
+        }
+        Temporary(RobotBody body,int slot){
+            var actor=body.player();inv=actor.getInventory();selected=inv.getSelectedSlot();
+            source=slot;
+            hand=source<0?-1:hold(actor,source,body.cargoSlot());
+            displaced=source<9?ItemStack.EMPTY:inv.getItem(source);
+        }
+        boolean ready(){return hand>=0;}
+        public void close(){
+            if(hand<0)return;
+            if(source>=9 && inv.getItem(source)==displaced){
+                var remaining=inv.getItem(hand);
+                inv.setItem(hand,displaced);inv.setItem(source,remaining);inv.setChanged();
+            }
+            if(inv.getSelectedSlot()==hand)inv.setSelectedSlot(selected);
+        }
+    }
     enum Mining { AUTO, HELD, SILK_TOUCH, FORTUNE, DROPS }
 
     private record ToolChoice(int slot, int reserve, int drops, float speed) {
@@ -121,11 +144,14 @@ final class HandInventory {
     }
 
     static void restock(Inventory inventory, int slot, int target, Predicate<ItemStack> matches) {
+        restock(inventory,slot,target,matches,i->false);
+    }
+    static void restock(Inventory inventory, int slot, int target, Predicate<ItemStack> matches,IntPredicate reserved) {
         var destination = inventory.getItem(slot);
-        if (PortableStorage.reserved(destination)) return;
+        if (reserved.test(slot)||PortableStorage.reserved(destination)) return;
         for (int i = 0; i < 36 && destination.getCount() < target; i++) {
             var source = inventory.getItem(i);
-            if (i == slot || source.isEmpty() || PortableStorage.reserved(source) || !matches.test(source)
+            if (i == slot || reserved.test(i) || source.isEmpty() || PortableStorage.reserved(source) || !matches.test(source)
                     || !destination.isEmpty() && !ItemStack.isSameItemSameComponents(source, destination)) continue;
             int amount = Math.min(source.getCount(), Math.min(target, source.getMaxStackSize()) - destination.getCount());
             if (amount <= 0) continue;

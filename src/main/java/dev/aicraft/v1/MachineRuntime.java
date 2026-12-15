@@ -349,7 +349,7 @@ final class MachineRuntime {
                             throw new IllegalArgumentException("方案名重复");
                         if(!plan.product.isBlank())plan.product=knowledge.itemId(plan.product);
                         if(!plan.destination.isEmpty()&&(!machines.containsKey(plan.destination)||plan.destination.equals(id)))throw new IllegalArgumentException("目标机器不可用");
-                        script(plan.on);script(plan.run);script(plan.off);
+                        script(plan.on);script(plan.run);script(plan.off);plan.validateOutcome();
                         obj=AICraft.JSON.toJsonTree(plan).getAsJsonObject();
                     }
                     if(i==list.size())list.add(obj);else list.set(i,obj);
@@ -630,7 +630,8 @@ final class MachineRuntime {
             private JsonObject before;
             private final int revisionAtStart=revision(machine.id);
             private Work walk;
-            private int feedIndex,alignmentTicks;
+            private int feedIndex,alignmentTicks,observedTicks;
+            private Warehouse.Plan outcome;
             private Work feed;
             @Override public void cancel(){
                 if(walk!=null)walk.cancel();
@@ -682,6 +683,10 @@ final class MachineRuntime {
                     }
                     MachineAccess.refresh(server,machine.id,machine.data);
                     before=machine.data.deepCopy();
+                    if(operation.equals("start")&&!plan.isBlank()){
+                        outcome=Warehouse.plans(machine.data).stream().filter(p->p.name.equals(plan)&&!"运行".equals(p.outcome)).findFirst().orElse(null);
+                        if(outcome!=null)outcome.validateOutcome();
+                    }
                     try { run = begin(machine, operation, task,plan); }
                     catch (SupplyUnavailable shortage) { return Receipt.blocked(shortage.code,shortage.report); }
                 }
@@ -696,6 +701,21 @@ final class MachineRuntime {
                     var actor=b.player();
                     if(!WorldAccess.dimension(actor.level()).equals(string(machine.data,"runDimension",""))){
                         cancel();return Receipt.partial("需先抵达机器维度",status(machine));
+                    }
+                    if(action.kind().equals("walk")){
+                        if(!RecordedWalk.valid(actor.level(),action)){cancel();return Receipt.blocked("路径触发点已改变");}
+                        if(actor.blockPosition().equals(p)&&actor.onGround()){
+                            if(walk!=null){walk.cancel();walk=null;}
+                            machine.readyStep=i;
+                        }else{
+                            if(walk==null)walk=new RecordedWalk(b,action);
+                            var stepResult=walk.tick();
+                            if(stepResult!=null){
+                                walk.cancel();walk=null;
+                                if(!stepResult.state().equals("verified")){cancel();return stepResult;}
+                            }
+                        }
+                        return null;
                     }
                     var hit=WorldAccess.contact(actor,actor.getEyePosition(),p,null);
                     var pose=action.pose();
@@ -727,6 +747,16 @@ final class MachineRuntime {
                 }
                 if (machine.transitioning()) return null;
                 boolean completed = operation.equals("start") ? machine.state().equals("running") : machine.state().equals("stopped");
+                if(completed&&outcome!=null){
+                    var operator=body.get();
+                    if(operator==null||!operator.online())return Receipt.partial("OPERATOR_UNAVAILABLE",status(machine));
+                    int value=outcome.observed(operator.player());
+                    var evidence=Map.of("machine",machine.id,"plan",plan,"outcome",outcome.outcome,
+                            "threshold",outcome.threshold,"observed",value,"elapsedTicks",observedTicks,"state",machine.state());
+                    if(value>=outcome.threshold)return Receipt.verified(evidence);
+                    if(++observedTicks>outcome.waitSeconds*20)return Receipt.partial("OUTCOME_TIMEOUT_MACHINE_RUNNING",evidence);
+                    return null;
+                }
                 return completed ? Receipt.verified(status(machine)) : Receipt.partial("MACHINE_OPERATION_UNCONFIRMED", status(machine));
             }
             @Override public boolean yieldForDefense() { return true; }
@@ -738,7 +768,7 @@ final class MachineRuntime {
         if(!remote(machine.data))throw new IllegalArgumentException("远程控制已关闭，请让机器人到现场操作");
         if(machine.transitioning()&&!machine.remoteRun)throw new IllegalArgumentException("机器人正在执行现场操作");
         var steps=machine.data.getAsJsonArray(operation.equals("start")?"on":machine.data.has("shutdownPlan")?"shutdownPlan":"off");
-        for(var el:steps)if(el.getAsString().startsWith("pose ")||Set.of("left","right","entity").contains(step(el.getAsString()).kind()))throw new IllegalArgumentException("点击动作需要机器人到场");
+        for(var el:steps)if(el.getAsString().startsWith("pose ")||Set.of("left","right","entity","walk").contains(step(el.getAsString()).kind()))throw new IllegalArgumentException("点击动作需要机器人到场");
         var run=begin(machine,operation,task,"");
         machine.remoteRun=true;return run;
     }
@@ -910,7 +940,9 @@ final class MachineRuntime {
             machine.readyStep=-1;
             var b=body.get();if(b==null||!b.online())throw new IllegalStateException("操作员已离线");
             operator=b.player();
-            if(operator.level()!=world||!world.mayInteract(operator,action.pos())||!operator.isWithinBlockInteractionRange(action.pos(),0)
+            if(action.kind().equals("walk")){
+                if(operator.level()!=world||!operator.blockPosition().equals(action.pos())||!operator.onGround())return;
+            }else if(operator.level()!=world||!world.mayInteract(operator,action.pos())||!operator.isWithinBlockInteractionRange(action.pos(),0)
                 ||!MachineAccess.stance(world,operator.blockPosition(),action.pos())||!action.contact(operator))return;
         }
         if (world == null || action.pos() != null && WorldAccess.state(world, action.pos()) == null) {
@@ -938,6 +970,10 @@ final class MachineRuntime {
                     ||hit.getType()!=net.minecraft.world.phys.HitResult.Type.BLOCK||!hit.getBlockPos().equals(action.pos())))throw new IllegalStateException("精确视线未命中目标，请检查站位和遮挡");
         }
         switch (action.kind()) {
+            case "walk" -> {
+                if(operator==null||!operator.blockPosition().equals(action.pos())||!RecordedWalk.valid(world,action))
+                    throw new IllegalStateException("路径触发点已失效");
+            }
             case "entity" -> {
                 var a=action.raw().split(" ");
                 var e=world.getEntity(java.util.UUID.fromString(a[2]));
@@ -1251,7 +1287,7 @@ final class MachineRuntime {
             int index=value.indexOf(" | ");
             if(index<0||value.indexOf(" | ",index+3)>=0)throw new IllegalArgumentException("站位格式错误");
             var inner=step(value.substring(index+3));
-            if(inner.pos()==null)throw new IllegalArgumentException("此步骤不支持站位");
+            if(inner.pos()==null||inner.kind().equals("walk"))throw new IllegalArgumentException("此步骤不支持站位");
             var step=new Step(inner.kind(),0,inner.pos(),inner.powered(),"",value);
             step.pose();
             return step;
@@ -1274,6 +1310,11 @@ final class MachineRuntime {
                 java.util.UUID.fromString(a[2]);
                 for(int i=3;i<=5;i++)if(!(Math.abs(Double.parseDouble(a[i]))<4))throw new IllegalArgumentException("实体命中点无效");
                 yield new Step("entity",0,position(a[6]),false,"",value);
+            }
+            case "walk" -> {
+                if(split.length!=3||net.minecraft.resources.Identifier.tryParse(split[1])==null)
+                    throw new IllegalArgumentException("路径需要方块类型和坐标");
+                yield new Step("walk",0,position(split[2]),false,"",value);
             }
             case "button" -> new Step("button", 0, position(value.substring(7).strip()), false, "", value);
             case "lever" -> {

@@ -25,7 +25,33 @@ public final class MachineRecording {
     private int last=-1;
     private boolean overflow,precise;
     record Inlet(String method,String pos,String entityType,String stand,String look){}
-    record Result(String steps,Inlet inlet){}
+    record Result(String steps,Inlet inlet,Map<String,String> station){}
+    private StationTrace station;
+    private boolean tracePath;
+    private BlockPos lastFoot;
+    private Direction heading;
+    private boolean wasTrigger;
+    private void track(){
+        if(!tracePath||overflow||!owner.onGround()||(!sample.isEmpty()&&inlet==null))return;
+        var foot=owner.blockPosition();
+        if(foot.equals(lastFoot))return;
+        var state=owner.level().getBlockState(foot);
+        boolean trigger=state.getBlock() instanceof BasePressurePlateBlock||state.getBlock() instanceof TripWireBlock;
+        if(lastFoot!=null && lastFoot.distSqr(foot)>9){error="路径出现跳跃或传送，请分段录制";return;}
+        Direction dir=lastFoot==null?null:Direction.getApproximateNearest(foot.getX()-lastFoot.getX(),foot.getY()-lastFoot.getY(),foot.getZ()-lastFoot.getZ());
+        if(lastFoot==null||trigger||wasTrigger||dir!=heading||foot.getY()!=lastFoot.getY()){
+            if(lastFoot!=null&&heading!=null&&dir!=heading&&!wasTrigger)waypoint(lastFoot);
+            waypoint(foot);
+        }
+        lastFoot=foot.immutable();heading=dir;wasTrigger=trigger;
+    }
+    private void waypoint(BlockPos p){
+        String line="walk "+WorldAccess.id(owner.level().getBlockState(p))+" "+Warehouse.xyz(p);
+        if(!steps.isEmpty()&&steps.getLast().equals(line))return;
+        if(steps.size()>=24){overflow=true;return;}
+        steps.add(line);
+        last=owner.level().getServer().getTickCount();
+    }
     private Inlet inlet,candidate;
     private ItemStack sample=ItemStack.EMPTY;
     private AbstractContainerMenu menu;
@@ -45,6 +71,7 @@ public final class MachineRecording {
     }
     public static void clicked(Player player,AbstractContainerMenu menu,boolean after){
         var r=current;
+        if(r!=null&&r.station!=null&&player==r.owner&&r.active(r.owner)){r.station.click(menu,after);return;}
         if(r==null||player!=r.owner||r.menu!=menu||r.sample.isEmpty()||!r.active(r.owner)||r.candidate==null)return;
         var slot=player.getInventory().getItem(8);
         int count=r.same(slot)?slot.getCount():0;
@@ -104,6 +131,10 @@ public final class MachineRecording {
         if(sample)current.sample=player.getInventory().getItem(8).copy();
         current.hint();
     }
+    static void mode(boolean path,boolean station){
+        current.tracePath=path;
+        if(station)current.station=new StationTrace(current.owner);
+    }
     static Result finish(ServerPlayer player){
         var session=current;
         current=null;
@@ -114,12 +145,14 @@ public final class MachineRecording {
         if(session.overflow)throw new IllegalStateException("超过 24 步，原流程已保留，请缩短录制");
         if(!session.error.isEmpty())throw new IllegalStateException(session.error);
         if(!session.sample.isEmpty()&&session.inlet==null)throw new IllegalStateException("未确认第 9 格样例的去向，原设置已保留");
-        return new Result(String.join("\n",session.steps),session.inlet);
+        return new Result(String.join("\n",session.steps),session.inlet,
+                session.station==null?Map.of():session.station.finish());
     }
     static void tick(MinecraftServer server){
         var r=current;
         if(r==null)return;
         if(!r.active(r.owner)||r.owner.isRemoved()){current=null;return;}
+        r.track();
         if(server.getTickCount()%20==0)r.hint();
     }
     static void clear(){current=null;}
@@ -127,9 +160,11 @@ public final class MachineRecording {
         return owner==p&&!p.level().getServer().isPublished()&&WorldAccess.dimension(p.level()).equals(dimension);
     }
     private void hint(){
+        if(station!=null){owner.sendOverlayMessage(Component.literal("合成站演示 · 已记录 "+station.inputs.size()+"/9 路，打开工作台和装盒位后 F8 结束"));return;}
         owner.sendOverlayMessage(Component.literal((sample.isEmpty()?"● 正在录制机器操作   ":inlet==null?"● 请存入快捷栏第 9 格样例   ":"● 入口已确认，演示后续动作   ")+(overflow?"超出步数":steps.size()+" 步")+"   F8 结束并编辑"));
     }
     private void add(String line){
+        if(station!=null)return;
         if(precise&&!line.startsWith("command ")){
             Vec3 pos=owner.position();
             line="pose "+pos.x+" "+pos.y+" "+pos.z+" "+owner.getYRot()+" "+owner.getXRot()+" "+owner.isShiftKeyDown()+" | "+line;
@@ -145,6 +180,7 @@ public final class MachineRecording {
         var r=current;
         if(r==null||!r.active(player))return;
         var world=player.level();var state=world.getBlockState(pos);
+        if(r.station!=null){r.station.open(pos);return;}
         if(world.getBlockEntity(pos) instanceof net.minecraft.world.Container){r.opened(pos,"");return;}
         if(state.isAir())return;
         String xyz=Warehouse.xyz(pos);
