@@ -10,6 +10,7 @@ import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
 
@@ -17,7 +18,7 @@ import net.minecraft.world.phys.BlockHitResult;
 @Environment(EnvType.CLIENT)
 public final class ControlScreen extends Screen {
     private static final String[] SECTIONS={"home","tasks","model","skills","machines","inventory","checks","projects","routes","body","tools","display"};
-    private static final String[] LABELS={"总览","任务","模型","本地技能","机器","库存","检查点","工程","路线地标","机器人","工具","显示"};
+    private static final String[] LABELS={"总览","任务","模型","本地技能","机器","库存","检查点","工程","路线地标","机器人背包","工具","显示"};
     private static final Item[] ICONS={Items.COMPASS,Items.WRITABLE_BOOK,Items.AMETHYST_SHARD,Items.KNOWLEDGE_BOOK,
             Items.PISTON,Items.BARREL,Items.COMPARATOR,Items.SCAFFOLDING,Items.MAP,Items.CHEST,Items.IRON_PICKAXE,Items.SPYGLASS};
     private static final int MINT=0xff83e3cb,INK=0xffeff6fa,SUB=0xffa3b9c7,EDGE=0xff314953,
@@ -30,6 +31,9 @@ public final class ControlScreen extends Screen {
     private final Map<String,String> edits=new HashMap<>();
     private final Map<String,Integer> pages=new HashMap<>();
     private JsonObject data;
+    private ControlService.Pack pack;
+    private int selectedSlot=-1;
+    private ItemStack chosenStack=ItemStack.EMPTY;
     private String section="home",page="",id="",titleText="",notice="",confirm="",search="",secret="";
     private String report="",returnPage="";
     private int x,y,w,h,side,cx,cw,space,at,revision,watch;
@@ -222,25 +226,33 @@ public final class ControlScreen extends Screen {
         if(server==null||mc.player==null){notice="请进入未公开的单人存档";return;}
         var uuid=mc.player.getUUID();String group=section;
         var payload=args.deepCopy();busy=true;
+        var expected=chosenStack.copy();
         server.execute(()->{
             try{
                 var p=server.getPlayerList().getPlayer(uuid);
                 if(p==null)throw new IllegalStateException("存档主人已离线");
                 var api=AICraft.instance.localPartner(p).console();
+                if(action.equals("bind"))api.checkSlot(payload.get("slot").getAsInt(),expected);
                 var result=api.act(p,action,payload);
+                var view=group.equals("body")?api.pack():null;
                 var snapshot=AICraft.instance.localPartner(p).console().snapshot(p,group);
                 mc.execute(()->{
                     busy=false;
                     if(mc.gui.screen()!=this||!section.equals(group))return;
                     boolean preview=action.equals("platformPreview")||action.equals("stationPreview")||action.equals("describe")||action.equals("skillCheck");
-                    if(!preview&&(!dirty||!action.equals("stop")))data=snapshot;
+                    if(!preview&&(!dirty||!action.equals("stop"))){
+                        data=snapshot;pack=view;
+                        if(pack==null||selectedSlot<0||!ItemStack.matches(chosenStack,pack.main().get(selectedSlot))){
+                            selectedSlot=-1;chosenStack=ItemStack.EMPTY;
+                        }
+                    }
                     run(()->{
                         if(!action.equals("read")&&!preview){
                             notice=action.equals("run")?"作业已提交，回执见聊天或任务动态":"已更新";
                             if(!action.equals("stop"))dirty=false;
                         }
                         if(after!=null){String message=notice;after.run();notice=message;}
-                        if(!result.isJsonNull())details(PRETTY.toJson(result));
+                        if(!result.isJsonNull())details(readable(result,0));
                         rebuildWidgets();
                     });
                 });
@@ -297,7 +309,7 @@ public final class ControlScreen extends Screen {
     @Override public boolean isPauseScreen(){return false;}
     @Override public void tick(){
         super.tick();
-        if(++watch%40==0&&dropdown.isEmpty()&&!(getFocused() instanceof EditBox)&&page.isEmpty()&&!busy&&!dirty&&Set.of("home","tasks","inventory").contains(section))load();
+        if(++watch%40==0&&dropdown.isEmpty()&&!(getFocused() instanceof EditBox)&&!busy&&!dirty&&((page.isEmpty()&&Set.of("home","tasks","inventory","body").contains(section))||(section.equals("body")&&page.equals("pocket"))))load();
     }
     private final class Tile extends Button {
         final String label;final int style,icon;Item item;
@@ -410,6 +422,34 @@ public final class ControlScreen extends Screen {
     private void submit(String name,Runnable fn){
         accept=fn;acceptLabel=name;
         row(primary(name,fn));
+    }
+    private String readable(JsonElement e,int level){
+        if(e==null||e.isJsonNull())return "无";
+        if(e.isJsonPrimitive())return e.getAsJsonPrimitive().isBoolean()?(e.getAsBoolean()?"是":"否"):e.getAsString();
+        String pad="  ".repeat(Math.min(6,level));
+        var lines=new StringJoiner("\n");
+        if(e.isJsonArray()){
+            var list=e.getAsJsonArray();
+            if(list.size()==0)return "无";
+            if(list.asList().stream().allMatch(JsonElement::isJsonPrimitive)){
+                var parts=new StringJoiner("  ");
+                for(var v:list)parts.add(readable(v,level+1));
+                return parts.toString();
+            }
+            for(var v:list)lines.add(pad+"• "+readable(v,level+1).stripLeading());
+        }else{
+            for(var entry:e.getAsJsonObject().entrySet()){
+                String label=switch(entry.getKey()){
+                    case "item"->"物品";case "count","amount"->"数量";case "pos","position"->"坐标";
+                    case "name"->"名称";case "dimension"->"维度";case "state"->"状态";case "description"->"说明";
+                    case "required"->"必填";case "optional"->"选填";case "slot"->"槽位";case "reason"->"原因";
+                    case "steps"->"步骤";case "properties"->"属性";case "inventory"->"库存";default->entry.getKey();
+                };
+                String value=readable(entry.getValue(),level+1);
+                lines.add(pad+label+(value.contains("\n")?"\n":"    ")+value);
+            }
+        }
+        return lines.length()==0?"无":lines.toString();
     }
     private void details(String text){
         report=text;returnPage=page;page="report";pages.remove(key());rebuildWidgets();
@@ -576,7 +616,7 @@ public final class ControlScreen extends Screen {
         link("模型   "+Model.label(),()->navigate("model"));
         row(action("技能 "+str("skillCount"),()->navigate("skills")),action("机器 "+obj("machineNames").size(),()->navigate("machines")),
             action("检查点 "+obj("checks").size(),()->navigate("checks")));
-        row(action("工程偏好与仓储",()->ProjectScreen.preferences(this)));
+        row(action("查看机器人背包",()->navigate("body")),action("工程偏好与仓储",()->ProjectScreen.preferences(this)));
         line("最近动态",MINT);
         var log=SessionFeed.snapshot().events();
         if(log.isEmpty())hint("选择任务页下达指令，或从工程页导入原理图。");
@@ -620,13 +660,19 @@ public final class ControlScreen extends Screen {
                 row(new Action((reply?"待回复":paused?"已暂停":"▶ 正在执行")+"    "+value(current,"instruction",""),paused||reply?4:1,()->go("task",k)));
                 String progress=reply?value(obj("questions"),k,"等待回复"):str("progress");
                 line(progress.isBlank()?state(status):progress,paused||reply?GOLD:MINT);
+                if(data.has("cooldownSeconds"))line("连续决策失败，约 "+str("cooldownSeconds")+" 秒后重新规划",GOLD);
+                if(!str("currentStage").isBlank())line("当前阶段    "+str("currentStage"),MINT);
+                if(!str("pendingTool").isBlank())hint("当前操作    "+SHORTCUTS.getOrDefault(str("pendingTool"),str("pendingLabel")));
                 if(data.has("taskMetrics")){
                     var stats=obj("taskMetrics");
                     hint("本地阶段 · 完成 "+value(stats,"goalsMet","0")+" · 受阻 "+value(stats,"goalsBlocked","0")+" · 已接收 "+value(stats,"goalsAccepted","0")+" · 获取子步骤 "+value(stats,"localSteps","0"));
                     hint("实际变化 "+value(stats,"effects","0")+" · 新观察 "+value(stats,"observations","0")+" · 等待 "+value(stats,"waits","0"));
                     hint("模型 "+value(stats,"requests","0")+" 次 · 等待 "+value(stats,"waitMs","0")+" ms · 操作 "+value(stats,"operations","0")+" · 异常 "+value(stats,"exceptions","0")+" · 待执行 "+str("nextOperations"));
                 }
-                if(data.has("remaining"))for(var e:obj("remaining").entrySet())hint("尚需 "+e.getKey()+" × "+e.getValue());
+                if(data.has("remaining"))for(var e:obj("remaining").entrySet()){
+                    var stack=AssemblyStation.stack(e.getKey());
+                    hint("尚需 "+(stack.isEmpty()?e.getKey():stack.getHoverName().getString())+" × "+e.getValue().getAsInt());
+                }
                 row(primary("＋ 新任务",()->go("compose","")),reply?action("回复",()->go("task",k)):
                     paused?action("继续",()->send("resume",args("id",k),null)):action("暂停",()->quick("stop")),
                     action("详情",()->go("task",k)),deleteTask(k,true));
@@ -765,9 +811,30 @@ public final class ControlScreen extends Screen {
         var old=count==0?new JsonObject():versions.get(revision-1).getAsJsonObject();
         titleText+="  /  "+(id.isEmpty()?"新建技能":id);
         if(page.equals("run")){
-            hint("执行 v"+revision+"   参数 "+old.get("params"));
-            multi("inputs","参数值 · JSON","{}",8192);
-            row(danger("执行此版本",()->tool("skills.run",args("id",id,"revision",revision,"inputs",parsed("inputs")))));return;
+            var params=old.getAsJsonObject("params");
+            line("执行 v"+revision+"   ·   "+(params.size()==0?"无需参数":params.size()+" 项参数"),MINT);
+            for(String key:params.keySet()){
+                String k="input_"+key;
+                switch(params.get(key).getAsString()){
+                    case "position" -> pickPosition(k,key+"   ·   坐标","",false);
+                    case "boolean" -> choose(k,key,"否","否","是");
+                    case "integer" -> field(k,key+"   ·   整数","");
+                    default -> field(k,key,"");
+                }
+            }
+            row(danger("执行此版本",()->{
+                JsonObject inputs=new JsonObject();
+                for(String key:params.keySet()){
+                    String k="input_"+key;
+                    switch(params.get(key).getAsString()){
+                        case "position" -> inputs.add(key,pos(k));
+                        case "boolean" -> inputs.addProperty(key,val(k).equals("是"));
+                        case "integer" -> inputs.addProperty(key,Integer.parseInt(val(k)));
+                        default -> inputs.addProperty(key,val(k));
+                    }
+                }
+                tool("skills.run",args("id",id,"revision",revision,"inputs",inputs));
+            }));return;
         }
         if(count==0)field("id","技能 ID","");
         else{
@@ -784,15 +851,20 @@ public final class ControlScreen extends Screen {
         field("description","技能说明",value(old,"description",""));
         row(primary("逐步编辑执行流程",()->{steps();stepList();}),action("检查参数与步骤",()->send("skillCheck",definition(),null)));
         multi("guide","操作指南与注意事项",value(old,"guide",""),5000);
-        multi("params","参数类型 · JSON 对象",count==0?"{}":PRETTY.toJson(old.get("params")),4096);
-        hint("支持 position、string、integer、boolean。无参数填 {}。");
-        multi("steps","执行步骤 · JSON 数组，最多 12 步",count==0?"[]":PRETTY.toJson(old.get("steps")),131072);
-        row(action("追加工具步骤",()->{
-            var list=JsonParser.parseString(val("steps")).getAsJsonArray();
-            list.add(args("tool","world.block","args",args("pos",args("$arg","target"))));
-            change("steps",PRETTY.toJson(list));rebuildWidgets();
-        }),action("工具索引",()->details(PRETTY.toJson(obj("tools")))));
-        hint("示例步骤引用 target，需要声明 position 参数。纯指南保留空数组 []。保存后需手动启用。");
+        edits.putIfAbsent("params",count==0?"{}":PRETTY.toJson(old.get("params")));
+        edits.putIfAbsent("steps",count==0?"[]":PRETTY.toJson(old.get("steps")));
+        options("高级编辑 · 参数定义与步骤源码");
+        if(advanced){
+            multi("params","参数类型 · JSON 对象",count==0?"{}":PRETTY.toJson(old.get("params")),4096);
+            hint("支持 position、string、integer、boolean。无参数填 {}。");
+            multi("steps","执行步骤 · JSON 数组，最多 12 步",count==0?"[]":PRETTY.toJson(old.get("steps")),131072);
+            row(action("追加工具步骤",()->{
+                var list=JsonParser.parseString(val("steps")).getAsJsonArray();
+                list.add(args("tool","world.block","args",args("pos",args("$arg","target"))));
+                change("steps",PRETTY.toJson(list));rebuildWidgets();
+            }),action("工具索引",()->details(readable(obj("tools"),0))));
+            hint("示例步骤引用 target，需要声明 position 参数。纯指南保留空数组 []。保存后需手动启用。");
+        }
         submit("校验并另存候选版本",()->{
             var form=args("id",id.isEmpty()?val("id"):id,"base",revision,"latest",count,"definition",definition());
             form.add("original",old);
@@ -839,7 +911,7 @@ public final class ControlScreen extends Screen {
             }),action("返回技能草稿",this::back));
             for(int i=0;i<list.size();i++){
                 int n=i;
-                link((i+1)+"    "+value(list.get(i).getAsJsonObject(),"tool","")+"    "+list.get(i).getAsJsonObject().get("args"),()->editStep(n));
+                link((i+1)+"    "+value(list.get(i).getAsJsonObject(),"tool","")+"    "+value(obj("stepTools"),value(list.get(i).getAsJsonObject(),"tool",""),""),()->editStep(n));
                 row(action("上移",()->moveStep(n,-1)),action("下移",()->moveStep(n,1)),
                     danger("删除第 "+(n+1)+" 步",()->{list.remove(n);change("steps",PRETTY.toJson(list));stepList();}));
             }
@@ -935,11 +1007,12 @@ public final class ControlScreen extends Screen {
         if(dropdown.equals("sources"))for(var k:obj("machines").keySet())if(!k.equals(id)&&!owners.contains(k))
             link(optionText("originChoice",k),()->{owners.add(k);change("sources",String.join(",",owners));dropdown="";rebuildWidgets();});
     }
-    private void itemField(String initial){
-        field("item","匹配物品",initial);
-        row(action("匹配名称或 ID  ▼",()->{dropdown=dropdown.equals("item")?"":"item";rebuildWidgets();}));
-        if (!dropdown.equals("item"))return;
-        var term=BoxedItems.term(val("item"));int found=0;
+    private void itemField(String initial){itemField("item",initial);}
+    private void itemField(String key,String initial){
+        field(key,"匹配物品",initial);
+        row(action("匹配名称或 ID  ▼",()->{dropdown=dropdown.equals(key)?"":key;rebuildWidgets();}));
+        if (!dropdown.equals(key))return;
+        var term=BoxedItems.term(val(key));int found=0;
         for(var it:net.minecraft.core.registries.BuiltInRegistries.ITEM){
             if(it==Items.AIR)continue;
             var stack=it.getDefaultInstance();String label=stack.getHoverName().getString();
@@ -948,7 +1021,7 @@ public final class ControlScreen extends Screen {
             if(++found>24){hint("结果超过 24 项，请输入更完整的名称后再次匹配。");break;}
             lines.add(new Line(21,top->{
                 var tile=new Tile(cx,top,cw-4,18,term.prefix()+label+"   "+code,3,-1,()->{
-                    change("item",term.prefix()+code);if(term.form().equals(BoxedItems.FULL))change("mode","满盒");
+                    change(key,key.equals("item")?term.prefix()+code:code);if(key.equals("item")&&term.form().equals(BoxedItems.FULL))change("mode","满盒");
                     dropdown="";rebuildWidgets();
                 });
                 tile.item=it;widget(tile);
@@ -1074,7 +1147,7 @@ public final class ControlScreen extends Screen {
                 if(entryIndex>=rows.size())hint("保存时自动合并双箱并匹配物品。空箱不绑定，杂箱会提示位置。");
                 else{
                 line("已绑定 "+(o.has("mapping")?o.getAsJsonObject("mapping").size():0)+" 个容器",MINT);
-                row(action("查看对应关系",()->details(PRETTY.toJson(o.get("mapping")))),action("更新对应并保存",()->{form.addProperty("classify",true);saveEntry(form);}));
+                row(action("查看对应关系",()->details(readable(o.get("mapping"),0))),action("更新对应并保存",()->{form.addProperty("classify",true);saveEntry(form);}));
                 hint("更新会清除空箱绑定。存在杂箱时不提交，日常取空保留原绑定。");
                 }
             }
@@ -1322,7 +1395,7 @@ public final class ControlScreen extends Screen {
         titleText+="  /  "+(id.isEmpty()?"新建":id);
         if(rule==null)field("id","检查点 ID","");
         else{
-            row(action("查看采样",()->details(PRETTY.toJson(readings.get(id)))),
+            row(action("查看采样",()->details(readable(readings.get(id),0))),
                     danger("删除检查点",()->execute("removeCheck",args("id",id))));
         }
         field("dimension","维度",value(rule,"dimension",dimension()));
@@ -1376,7 +1449,7 @@ public final class ControlScreen extends Screen {
         }else{
             for(var raw:data.getAsJsonArray("locations"))if(value(raw.getAsJsonObject(),"id","").equals(id)){
                 line(id,MINT);
-                row(primary("前往",()->tool("route.go",args("to",id))),action("添加路线",()->go("link",id)),action("查看档案",()->details(PRETTY.toJson(raw))));
+                row(primary("前往",()->tool("route.go",args("to",id))),action("添加路线",()->go("link",id)),action("查看档案",()->details(readable(raw,0))));
                 field("alias","添加别名","");
                 row(action("保存别名",()->tool("route.alias",args("to",id,"alias",val("alias")))));
                 hint("已有别名 "+raw.getAsJsonObject().get("aliases"));
@@ -1416,16 +1489,20 @@ public final class ControlScreen extends Screen {
             field("emeraldReserve","随身绿宝石保留数",value(o,"emeraldReserve","0"));
             String[] grades={"任意","一级","二级","三级"};
             choose("rocketGrade","烟花补给等级",grades[Integer.parseInt(value(o,"rocketGrade","0"))],grades);
-            hint("飞行使用无爆炸效果的 1–3 级烟花。自动进食从背包选择普通食物，补给食物可修改下方 ID。");
-            multi("levels","每行 · 物品 ID 最低 警告 目标 [区域名]",value(o,"levels",""),8000);
+            hint("飞行使用无爆炸效果的 1–3 级烟花。自动进食从背包选择普通食物，可在补给卡片中更换食物。");
+            supplyCards(value(o,"levels",""));
             hint("低于警告时在 32 格内顺路补充，低于最低时主动前往。请在机器区域中设置机器人补给。");
             field("stack","空盒堆叠 1–64",value(o,"stack","1"));
             field("emptyLimit","清理槽位阈值",value(o,"emptyLimit","4"));
             hint("机器人专用，与 Carpet 独立。达到槽位阈值后存至剩余一半。");
-            multi("protect","长期保留 · 物品 ID 以空格分隔",value(o,"protect",""),4000);
-            multi("junk","允许整理 · 物品 ID 以空格分隔",value(o,"junk",""),4000);
-            multi("names","自定义名称完全匹配 · 每行 名称=>存入区名 或 名称=>销毁",value(o,"names",""),4000);
-            hint("销毁不可撤销，仅针对机器人普通背包。绑定装备、受保护物品、当前工程材料和有内容的潜影盒不销毁。");
+            for(String k:List.of("protect","junk","names"))edits.putIfAbsent(k,value(o,k,""));
+            options("高级整理 · 保留、杂物和名称规则");
+            if(advanced){
+                multi("protect","长期保留 · 物品 ID 以空格分隔",value(o,"protect",""),4000);
+                multi("junk","允许整理 · 物品 ID 以空格分隔",value(o,"junk",""),4000);
+                multi("names","自定义名称完全匹配 · 每行 名称=>存入区名 或 名称=>销毁",value(o,"names",""),4000);
+                hint("销毁不可撤销，仅针对机器人普通背包。绑定装备、受保护物品、当前工程材料和有内容的潜影盒不销毁。");
+            }
             line("默认入库顺序",MINT);for(var path:data.getAsJsonArray("paths"))hint(path.getAsString());
             hint(str("coverage"));
             submit("保存补给规则",()->{
@@ -1434,39 +1511,211 @@ public final class ControlScreen extends Screen {
                 form.addProperty("emeralds",val("emeralds").equals("开"));
                 form.addProperty("rocketGrade",List.of(grades).indexOf(val("rocketGrade")));
                 form.addProperty("emeraldReserve",Integer.parseInt(val("emeraldReserve")));
-                for(String k:List.of("levels","names","stack","emptyLimit","protect","junk"))form.addProperty(k,val(k));
+                form.addProperty("levels",supplyText());
+                for(String k:List.of("names","stack","emptyLimit","protect","junk"))form.addProperty(k,val(k));
                 Runnable commit=()->execute("gear",form);
                 if(val("names").contains("销毁"))ask("确认启用精确名称销毁规则",commit);else commit.run();
             });return;
         }
-        row(primary("随身物资与杂物",()->go("gear","")),action("执行补给",()->tool("pack.service",new JsonObject())),action("拆出一个空盒",()->tool("pack.unbundle",new JsonObject())));
+        if(page.equals("pocket")){
+            titleText+="  /  随身扩容";
+            if(pack==null){line("机器人已离线",SUB);return;}
+            row(action(flag("portable")?"自动扩容已开启 · 点击关闭":"自动扩容已关闭 · 点击开启",
+                    ()->send("portable",args("enabled",!flag("portable")),null)));
+            for(String type:List.of("shulker","ender")){
+                String name=type.equals("shulker")?"潜影盒":"末影箱";
+                var state=obj("storage").getAsJsonObject(type);
+                String mode=value(state,"state","");
+                var slots=type.equals("shulker")?pack.box():pack.ender();
+                line(name+"    "+switch(mode){
+                    case "ready"->"可用 "+value(state,"availableSlots","0")+" / 27 格";
+                    case "conflict"->"存在重复绑定标记";
+                    case "missing"->"已绑定的物品不在背包";
+                    default->"未绑定 · 在背包点选物品";
+                },slots.isEmpty()?SUB:MINT);
+                if(!slots.isEmpty())grid(slots,0,27,false);
+                if(mode.equals("ready"))row(danger("解除"+name+"绑定",()->send("release",args("id",type),null)));
+            }
+            return;
+        }
+        if(pack!=null){
+            line("生命 "+Math.ceil(pack.health()*10)/10+"    饱食 "+pack.food()+"/20    空槽 "+
+                    pack.main().stream().filter(ItemStack::isEmpty).count()+"/36    "+pack.position(),MINT);
+            grid(pack.equipment(),0,5,false);
+            grid(pack.main(),9,27,true);
+            grid(pack.main(),0,9,true);
+            if(selectedSlot>=0){
+                var st=pack.main().get(selectedSlot);
+                String kind=pack.cargo().contains(selectedSlot)?"任务占用":PortableStorage.reserved(st)?"已绑定":selectedSlot==pack.selected()?"当前手持":"";
+                line((selectedSlot<9?"快捷栏 "+(selectedSlot+1):"背包 "+(selectedSlot-8))+"    "+st.getHoverName().getString()+" ×"+st.getCount()
+                        +(st.isDamageableItem()?"    耐久 "+(st.getMaxDamage()-st.getDamageValue())+"/"+st.getMaxDamage():"")+"   "+kind,GOLD);
+                if(st.getCount()==1&&!pack.cargo().contains(selectedSlot)&&!PortableStorage.reserved(st)
+                        &&(BoxedItems.shulker(st)||st.is(Items.ENDER_CHEST))){
+                    String type=st.is(Items.ENDER_CHEST)?"ender":"shulker";
+                    if("unbound".equals(value(obj("storage").getAsJsonObject(type),"state","")))
+                        row(primary("将选中物品绑定为随身扩容",()->send("bind",args("id",type,"slot",selectedSlot),null)));
+                }
+            }else line("悬停查看物品  ·  点选查看详情或绑定扩容  ·  金色为任务占用",SUB);
+            row(primary("随身扩容",()->go("pocket","")),action("立即刷新",this::load));
+        }else row(primary("召唤机器人",()->quick("spawn")));
+        row(primary("补给与杂物",()->go("gear","")),action("执行补给",()->tool("pack.service",new JsonObject())),action("拆出空盒",()->tool("pack.unbundle",new JsonObject())));
         row(action("名称与皮肤   ·   "+(str("nickname").isBlank()?"默认":str("nickname")),()->go("appearance","")));
         hint(str("service"));
-        line(flag("online")?"机器人已在线":"机器人离线",MINT);
-        row(primary("召唤",()->quick("spawn")),danger("收回",()->quick("dismiss")));
-        if(flag("online"))row(action("角色与背包",()->details(PRETTY.toJson(data.get("body")))),action("扩容详情",()->details(PRETTY.toJson(data.get("storage")))));
-        row(action("随身扩容   "+(flag("portable")?"已开启":"已关闭"),()->execute("portable",args("enabled",!flag("portable")))));
-        field("slot","背包槽位","0");
-        hint("填机器人背包的槽位编号 0 至 35。绑定前请核对扩容装备。");
-        for(String type:List.of("shulker","ender")){
-            String name=type.equals("shulker")?"潜影盒":"末影箱";
-            row(action("绑定"+name,()->execute("bind",args("id",type,"slot",Integer.parseInt(val("slot"))))),
-                danger("解绑"+name,()->execute("release",args("id",type))));
+        if(pack!=null)row(danger("收回机器人",()->quick("dismiss")));
+    }
+    private void grid(List<ItemStack> slots,int start,int count,boolean main){
+        int size=Math.clamp((cw-5)/9,18,27);
+        String[] worn={"头","胸","腿","脚","副"};
+        int columns=Math.min(9,Math.max(1,(cw-4)/size));
+        lines.add(new Line(((count+columns-1)/columns)*size+4,top->{
+            for(int i=0;i<count;i++){
+                int slot=start+i;
+                var stack=slots.get(slot);
+                boolean gear=slots==pack.equipment();
+                String empty=gear?worn[slot]:main&&slot<9?""+(slot+1):"";
+                int border=main&&pack.cargo().contains(slot)?GOLD:main&&selectedSlot==slot?MINT:main&&pack.selected()==slot?INK:EDGE;
+                var cell=new Button(cx+i%columns*size,top+i/columns*size,size-1,size-1,
+                        stack.isEmpty()?Component.literal(empty):stack.getHoverName(),button->{
+                    if(busy||!main)return;
+                    selectedSlot=stack.isEmpty()||selectedSlot==slot?-1:slot;
+                    chosenStack=selectedSlot<0?ItemStack.EMPTY:stack.copy();
+                    notice="";rebuildWidgets();
+                },supplier->supplier.get()){
+                    @Override protected void extractContents(GuiGraphicsExtractor g,int mx,int my,float dt){
+                        int x=getX(),y=getY(),n=getWidth(),pad=(n-16)/2;
+                        g.fill(x,y,x+n,y+n,isHoveredOrFocused()?MINT:border);
+                        g.fill(x+1,y+1,x+n-1,y+n-1,isHoveredOrFocused()?0xff365464:gear?0xff203f46:0xff192f3a);
+                        if(stack.isEmpty())g.centeredText(font,Component.literal(empty),x+n/2,y+(n-8)/2,SUB);
+                        else{
+                            g.item(stack,x+pad,y+pad);g.itemDecorations(font,stack,x+pad,y+pad);
+                            if(mx>=x&&mx<x+n&&my>=y&&my<y+n)g.setTooltipForNextFrame(font,stack,mx,my);
+                        }
+                    }
+                };
+                widget(cell);
+            }
+        }));
+    }
+    private static final List<String> SUPPLY_KEYS=List.of("item","min","warn","target","zone");
+    private void supplyCards(String initial){
+        if(!edits.containsKey("$rows")){
+            int n=0;
+            for(String line:initial.lines().toList()){
+                if(line.isBlank())continue;
+                String[] a=line.strip().split("\\s+",5);
+                for(int i=0;i<a.length;i++)edits.put("s"+n+SUPPLY_KEYS.get(i),a[i]);
+                n++;
+            }
+            edits.put("$rows",String.valueOf(n));
         }
+        int count=Integer.parseInt(val("$rows"));
+        line("随身补给    ·    最低 / 警告 / 补至",MINT);
+        for(int n=0;n<count;n++){
+            String k="s"+n;
+            if(!val(k+"removed").isEmpty())continue;
+            String code=val(k+"item");
+            var identifier=net.minecraft.resources.Identifier.tryParse(code);
+            var it=identifier==null?Items.AIR:net.minecraft.core.registries.BuiltInRegistries.ITEM.getOptional(identifier).orElse(Items.AIR);
+            String name=it==Items.AIR?(code.isBlank()?"新物品":code):it.getDefaultInstance().getHoverName().getString();
+            boolean open=k.equals(val("$open"));
+            String text=name+"    "+val(k+"min")+" / "+val(k+"warn")+" / "+val(k+"target")+"   "+(open?"▲":"▼");
+            lines.add(new Line(21,top->{
+                var tile=new Tile(cx,top,cw-4,18,text,open?1:3,-1,()->{
+                    edits.put("$open",open?"":k);dropdown="";rebuildWidgets();
+                });
+                tile.item=it;widget(tile);
+            }));
+            if(!open)continue;
+            itemField(k+"item",code);
+            field(k+"min","最低数量","1");
+            field(k+"warn","警告数量","2");
+            field(k+"target","补至数量","3");
+            field(k+"zone","指定补给区域名 · 可留空","");
+            row(danger("移除此项",()->{change(k+"removed","yes");dropdown="";rebuildWidgets();}));
+        }
+        row(action("＋ 添加补给物品",()->{
+            change("$rows",String.valueOf(count+1));edits.put("$open","s"+count);
+            dropdown="";rebuildWidgets();
+        }));
+    }
+    private String supplyText(){
+        var result=new StringBuilder();
+        for(int n=0;n<Integer.parseInt(val("$rows"));n++){
+            String k="s"+n;
+            if(!val(k+"removed").isEmpty())continue;
+            if(val(k+"item").isBlank())throw new IllegalArgumentException("请先选择补给物品");
+            for(String suffix:SUPPLY_KEYS){
+                String v=val(k+suffix);
+                if(!suffix.equals("zone")&&(v.isBlank()||v.matches(".*\\s+.*")))throw new IllegalArgumentException("请检查补给物品和数量");
+                if(!v.isEmpty())result.append(v).append(' ');
+            }
+            result.append('\n');
+        }
+        return result.toString().strip();
+    }
+    private static final Map<String,String> SHORTCUTS=Map.of(
+            "resource.gather","采集资源","world.goto","移动到目标","world.block","检查方块",
+            "world.excavate","阶梯掘进","inventory.inspect","检查容器","body.status","查看身体状态",
+            "body.wait","原地等待","pack.give","交付给玩家","pack.drop","丢出物品");
+    private void quickTool(){
+        String label=SHORTCUTS.get(id);
+        switch(id){
+            case "resource.gather","pack.give","pack.drop" -> {
+                itemField("supplyItem","");
+                field("quantity",id.equals("resource.gather")?"采集数 1–256":"数量","1");
+            }
+            case "body.wait" -> field("seconds","等待秒数","5");
+            case "body.status" -> {}
+            default -> {
+                pickPosition("pos",id.equals("inventory.inspect")?"留空查背包":"目标坐标","",false);
+                if(id.equals("world.goto"))choose("walkMode","到达方式","靠近","靠近","精确站位","站到上方","可交互");
+                if(id.equals("world.excavate")){
+                    field("radius","水平偏差","16");field("maxDig","最多采挖","384");
+                }
+            }
+        }
+        row(danger(label,()->{
+            var request=new JsonObject();
+            switch(id){
+                case "resource.gather","pack.give","pack.drop" -> {
+                    request.addProperty("item",val("supplyItem"));
+                    request.addProperty(id.equals("resource.gather")?"target":"amount",Integer.parseInt(val("quantity")));
+                }
+                case "body.wait" -> request.addProperty("seconds",Integer.parseInt(val("seconds")));
+                case "body.status" -> {}
+                default -> {
+                    if(!id.equals("inventory.inspect")||!val("pos").isBlank())request.add("pos",pos("pos"));
+                    if(id.equals("world.goto"))request.addProperty("mode",switch(val("walkMode")){
+                        case "精确站位"->"feet";case "站到上方"->"top";case "可交互"->"touch";default->"near";
+                    });
+                    if(id.equals("world.excavate")){
+                        request.addProperty("radius",Integer.parseInt(val("radius")));
+                        request.addProperty("maxDig",Integer.parseInt(val("maxDig")));
+                    }
+                }
+            }
+            if(id.equals("pack.drop")||id.equals("world.excavate"))ask("确认"+label,()->tool(id,request));
+            else tool(id,request);
+        }));
     }
     private void tools(){
         if(page.isEmpty()){
             row(action("查询物品术语",()->go("terms","")));
             searchBar();
             for(String k:obj("tools").keySet()){
-                String label=k+"   "+value(obj("tools"),k,"");
-                if(match(label))link(label,()->go("tool",k));
+                String label=SHORTCUTS.getOrDefault(k,k)+"   "+value(obj("tools"),k,"");
+                if(match(label+" "+k))link(label,()->go("tool",k));
             }
         }else if(page.equals("terms")){
             field("query","关键词","");
             row(primary("发送到聊天栏",()->execute("terms",args("text",val("query")))));
         }else{
-            titleText+="  /  "+id;
+            titleText+="  /  "+SHORTCUTS.getOrDefault(id,id);
+            if(SHORTCUTS.containsKey(id)){
+                quickTool();
+                options("高级参数与说明");
+                if(!advanced)return;
+            }
             hint(value(obj("tools"),id,""));
             row(action("查看参数要求",()->show("describe")));
             multi("args","工具参数 · JSON 对象","{}",65536);

@@ -40,6 +40,9 @@ final class CacheUsage {
         if(w==null)g.add("cacheWindow",w=new JsonArray());
         w.add(AICraft.JSON.toJsonTree(List.of(hit.longValue(),input.longValue())));
         while(w.size()>12)w.remove(0);
+        long recent=0,total=0;
+        for(var sample:w){var pair=sample.getAsJsonArray();recent+=pair.get(0).getAsLong();total+=pair.get(1).getAsLong();}
+        data.put("windowCachePercent",Math.round(10000.0*recent/total)/100.0);
         data.put("cacheWarm",warm(g));
         data.put("uncachedInputTokens",input.longValue()-hit.longValue());
     }

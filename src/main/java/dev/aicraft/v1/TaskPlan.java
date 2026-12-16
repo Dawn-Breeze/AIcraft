@@ -9,7 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 /** The real goal and verified quantities survive planning rounds. Never repeat an unacknowledged write. */
 final class TaskPlan {
     static final String FIELD="objective", QUEUE="nextOperations";
-    private static final Set<String> CHAINABLE=Set.of("facility.recover","body.status","pack.equip","world.use_item","world.entities","body.wait","world.traverse","inventory.move","body.set_spawn","inventory.inspect","pack.count","craft.plan","craft.execute",
+    private static final Set<String> CHAINABLE=Set.of("world.excavate","pack.clean","build.place_on","facility.recover","body.status","pack.equip","world.use_item","world.entities","body.wait","world.traverse","inventory.move","body.set_spawn","inventory.inspect","pack.count","craft.plan","craft.execute",
             "inventory.put","inventory.take","world.goto","world.collect","world.find","world.block","route.go",
             ResourceGoal.TOOL,"world.act","world.sweep","mine.prospect","logistics.fetch","machine.withdraw","machine.deposit","inventory.wait_processing","inventory.wait_item","trade.buy","items.obtain");
     static JsonObject declaration(JsonObject decision,JsonObject goal,ServerPlayer actor){

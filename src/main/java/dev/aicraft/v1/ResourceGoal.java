@@ -16,6 +16,7 @@ final class ResourceGoal {
         if(!item.startsWith("minecraft:"))return item;
         String name=item.substring(10);
         return "minecraft:"+switch(name){
+            case "flint" -> "gravel";
             case "cobblestone" -> "stone";
             case "cobbled_deepslate" -> "deepslate";
             case "quartz" -> "nether_quartz_ore";
@@ -31,7 +32,7 @@ final class ResourceGoal {
     static boolean requiresSilk(String block){
         return block.endsWith("_ore")||Set.of("minecraft:stone","minecraft:deepslate","minecraft:grass_block",
                 "minecraft:mycelium","minecraft:ice","minecraft:packed_ice","minecraft:blue_ice",
-                "minecraft:glowstone","minecraft:sea_lantern","minecraft:glass","minecraft:gravel",
+                "minecraft:glowstone","minecraft:sea_lantern","minecraft:glass",
                 "minecraft:clay","minecraft:bookshelf","minecraft:snow_block","minecraft:gilded_blackstone",
                 "minecraft:amethyst_cluster","minecraft:ender_chest","minecraft:podzol").contains(block)
                 ||block.endsWith("_glass")||block.endsWith("_glass_pane")||block.endsWith("_coral_block");

@@ -27,6 +27,28 @@ final class BlockWork implements Work {
     private final Map<String, String> desired;
     private final String supportBlock, placedBlock;
     private BlockState before;
+    private HandInventory.Temporary swap;
+    private UseEvidence pending;
+    private Map<String,Object> pendingEvidence;
+    private int waitTicks;
+    private InteractionHand useHand;
+    private net.minecraft.world.item.ItemStack useStack;
+    private Receipt observeUse(){
+        var state=WorldAccess.state(world,target);
+        pendingEvidence.put("observedTicks",++waitTicks);
+        if(actor.level()!=world||state==null)return Receipt.partial("EFFECT_UNCONFIRMED",pendingEvidence);
+        boolean confirmed=pending.confirm(pendingEvidence);
+        if(actor.isUsingItem()&&actor.getUsedItemHand()==useHand&&waitTicks<100)return null;
+        boolean changed=!net.minecraft.world.item.ItemStack.matches(useStack,actor.getItemInHand(useHand));
+        pendingEvidence.put("stackChanged",changed);
+        if(confirmed||changed){
+            pendingEvidence.put("interactionConfirmed",true);
+            pendingEvidence.put("heldAfter",actor.getItemInHand(useHand).getCount());
+            pendingEvidence.put("after",state.toString());
+            return Receipt.verified(pendingEvidence);
+        }
+        return waitTicks<6?null:Receipt.partial("EFFECT_UNCONFIRMED",pendingEvidence);
+    }
 
     BlockWork(RobotBody body, BlockPos target, Operation operation, Direction face, String expected, String item) {
         this(body, target, operation, face, expected, item, Map.of());
@@ -54,6 +76,7 @@ final class BlockWork implements Work {
     }
 
     @Override public Receipt tick() {
+        if(pending!=null)return observeUse();
         var state = WorldAccess.state(world, target);
         if (state == null || actor.level() != world) return Receipt.blocked("TARGET_UNAVAILABLE");
         if (MachineAccess.protectedAt(world,target)||WorldGuard.circuit(state)
@@ -70,9 +93,8 @@ final class BlockWork implements Work {
         if (!world.mayInteract(actor, clicked) || !world.mayInteract(actor, target)) return Receipt.blocked("ACTION_DENIED", evidence(state));
         if(operation==Operation.USE && item!=null && !item.equals(WorldAccess.item(actor.getMainHandItem()))
                 && !item.equals(WorldAccess.item(actor.getOffhandItem()))){
-            try(var swap=new HandInventory.Temporary(body,item)){
-                return swap.ready()?apply(InteractionHand.MAIN_HAND,state):Receipt.blocked("ITEM_NOT_HELD",evidence(state));
-            }
+            swap=new HandInventory.Temporary(body,item);
+            return swap.ready()?apply(InteractionHand.MAIN_HAND,state):Receipt.blocked("ITEM_NOT_HELD",evidence(state));
         }
         return apply(heldHand(),state);
     }
@@ -119,6 +141,7 @@ final class BlockWork implements Work {
                     if(other==null||!other.isAir()||!world.mayInteract(actor,head)||!WorldGuard.risk(world,head).isEmpty())return Receipt.blocked("BED_HEAD_UNSAFE");
                 }
             }
+            var trace=operation==Operation.USE?new UseEvidence(actor,original):null;
             var result = RobotBody.use(actor, hit, hand);
             var after = WorldAccess.state(world, target);
             int remaining = actor.getItemInHand(hand).getCount();
@@ -149,8 +172,14 @@ final class BlockWork implements Work {
                 evidence.put("spawn",Perception.spawn(actor));
                 if(actor.isSleeping())actor.stopSleepInBed(true,true);
             }
-            boolean verified=result.consumesAction() && (after!=null && after!=before || opened || stackChanged || changed || Adventure.bound(actor,target,state));
-            return verified ? Receipt.verified(evidence) : Receipt.blocked("EFFECT_UNCONFIRMED", evidence);
+            boolean triggered=trace!=null&&trace.confirm(evidence);
+            if(!result.consumesAction()&&!triggered&&!opened&&!stackChanged&&!changed&&after==before)
+                return Receipt.blocked("INTERACTION_REFUSED",evidence);
+            boolean verified=result.consumesAction() && (after!=null && after!=before || opened || stackChanged || changed || triggered || Adventure.bound(actor,target,state));
+            if(verified&&!actor.isUsingItem())return Receipt.verified(evidence);
+            if(!result.consumesAction())return Receipt.partial("EFFECT_UNCONFIRMED",evidence);
+            pending=trace;pendingEvidence=evidence;useHand=hand;useStack=original;
+            return null;
         } finally {
             actor.setShiftKeyDown(wasSneaking);
             if (oriented()) {
@@ -225,7 +254,11 @@ final class BlockWork implements Work {
         return result;
     }
 
-    @Override public void cancel() { navigate.cancel(); }
+    @Override public void cancel() {
+        if(pending!=null&&actor.isUsingItem()&&actor.getUsedItemHand()==useHand)actor.stopUsingItem();
+        if(swap!=null){swap.close();swap=null;}
+        navigate.cancel();
+    }
     @Override public boolean yieldForDefense() { return navigate.yieldForDefense(); }
     @Override public java.util.List<java.util.List<Integer>> recoveryTargets() {
         return operation == Operation.PLACE ? java.util.List.of(WorldAccess.coords(target),WorldAccess.coords(clicked))

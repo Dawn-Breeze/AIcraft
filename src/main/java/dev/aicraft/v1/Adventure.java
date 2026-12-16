@@ -17,7 +17,7 @@ import net.minecraft.world.phys.Vec3;
 /** Single vanilla interactions with a bounded observation interval. */
 final class Adventure {
     static void register(Tools tools){
-        tools.register("world.use_item","使用背包物品一次；hand=main|off，look 可选朝向坐标。返回手持变化和附近新实体的可观察位置、速度。桶需显式 look。","item","hand look",Use::new);
+        tools.register("world.use_item","使用背包物品一次；hand=main|off，look 可选朝向坐标。返回手持变化和附近新实体的可观察位置、速度。桶需显式 look。鱼竿对水面使用 waitForCatch=true 可在原地等待上钩、收线、核实入包。","item","hand look waitForCatch",Use::new);
         tools.register("world.traverse","用背包普通实心材料安全搭桥或垫柱，direction=north|south|east|west|up，steps=1..8。","direction steps","",SafePlacement::new);
         tools.register("body.set_spawn","走近并使用主世界床或有能量的下界重生锚，核对实际重生绑定。","pos","",(b,a)->new Open(b,a,true));
         tools.register("world.open_loot","在保护区外真实开启带未生成战利品表的天然容器方块，成功后用 inventory.inspect 核对。","pos","",(b,a)->new Open(b,a,false));
@@ -90,8 +90,52 @@ final class Adventure {
         final RobotBody body;final ServerPlayer actor;final String id;final InteractionHand hand;final BlockPos look;
         final Set<UUID> existing=new HashSet<>();final Map<String,Object> evidence=new LinkedHashMap<>();
         HandInventory.Temporary swap;ItemStack before;int ticks;boolean continuous;
+        UseEvidence trace;
+        final boolean fish;
+        net.minecraft.world.entity.projectile.FishingHook previous,cast;
+        Map<String,Integer> inventory;
+        final Set<String> catchItems=new HashSet<>();
+        int reeled=-1;
+        boolean caught;
+        private boolean owns(net.minecraft.world.entity.projectile.FishingHook hook){
+            return hook!=null&&hook.isAlive()&&hook.getPlayerOwner()==actor;
+        }
+        private Receipt fishTick(){
+            if(reeled>=0){
+                var delta=new LinkedHashMap<String,Integer>();
+                Progress.inventory(actor).forEach((k,v)->{
+                    int n=v-inventory.getOrDefault(k,0);
+                    if(n>0)delta.put(k,n);
+                });
+                if(ticks-reeled<24)return null;
+                delta.keySet().retainAll(catchItems);
+                evidence.put("inventoryIncrease",delta);
+                return caught&&!delta.isEmpty()?Receipt.verified(evidence):Receipt.partial(caught?"CATCH_NOT_IN_PACK":"FISHING_TIMEOUT",evidence);
+            }
+            if(!owns(cast)||actor.fishing!=cast||!actor.getItemInHand(hand).is(Items.FISHING_ROD))
+                return Receipt.partial("CAST_LOST",evidence);
+            if(cast.getHookedIn()!=null)return Receipt.partial("HOOK_ATTACHED_TO_ENTITY",evidence);
+            caught=((dev.aicraft.v1.mixin.HookState)cast).aicraft$nibble()>0;
+            if(!caught && ticks<900 && (ticks<65 || cast.isInWater()))return null;
+            inventory=Progress.inventory(actor);
+            var area=cast.getBoundingBox().inflate(2);
+            var oldDrops=new HashSet<UUID>();
+            for(var drop:actor.level().getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,area))oldDrops.add(drop.getUUID());
+            var used=actor.gameMode.useItem(actor,actor.level(),actor.getItemInHand(hand),hand);
+            if(!used.consumesAction()||actor.fishing==cast)return Receipt.partial("REEL_FAILED",evidence);
+            // Only drops created by this synchronous reel are candidates for pickup.
+            for(var drop:actor.level().getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,area))
+                if(!oldDrops.contains(drop.getUUID()))catchItems.add(WorldAccess.item(drop.getItem()));
+            evidence.put("catchItems",catchItems);
+            reeled=ticks;
+            evidence.put("bite",caught);evidence.put("reeled",true);
+            return null;
+        }
         Use(RobotBody b,JsonObject a){
-            body=b;actor=b.player();id=Tools.optionalId(a,"item");look=a.has("look")?Tools.position(a,"look"):null;
+            body=b;actor=b.player();id=Tools.optionalId(a,"item");
+            fish=a.has("waitForCatch")&&Tools.bool(a,"waitForCatch");
+            if(fish&&!"minecraft:fishing_rod".equals(id))throw new IllegalArgumentException("WAIT_REQUIRES_ROD");
+            look=a.has("look")?Tools.position(a,"look"):null;
             hand=switch(Warehouse.get(a,"hand","main")){
                 case "main"->InteractionHand.MAIN_HAND;case "off"->InteractionHand.OFF_HAND;
                 default->throw new IllegalArgumentException("EXPECTED_MAIN_OR_OFF");};
@@ -114,14 +158,34 @@ final class Adventure {
                     if(!hit.getBlockPos().equals(look)||hit.getType()!=net.minecraft.world.phys.HitResult.Type.BLOCK||!WorldGuard.risk(actor.level(),look).isEmpty()
                             ||!safeUse(actor,look,actor.level().getBlockState(look),look.relative(hit.getDirection()),held))return Receipt.blocked("UNSAFE_BUCKET_CONTACT");
                 }
-                before=held.copy();nearby().forEach(e->existing.add(e.getUUID()));
+                previous=actor.fishing;
+                if(held.is(Items.FISHING_ROD) && previous!=null && previous.getHookedIn()!=null)
+                    return Receipt.blocked("HOOK_ATTACHED_TO_ENTITY");
+                if(fish&&(previous!=null||look==null||!actor.onGround()||actor.isInWater()))
+                    return Receipt.blocked("NEED_DRY_STANCE_AND_CAST_TARGET");
+                before=held.copy();trace=new UseEvidence(actor,before);nearby().forEach(e->existing.add(e.getUUID()));
                 evidence.put("before",ItemFacts.stack(actor.level(),before));
                 var used=actor.gameMode.useItem(actor,actor.level(),held,hand);
                 continuous=actor.isUsingItem();evidence.put("accepted",used.consumesAction());
                 if(!used.consumesAction()&&!continuous)return Receipt.blocked("ITEM_USE_REFUSED",evidence);
                 return null;
             }
-            if(++ticks>100)return Receipt.partial("EFFECT_UNCONFIRMED",evidence);
+            ticks++;
+            if(before.is(Items.FISHING_ROD)){
+                if(cast!=null)return fishTick();
+                if(previous==null&&owns(actor.fishing)){
+                    cast=actor.fishing;
+                    evidence.put("cast",cast.getUUID().toString());
+                    if(fish)return null;
+                    // A cast-only action must keep the rod equipped until the caller reels in.
+                    swap=null;
+                    return Receipt.verified(evidence);
+                }
+                if(previous!=null&&actor.fishing==null&&!previous.isAlive()){
+                    evidence.put("reeled",true);return Receipt.verified(evidence);
+                }
+            }
+            if(ticks>100)return Receipt.partial("EFFECT_UNCONFIRMED",evidence);
             if(continuous && actor.isUsingItem())return null;
             var after=actor.getItemInHand(hand);
             evidence.put("after",after.isEmpty()?Map.of("count",0):ItemFacts.stack(actor.level(),after));
@@ -133,8 +197,11 @@ final class Adventure {
                 if(entities.size()==8)break;
             }
             evidence.put("newNearby",entities);
-            return !ItemStack.matches(before,after)?Receipt.verified(evidence):Receipt.partial("EFFECT_UNCONFIRMED",evidence);
+            if(trace.confirm(evidence)||!ItemStack.matches(before,after))return Receipt.verified(evidence);
+            // A delayed interaction may not consume an item on its first tick.
+            return ticks<6?null:Receipt.partial("EFFECT_UNCONFIRMED",evidence);
         }
+        public boolean yieldForDefense(){return fish&&cast!=null&&reeled<0;}
         public void cancel(){
             if(continuous&&actor.isUsingItem())actor.stopUsingItem();
             if(swap!=null)swap.close();

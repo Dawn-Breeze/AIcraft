@@ -85,6 +85,8 @@ final class Tools {
                 "item", "count radius", GroundCollection::new);
         register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）默认0，默认按需使用随身烟花，可用 maxRockets 或 allowElytra 限制。near 可用 radius 1..4、vertical 0..3。",
                 "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
+        register("world.excavate","按安全楼梯连续掘进至指定高度。pos 为目标脚位，radius 为允许的水平偏差 0–48，默认 16，maxDig 默认 384。仅在允许采挖天然地形时使用。",
+                "pos","radius maxDig",SafeExcavation::tunnel);
         register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
                 "pos op", "face block item tool toolMode facing properties temporary", Tools::act);
         register("inventory.inspect", "查看指定容器槽位，省略目标时查看自己的背包和装备。传 pos 或 entity 时会先走到可交互距离内。工作站同时返回方块状态和加工状态。",

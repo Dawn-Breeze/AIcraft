@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "aicraft",
-  "version": "5.1.1+26.3",
+  "version": "5.1.3+26.3",
   "name": "AICraft",
   "description": "An independent survival companion for an integrated Minecraft server.",
   "environment": "*",

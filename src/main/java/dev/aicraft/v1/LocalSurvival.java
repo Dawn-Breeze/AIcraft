@@ -202,16 +202,20 @@ final class LocalSurvival {
                     :SafeExcavation.safeStanding(actor.level(),actor,actor.blockPosition()));
     }
 
+    static boolean edible(ItemStack stack){
+        if(!CraftBatch.usable(stack)||stack.is(Items.CHORUS_FRUIT)||stack.is(Items.SUSPICIOUS_STEW))return false;
+        var food=stack.get(net.minecraft.core.component.DataComponents.FOOD);
+        var use=stack.get(net.minecraft.core.component.DataComponents.CONSUMABLE);
+        return food!=null&&food.nutrition()>0&&use!=null&&use.onConsumeEffects().isEmpty();
+    }
+
     static int chooseFood(ServerPlayer actor,java.util.function.IntPredicate cargo) {
         int best=-1;
         double score=-1;
         for(int i=0;i<36;i++){
             var stack=actor.getInventory().getItem(i);
-            if(cargo.test(i)||!CraftBatch.usable(stack))continue;
+            if(cargo.test(i)||!edible(stack))continue;
             var food=stack.get(net.minecraft.core.component.DataComponents.FOOD);
-            var use=stack.get(net.minecraft.core.component.DataComponents.CONSUMABLE);
-            if(food==null||food.nutrition()<=0||use==null||!use.onConsumeEffects().isEmpty()
-                ||stack.is(Items.CHORUS_FRUIT)||stack.is(Items.SUSPICIOUS_STEW))continue;
             double value=Math.min(20-actor.getFoodData().getFoodLevel(),food.nutrition())+food.saturation()*.65;
             if(value>score){score=value;best=i;}
         }

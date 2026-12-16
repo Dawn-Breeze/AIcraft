@@ -21,6 +21,7 @@ final class ObtainWork implements Work {
     private Work child;
     private ResourcePreparation preparation;
     private Map<String,Integer> shortages=Map.of();
+    private Map<String,String> unavailable=Map.of();
     private final Queue<BatchRecipes.Step> steps=new ArrayDeque<>();
     private BatchRecipes recipes;
     private CookingWork.Station station;
@@ -70,7 +71,8 @@ final class ObtainWork implements Work {
     @Override public Object progress(){
         var out=new LinkedHashMap<String,Object>();
         out.put("targets",targets);out.put("deficits",deficits());out.put("history",List.copyOf(history));
-        if(!shortages.isEmpty())out.put("shortages",shortages);
+        if(!shortages.isEmpty()&&!deficits().isEmpty())out.put("shortages",shortages);
+        if(!unavailable.isEmpty()&&!deficits().isEmpty())out.put("sourceLimits",unavailable);
         if(child!=null)out.put("active",Map.of("stage",stage,"item",item,"progress",child.progress()));
         if(station!=null)out.put("station",WorldAccess.coords(station.pos()));
         if(lastEvidence!=null)out.put("lastResult",lastEvidence);
@@ -81,6 +83,7 @@ final class ObtainWork implements Work {
     @Override public List<List<Integer>> recoveryTargets(){return child==null?List.of():child.recoveryTargets();}
     @Override public List<String> recoveryEntities(){return child==null?List.of():child.recoveryEntities();}
     @Override public boolean yieldForDefense(){return child==null||child.yieldForDefense();}
+    @Override public boolean needsShore(){return child!=null&&child.needsShore();}
     @Override public boolean allowsTransit(String dim){return child!=null&&child.allowsTransit(dim);}
     @Override public Receipt tick(){
         if(child!=null){
@@ -92,6 +95,7 @@ final class ObtainWork implements Work {
             lastEvidence=result.evidence();
             var step=Map.<String,Object>of("stage",stage,"item",item,"state",result.state(),"code",result.code(),"remaining",deficits());
             history.add(step);desk.log("obtain.step",step);
+            if(stage.equals("pickup") && Set.of("NO_MATCHING_GROUND_ITEM","GROUND_COLLECTION_TIMEOUT").contains(result.code()))return null;
             if(stage.equals("gather")&&result.state().equals("blocked")
                     &&Set.of("PROSPECT_REGION_EXHAUSTED","NO_SUITABLE_TOOL").contains(result.code()))return null;
             if(!result.state().equals("verified")&&!(stage.equals("fetch")&&result.code().equals("登记出口库存不足"))
@@ -100,8 +104,14 @@ final class ObtainWork implements Work {
                 return stop(result.code());
         }
         var missing=deficits();
-        if(missing.isEmpty())return Receipt.verified(progress());
+        if(missing.isEmpty()){shortages=Map.of();return Receipt.verified(progress());}
         for(int i=0;i<36;i++)if(body.cargoSlot().test(i))return stop("ACTIVE_CONSIGNMENT");
+        if(steps.isEmpty()){
+            for(var e:missing.entrySet()){
+                var pocket=ResourcePreparation.withdraw(body,e.getKey(),e.getValue());
+                if(pocket!=null){stage="portable";item=e.getKey();child=pocket;return null;}
+            }
+        }
         var args=new JsonObject();
         if(!fetch.isEmpty()){
             stage="fetch";item=fetch.remove();
@@ -112,7 +122,7 @@ final class ObtainWork implements Work {
         }else if(preparation!=null){
             var job=preparation.next();
             shortages=preparation.missing;
-            if(job==null){preparation=null;return null;}
+            if(job==null){unavailable=Map.copyOf(preparation.sources);preparation=null;return null;}
             stage=job.kind();item=job.id();child=job.work();
         }else if(process){
             process=false;stage="smelt";item="";

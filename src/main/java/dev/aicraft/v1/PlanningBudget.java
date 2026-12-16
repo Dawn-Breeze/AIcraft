@@ -37,14 +37,14 @@ final class PlanningBudget {
         var metrics=goal.getAsJsonObject("metrics");
         long turns=metrics!=null&&metrics.has("requests")?metrics.get("requests").getAsLong():0;
         long progress=0;
-        if(metrics!=null)for(String k:List.of("objectiveAdvances","goalsMet","changes"))
+        if(metrics!=null)for(String k:goal.has(TaskPlan.FIELD)?List.of("objectiveAdvances"):List.of("goalsMet","changes"))
             if(metrics.has(k))progress+=metrics.get(k).getAsLong();
         long prior=state.has("lastAdvance")?state.get("lastAdvance").getAsLong():0;
         long previousReview=state.has("strategyReview")?state.get("strategyReview").getAsLong():-20;
         if(progress>=prior+4){
             used=new JsonArray();state.add("escalations",used);state.addProperty("lastAdvance",progress);
         }
-        if(!first && (idle>=5||goal.has("replan")||goal.has("stalled")) && turns-previousReview>=12){
+        if(!first && (idle>=5||goal.has("replan")||goal.has("stalled")||GoalScheduler.drift(goal)>=6) && turns-previousReview>=12){
             state.addProperty("strategyReview",turns);
             return new Turn("reassess_goals",state);
         }

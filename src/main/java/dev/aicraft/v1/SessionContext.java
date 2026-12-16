@@ -12,6 +12,10 @@ final class SessionContext {
     private JsonObject previous;
     private List<Map<String,String>> prefix=List.of();
     private int measured, turns;
+    private final Map<String,Set<JsonElement>> published=new HashMap<>();
+    private static final List<String> HISTORY=List.of("recentEvidence","completionEvidence");
+    private String resetReason="initial";
+    String resetReason(){return resetReason;}
     private static Map<String,String> message(String role,String body){
         return Map.of("role",role,"content",body);
     }
@@ -38,12 +42,16 @@ final class SessionContext {
         String key=task+"|"+revision+"|"+cfg;
         var state=JsonParser.parseString(full.getLast().get("content")).getAsJsonObject();
         int budget=cfg.contextTokens()-Math.max(Math.min(8192,cfg.contextTokens()/3),cfg.contextTokens()/8);
-        if(previous!=null && scope.equals(key) && prefix.getFirst().equals(full.getFirst()) && turns<160){
+        int limit=cfg.contextTokens()>=100000?320:160;
+        resetReason=previous==null?"initial":!scope.equals(key)?"task_or_config":
+                !prefix.getFirst().equals(full.getFirst())?"instructions":turns>=limit?"turn_limit":"";
+        if(resetReason.isEmpty()){
             // History already sent to the model is still in this prefix. Do not replay
             // entire sliding windows when only their last row has changed.
             var patch=diff(previous,state);
-            for(String k:List.of("recentEvidence","completionEvidence")){
-                if(!(patch.get(k) instanceof JsonArray entries) || !(previous.get(k) instanceof JsonArray old))continue;
+            for(String k:HISTORY){
+                if(!(patch.get(k) instanceof JsonArray entries))continue;
+                var old=published.getOrDefault(k,Set.of());
                 var additions=new JsonArray();
                 for(var row:entries)if(!old.contains(row))additions.add(row);
                 patch.remove(k);
@@ -56,6 +64,7 @@ final class SessionContext {
                 messages.add(message("user",delta));
                 return new Frame(key,List.copyOf(messages),state,delta.length(),false,total);
             }
+            resetReason="context_budget";
         }
         // Preserve current instructions, evidence and recovery constraints before optional history.
         String system=full.getFirst().get("content");
@@ -73,9 +82,16 @@ final class SessionContext {
         history.add(message("assistant",reply.content()));
         prefix=List.copyOf(history);
         scope=frame.scope();previous=frame.snapshot();
+        // Only commit history after receiving a valid model turn. Retries must not lose evidence.
+        if(frame.reset())published.clear();
+        for(String k:HISTORY){
+            if(!(previous.get(k) instanceof JsonArray entries)){published.remove(k);continue;}
+            var sent=published.computeIfAbsent(k,ignored->new HashSet<>());
+            sent.addAll(entries.asList());
+        }
         turns=frame.reset()?1:turns+1;
         measured=(reply.usage().get("inputTokens") instanceof Number n && n.intValue()>0?n.intValue():frame.estimated())
                 +estimate(reply.content());
     }
-    void clear(){prefix=List.of();previous=null;scope="";measured=turns=0;}
+    void clear(){published.clear();prefix=List.of();previous=null;scope="";measured=turns=0;}
 }

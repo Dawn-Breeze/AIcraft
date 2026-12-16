@@ -2,12 +2,36 @@ package dev.aicraft.v1;
 
 import com.google.gson.*;
 import java.util.*;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.server.level.ServerPlayer;
 
 /** Invoked on the integrated server thread after the same ownership check as the command tree. */
 record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableStorage portable,
                       SkillBook skills,MachineRuntime machines,RouteBook routes,Tools tools,
                       String work,String transfer) {
+    // Only copies cross from the integrated server to the settings screen.
+    record Pack(List<ItemStack> main,List<ItemStack> equipment,List<ItemStack> box,List<ItemStack> ender,
+                Set<Integer> cargo,int selected,int food,float health,String position) {}
+    Pack pack(){
+        if(body==null||!body.online())return null;
+        var p=body.player();var inv=p.getInventory();
+        var main=new ArrayList<ItemStack>(36);var cargo=new HashSet<Integer>();
+        for(int i=0;i<36;i++){
+            main.add(inv.getItem(i).copy());
+            if(body.cargoSlot().test(i))cargo.add(i);
+        }
+        var worn=List.of(EquipmentSlot.HEAD,EquipmentSlot.CHEST,EquipmentSlot.LEGS,EquipmentSlot.FEET,EquipmentSlot.OFFHAND)
+                .stream().map(k->p.getItemBySlot(k).copy()).toList();
+        return new Pack(List.copyOf(main),worn,portable.displaySlots(p,PortableStorage.Pocket.SHULKER),
+                portable.displaySlots(p,PortableStorage.Pocket.ENDER),Set.copyOf(cargo),inv.getSelectedSlot(),
+                p.getFoodData().getFoodLevel(),p.getHealth(),p.blockPosition().toShortString());
+    }
+    void checkSlot(int slot,ItemStack expected){
+        if(body==null||!body.online()||slot<0||slot>35||body.cargoSlot().test(slot)
+                ||!ItemStack.matches(expected,body.player().getInventory().getItem(slot)))
+            throw new IllegalArgumentException("槽位已变化或被任务占用，请刷新后重新选择");
+    }
     private static JsonElement json(Object value){return AICraft.JSON.toJsonTree(value);}
     JsonObject snapshot(ServerPlayer owner,String section){
         var data=new JsonObject();
@@ -30,6 +54,14 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         if(section.equals("tasks")){
             if(ledger.goal!=null){
                 var g=ledger.goal;
+                if(g.has("decisionCooldown"))data.addProperty("cooldownSeconds",Math.max(0,Math.ceilDiv(g.get("decisionCooldown").getAsLong()-owner.level().getServer().overworld().getGameTime(),20)));
+                if(g.has("action")){
+                    String pending=Warehouse.get(g.getAsJsonObject("action"),"tool","");
+                    data.addProperty("pendingTool",pending);
+                    String description=tools.descriptions().getOrDefault(pending,"正在核对操作");
+                    data.addProperty("pendingLabel",description.split("[，。；]",2)[0]);
+                }
+                if(g.has("stage"))data.addProperty("currentStage",Warehouse.get(g,"stage",""));
                 if(g.has("metrics"))data.add("taskMetrics",g.get("metrics").deepCopy());
                 data.addProperty("nextOperations",g.has(TaskPlan.QUEUE)?g.getAsJsonArray(TaskPlan.QUEUE).size():0);
                 if(g.has(TaskPlan.FIELD)&&online)data.add("remaining",TaskPlan.missing(g.getAsJsonObject(TaskPlan.FIELD),g.getAsJsonObject(DeliveryProof.FIELD),body.player()));
@@ -65,8 +97,7 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
                     .map(e->e.zone().priority+" · "+e.id()+" / "+e.zone().name+" · "+e.zone().accept).toList()));
         }
         if(online&&section.equals("body")){
-            data.add("body",json(WorldAccess.body(body.player())));
-            data.add("storage",json(portable.status(body.player(),true)));
+            data.add("storage",json(portable.status(body.player(),false)));
         }
         return data;
     }

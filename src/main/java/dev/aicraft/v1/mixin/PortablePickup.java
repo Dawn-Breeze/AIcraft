@@ -19,11 +19,13 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 abstract class PortablePickup {
     @Inject(method="playerTouch",at=@At("HEAD"),cancellable=true,order=900)
     private void aicraft$ignoreDiscard(Player player,CallbackInfo ci){
-        if(player instanceof ServerPlayer && RobotLook.forPlayer(player.getUUID())!=null && Discard.marked((ItemEntity)(Object)this))ci.cancel();
+        var drop=(ItemEntity)(Object)this;
+        if(player instanceof ServerPlayer actor && (Discard.skipPickup(drop,actor)
+                || RobotLook.forPlayer(player.getUUID())!=null && Discard.marked(drop)))ci.cancel();
     }
     @Inject(method="tryToMerge",at=@At("HEAD"),cancellable=true)
     private void aicraft$keepMarker(ItemEntity other,CallbackInfo ci){
-        if(Discard.marked(other)!=Discard.marked((ItemEntity)(Object)this))ci.cancel();
+        if(Discard.recent(other)||Discard.recent((ItemEntity)(Object)this)||Discard.marked(other)!=Discard.marked((ItemEntity)(Object)this))ci.cancel();
     }
     @Redirect(method = "playerTouch", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Inventory;add(Lnet/minecraft/world/item/ItemStack;)Z"))
     private boolean aicraft$overflowIntoPortableStorage(Inventory inventory,ItemStack stack) {

@@ -41,6 +41,7 @@ final class Navigation implements Work {
     private AStarPathFinder search;
     private PathExecutor path;
     private Goal goal;
+    private Goal suppliedGoal;
     private BlockPos lastPrefix, blocker, searchStart;
     private BlockState lastTargetState;
     private String issue;
@@ -84,6 +85,8 @@ final class Navigation implements Work {
     private BlockPos accessTarget;
     Navigation container(BlockPos pos){accessTarget=pos;return traversalOnly();}
     Navigation traversalOnly() { traversalOnly=true; return this; }
+    /** A goal set is searched together; do not reduce it to the nearest coordinate. */
+    Navigation goal(Goal value) { suppliedGoal=value; return this; }
     List<BlockPos> reachableSamples() { return samples; }
     void aimAt(Vec3 local) { localHit=local; }
     private BlockHitResult contactFrom(Vec3 eye) {
@@ -103,20 +106,21 @@ final class Navigation implements Work {
         }
         if(accessTarget!=null&&world.isLoaded(accessTarget)&&MachineAccess.close(actor,accessTarget))return finish(null);
         if (++ticks > 20 * 90) return finish("NAVIGATION_TIMEOUT");
-        if (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)) return finish("TARGET_OUTSIDE_WORLD");
-        if (actor.blockPosition().distSqr(target) > 256 * 256) return finish("TARGET_OUT_OF_RANGE");
+        if (suppliedGoal==null && (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)))
+            return finish("TARGET_OUTSIDE_WORLD");
+        if (suppliedGoal==null && actor.blockPosition().distSqr(target) > 256 * 256) return finish("TARGET_OUT_OF_RANGE");
         var state = WorldAccess.state(world, target);
-        if (state==null && !exploreFrontier) return finish("TARGET_UNLOADED");
+        if (suppliedGoal==null && state==null && !exploreFrontier) return finish("TARGET_UNLOADED");
         engine.traversalOnly(traversalOnly || state==null);
         if (state!=null && expectedBlock!=null && !expectedBlock.equals(WorldAccess.id(state))) return finish("TARGET_CHANGED");
         if (state!=null && (mode==Mode.TOUCH || mode==Mode.TOP) && state.isAir()) return finish("TARGET_IS_AIR");
-        if (state!=null && mode==Mode.FEET && state.getFluidState().isEmpty()) {
+        if (suppliedGoal==null && state!=null && mode==Mode.FEET && state.getFluidState().isEmpty()) {
             var below=WorldAccess.state(world,target.below());
             if (below!=null && below.getCollisionShape(world,target.below()).isEmpty()
                     && state.getCollisionShape(world,target).isEmpty())
                 return finish("TARGET_HAS_NO_SUPPORT");
         }
-        if (targetSampled && (geometryChanged(lastTargetState,state,target)
+        if (suppliedGoal==null && targetSampled && (geometryChanged(lastTargetState,state,target)
                 || mode==Mode.TOUCH && lastTargetState!=state)) {
             if (!invalidate("TARGET_STATE_UPDATED")) return finish("NAVIGATION_STALLED");
             waitingAtFrontier=0;
@@ -134,7 +138,7 @@ final class Navigation implements Work {
                 issue="FRONTIER_CHUNK_LOADED";
             } else return ticks-waitingAtFrontier>=20 ? finish("UNLOADED_FRONTIER") : null;
         }
-        if (state!=null && accessTarget==null && atGoal()) {
+        if ((suppliedGoal!=null || state!=null) && accessTarget==null && atGoal()) {
             engine.stop();
             if (++stable >= 3) return finish(null);
             return null;
@@ -168,12 +172,15 @@ final class Navigation implements Work {
             if (++retries > 6) return finish("NAVIGATION_STALLED");
         }
         if (search == null) {
-            if (goal==null) goal=state==null ? new GoalBlock(mode==Mode.TOP?target.above():target) : makeGoal();
+            if (goal==null) goal=suppliedGoal!=null?suppliedGoal:
+                    state==null ? new GoalBlock(mode==Mode.TOP?target.above():target) : makeGoal();
             if (goal == null) return finish("NO_INTERACTION_STANCE");
             if (segments >= 12) return finish("SEGMENT_BUDGET");
             pathing.setStart(feet);
             var calculation = pathing.secretInternalGetCalculationContext();
             search = new AStarPathFinder(feet, feet.x, feet.y, feet.z, goal, new Favoring(null, calculation), calculation);
+            if (dryPassage) search.transitionFilter((from,to) -> SafeExcavation.dry(WorldAccess.state(world,to))
+                    && SafeExcavation.dry(WorldAccess.state(world,to.above())));
             search.exploreFrontier(exploreFrontier);
             searchStart = feet;
             pathing.setSearch(search);
@@ -186,11 +193,18 @@ final class Navigation implements Work {
         nodes += search.visitedNodes();
         if (captureSamples) samples=search.reachableSamples(16);
         var missing=new java.util.LinkedHashSet<>(search.unloadedChunks().stream().filter(chunk->!loaded(chunk)).toList());
-        if (state==null) missing.add(new ChunkPos(target.getX()>>4,target.getZ()>>4));
+        if (suppliedGoal==null && state==null) missing.add(new ChunkPos(target.getX()>>4,target.getZ()>>4));
         unloadedChunks=List.copyOf(missing);
         search = null;
         pathing.setSearch(null);
         var route = result.getPath().orElse(null);
+        if (suppliedGoal!=null && nodeBudgetReached && result.getType()!=PathCalculationResult.Type.SUCCESS_TO_GOAL)
+            return finish("SEARCH_BUDGET");
+        if (suppliedGoal!=null && result.getType()!=PathCalculationResult.Type.SUCCESS_TO_GOAL) {
+            if (result.getType()==PathCalculationResult.Type.EXCEPTION) return finish("PATH_SEARCH_ERROR");
+            if (result.getType()==PathCalculationResult.Type.CANCELLATION) return finish("SEARCH_BUDGET");
+            return finish(unloadedChunks.isEmpty()?"NO_ROUTE":"UNLOADED_FRONTIER");
+        }
         if (route == null || route.length() < 2) {
             issue = result.getType().name();
             if (result.getType()!=PathCalculationResult.Type.EXCEPTION && exploreFrontier && !unloadedChunks.isEmpty()) {
@@ -278,6 +292,10 @@ final class Navigation implements Work {
 
     private boolean atGoal() {
         if (!actor.onGround() && !(mode == Mode.FEET && actor.isInWater())) return false;
+        if (suppliedGoal!=null) {
+            var feet=engine.getPlayerContext().playerFeet();
+            return SafeExcavation.safeStanding(world,actor,feet) && suppliedGoal.isInGoal(feet.getX(),feet.getY(),feet.getZ());
+        }
         return switch (mode) {
             case FEET -> engine.getPlayerContext().playerFeet().equals(target);
             case NEAR -> near(actor.blockPosition())&&MachineAccess.stance(world,actor.blockPosition(),target);
@@ -292,9 +310,10 @@ final class Navigation implements Work {
     }
 
     private Goal makeGoal() {
+        if (suppliedGoal!=null) return suppliedGoal;
         if (mode == Mode.FEET || mode == Mode.TOP) return new GoalBlock(mode == Mode.TOP ? target.above() : target);
         var positions = stances();
-        return positions.isEmpty() ? null : new GoalComposite(positions.stream().limit(24).map(GoalBlock::new).toArray(Goal[]::new));
+        return positions.isEmpty() ? null : new GoalComposite(positions.stream().map(GoalBlock::new).toArray(Goal[]::new));
     }
 
     List<BlockPos> stances() {

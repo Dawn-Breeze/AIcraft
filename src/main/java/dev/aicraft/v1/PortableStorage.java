@@ -159,6 +159,13 @@ public final class PortableStorage {
         return seen < 0 ? new Binding(-1,ItemStack.EMPTY,"missing") : new Binding(seen,inventory.getItem(seen),"ready");
     }
 
+    java.util.List<ItemStack> displaySlots(ServerPlayer actor,Pocket pocket) {
+        var link=binding(actor,pocket);
+        if(link.slot()<0)return java.util.List.of();
+        var contents=inspect(actor,pocket,link);
+        return java.util.stream.IntStream.range(0,POCKET_SIZE).mapToObj(i->contents.getItem(i).copy()).toList();
+    }
+
     Map<String,Object> status(ServerPlayer actor,boolean contents) {
         return Map.of("enabled",settings.enabled(),"shulker",status(actor,Pocket.SHULKER,contents),"ender",status(actor,Pocket.ENDER,contents));
     }
@@ -305,6 +312,14 @@ public final class PortableStorage {
             stack.shrink(moved);
         }
         return stack.getCount() != count;
+    }
+
+    boolean putWhole(ServerPlayer actor,Pocket pocket,int slot) {
+        var view=view(actor,pocket);
+        var stack=actor.getInventory().getItem(slot);
+        if(view==null||!accepts(pocket,stack))return false;
+        var dest=destination(view,pocket.id,stack,stack.getCount(),POCKET_SIZE);
+        return dest!=null && move(actor,pocket,true,slot,dest.index(),stack.getCount()).state().equals("verified");
     }
 
     Work.Receipt move(ServerPlayer actor,Pocket pocket,boolean storing,int packSlot,int innerSlot,int amount) {

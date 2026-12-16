@@ -71,7 +71,9 @@ final class Prospecting implements Work {
     private final List<Map<String,Object>> failures=new ArrayList<>();
     private final List<Map<String,Object>> pendingTargets=new ArrayList<>();
     private final List<List<Integer>> harvested=new ArrayList<>();
-    private int cursor, scanned, reusedChunks, found, excavated, loadedOnRequest, loadTicks, pickupBaseline, elapsed;
+    private int cursor, poolEnd, scanned, reusedChunks, found, excavated, loadedOnRequest, loadTicks, pickupBaseline, elapsed;
+    private BlockPos clusterAnchor;
+    private int targetBatches;
     private BlockPos approach, target;
     private RouteBook.Location mineEntrance;
     private boolean miningStarted, entranceSettled, prepared, retrying;
@@ -134,6 +136,7 @@ final class Prospecting implements Work {
         start=cursor=automatic?0:requestedCursor;
         batchSize=BiomeLocate.option(args,"maxChunks",1,24,12);
         end=automatic?chunks.size():Math.min(chunks.size(),start+batchSize);
+        poolEnd=Math.min(end,cursor+TICKET_WINDOW);
         needsApproach=!localSearch && !inPassage
                 && Math.hypot((double)actorPos.getX()-center.getX(),(double)actorPos.getZ()-center.getZ())>APPROACH_DISTANCE;
         window=new RouteChunkWindow(world);
@@ -185,7 +188,14 @@ final class Prospecting implements Work {
         if (trimming!=null) return trimmingTick();
         if (collecting!=null) return pickupTick();
         if (targetCount>0?carried()>=targetCount:collected()>=amount) return finish("OK");
-        if (cursor<end && prepared) return candidates.isEmpty()?advance():startTarget();
+        if (cursor<end && prepared) {
+            // Finish a small cross-chunk candidate window before committing to a mineral.
+            if (!retrying && cursor+1<poolEnd) {
+                cursor++; prepared=false; scan=null; loadTicks=0;
+                return null;
+            }
+            return candidates.isEmpty()?advance():startTarget();
+        }
         if (cursor>=end) {
             if (!unavailable.isEmpty()) return finish("PROSPECT_CHUNKS_UNAVAILABLE");
             if (cursor<chunks.size()) return finish("PROSPECT_NEXT_BATCH");
@@ -238,10 +248,26 @@ final class Prospecting implements Work {
     }
 
     private Receipt startTarget() {
-        var pos=chunks.get(cursor);
-        if (loadTicks==0 && coolingDown(pos)) return deferUnavailable();
-        if (!window.update(Set.of(pos),1)) {
-            if (++loadTicks>=LOAD_TIMEOUT) return unavailable(pos);
+        var ordered=candidates.stream().sorted(Comparator
+                .comparingInt((ProspectSearch.Target t) -> t.drops().isEmpty()?1:0)
+                .thenComparingDouble(t -> actor.blockPosition().distSqr(t.pos()))).toList();
+        candidates.clear(); candidates.addAll(ordered);
+        // An already exposed, touchable target beats travelling towards a stale choice.
+        for (var known:ordered) if (known.drops().isEmpty() && directlyHarvestable(known.pos())) {
+            candidates.remove(known); candidates.addFirst(known); break;
+        }
+        var first=candidates.getFirst().pos();
+        var pos=new ChunkPos(first.getX()>>4,first.getZ()>>4);
+        var held=new LinkedHashSet<ChunkPos>();
+        for (var known:candidates) held.add(new ChunkPos(known.pos().getX()>>4,known.pos().getZ()>>4));
+        held.add(pos);
+        if (!window.update(held,1)) {
+            if (++loadTicks>=LOAD_TIMEOUT) {
+                candidate=candidates.removeFirst(); target=candidate.pos();
+                search.loadFailed(pos,world.getGameTime());
+                updateTarget(candidate.failed(body,"PROSPECT_CHUNKS_UNAVAILABLE"));
+                loadTicks=0;
+            }
             return null;
         }
         loadTicks=0;
@@ -275,19 +301,14 @@ final class Prospecting implements Work {
         }
         if (!roomForMineral()) return finish("MINERAL_STORAGE_FULL");
         boolean timber=state.is(BlockTags.LOGS);
-        boolean direct=timber || (!leaves && !smallDripleaf && block!=Blocks.HANGING_ROOTS && block!=Blocks.BIG_DRIPLEAF
-                && !state.hasBlockEntity() && !target.equals(actor.getOnPos()) && SafeExcavation.dry(state)
-                && WorldAccess.contact(actor,actor.getEyePosition(),target,null)!=null &&
-                net.minecraft.core.Direction.stream().allMatch(dir->{
-                    var side=WorldAccess.state(world,target.relative(dir));
-                    return side!=null && side.getFluidState().isEmpty() && !(side.getBlock() instanceof net.minecraft.world.level.block.FallingBlock);
-                }));
+        boolean direct=timber || directlyHarvestable(target);
         if(direct&&!leaves){
             if(!WorldGuard.risk(world,target).isEmpty() || target.equals(actor.getOnPos()))
                 return harvestFailure("PROTECTED_OR_SUPPORT",Map.of("pos",candidate.position()));
             var mode=ResourceGoal.requiresSilk(blockId)&&itemId.equals(blockId)?HandInventory.Mining.SILK_TOUCH:
                     itemId.equals(blockId)?HandInventory.Mining.AUTO:HandInventory.Mining.DROPS;
             trimming=new BreakWork(body,List.of(target),null,WorldAccess.id(state),mode).trackDrops();
+            if(!timber)trimming.stationaryWithGuard(this::directlyHarvestable);
             return null;
         }
         if (leaves) {
@@ -304,8 +325,30 @@ final class Prospecting implements Work {
         dryAnchor=actor.blockPosition().immutable();
         mining=new SafeExcavation(body,target,WorldAccess.id(state),itemId,Math.max(0,maxDig-excavated),
                 MAX_PASSAGE_STEPS-excavation.steps(),this::roomForMineral,smallDripleaf || block==Blocks.HANGING_ROOTS?"minecraft:shears":null)
-                .dryStart(candidate.attempts()>0 || repositionAttempts>0);
+                .targets(mineralBatch()).dryStart(repositionAttempts>0);
         return null;
+    }
+
+    private boolean directlyHarvestable(BlockPos pos) {
+        if (leaves || smallDripleaf || block==Blocks.HANGING_ROOTS || block==Blocks.BIG_DRIPLEAF) return false;
+        var state=WorldAccess.state(world,pos);
+        return state!=null && matches(state) && !state.hasBlockEntity() && !pos.equals(actor.getOnPos())
+                && SafeExcavation.safeHarvest(world,actor,pos,state) && WorldGuard.risk(world,pos).isEmpty()
+                && !body.excavationPassages().contains(world,pos.above())
+                && SafeExcavation.recoverableDrop(world,actor,actor.blockPosition(),pos)
+                && WorldAccess.contact(actor,actor.getEyePosition(),pos,null)!=null;
+    }
+
+    private List<BlockPos> mineralBatch() {
+        var batch=new LinkedHashSet<BlockPos>();
+        batch.add(target);
+        // Keep a nearby vein in the working set without forcing its internal order.
+        // Other nearby candidates still compete through the same route-cost search.
+        if (clusterAnchor!=null) candidates.stream().filter(t -> t.drops().isEmpty() && clusterAnchor.distSqr(t.pos())<=16*16)
+                .limit(16).forEach(t -> batch.add(t.pos()));
+        candidates.stream().filter(t -> t.drops().isEmpty()).limit(31).forEach(t -> batch.add(t.pos()));
+        targetBatches++;
+        return batch.stream().limit(32).toList();
     }
 
     private Receipt approachTick() {
@@ -427,6 +470,12 @@ final class Prospecting implements Work {
                 .thenComparingDouble(t -> feet.distSqr(t.pos())+4*Math.abs(feet.getY()-t.pos().getY()))).toList();
         for (var known : ordered) {
             if (known.drops().isEmpty() && MachineAccess.near(world,known.pos(),20))continue;
+            if (known.attempts()>=2 && known.retryable(body)) {
+                var reset=new ProspectSearch.Target(known.pos());
+                if (!known.drops().isEmpty()) reset=new ProspectSearch.Target(known.position(),0,"",known.drops());
+                search.changeTarget(new ChunkPos(known.pos().getX()>>4,known.pos().getZ()>>4),known,reset);
+                known=reset;
+            }
             if (known.attempts()<2) candidates.addLast(known);
             else {
                 pendingCount++;
@@ -440,7 +489,8 @@ final class Prospecting implements Work {
         unavailable.add(cursor);
         search.loadFailed(pos,world.getGameTime());
         if (automatic && !retrying) retries.addLast(cursor);
-        return advance();
+        loadTicks=0; scan=null; prepared=true;
+        return null;
     }
 
     private boolean coolingDown(ChunkPos pos) {
@@ -451,11 +501,19 @@ final class Prospecting implements Work {
 
     private Receipt deferUnavailable() {
         unavailable.add(cursor);
-        return advance();
+        loadTicks=0; scan=null; prepared=true;
+        return null;
     }
 
     private Receipt miningTick() {
         var result=mining.tick();
+        if (!target.equals(mining.target())) {
+            var selected=candidates.stream().filter(t -> t.pos().equals(mining.target())).findFirst().orElse(null);
+            if (selected!=null) {
+                candidates.remove(selected); candidates.addLast(candidate);
+                candidate=selected; target=selected.pos();
+            }
+        }
         if (result==null) return null;
         excavated+=mining.excavated();
         excavation=excavation.plus(mining.passageStats());
@@ -497,7 +555,7 @@ final class Prospecting implements Work {
         if (code.equals("MINERAL_TARGET_CHANGED")) { updateTarget(null); return null; }
         if (code.equals("EXCAVATION_NEEDS_SAFE_START")) {
             // Save before rescue so resuming a suspended task cannot repeat the same approach.
-            updateTarget(new ProspectSearch.Target(candidate.position(),candidate.attempts()+1,code,candidate.drops()));
+            updateTarget(candidate.failed(body,code));
             if (candidate.attempts()<2) candidates.addFirst(candidate);
             else {
                 pendingCount++;
@@ -513,15 +571,13 @@ final class Prospecting implements Work {
                  "NO_SUITABLE_TOOL", "SILK_TOUCH_TOOL_UNAVAILABLE", "SHEARS_TOOL_UNAVAILABLE", "LEAF_HARVEST_TOOL_UNAVAILABLE", "EXCAVATION_BLOCK_BUDGET",
                  "EXCAVATION_PROGRESS_LIMIT", "MINERAL_STORAGE_FULL" -> finish(code);
             case "EXCAVATION_SEARCH_BUDGET", "SEARCH_BUDGET" -> {
-                // Stop burning the same search from the same working face.
-                if (failures.stream().filter(f -> code.equals(f.get("code"))).count()>=3 && excavated==0) {
-                    sharedFailure=code;
-                    yield finish(code);
-                }
-                yield null;
+                // Unknown is not unreachable. Do not blacklist the ore or rerun the
+                // same batch once for every member after a shared search budget ends.
+                sharedFailure=code;
+                yield finish(code);
             }
             default -> {
-                updateTarget(new ProspectSearch.Target(candidate.position(),candidate.attempts()+1,code,candidate.drops()));
+                updateTarget(candidate.failed(body,code));
                 yield null;
             }
         };
@@ -580,12 +636,13 @@ final class Prospecting implements Work {
     }
 
     private void recordHarvest() {
+        clusterAnchor=target;
         harvested.add(WorldAccess.coords(target));
         updateTarget(null);
     }
 
     private void updateTarget(ProspectSearch.Target updated) {
-        search.changeTarget(chunks.get(cursor),candidate,updated);
+        search.changeTarget(new ChunkPos(candidate.pos().getX()>>4,candidate.pos().getZ()>>4),candidate,updated);
         candidate=updated;
     }
 
@@ -622,6 +679,7 @@ final class Prospecting implements Work {
             retrying=true;
             cursor=retries.removeFirst();
         }
+        poolEnd=Math.min(end,cursor+TICKET_WINDOW);
         loadTicks=0;
         candidates.clear();
         candidate=null;
@@ -657,6 +715,8 @@ final class Prospecting implements Work {
         result.put("found",found);
         result.put("newTargets",found);
         result.put("knownTargets",knownTargets);
+        result.put("targetBatches",targetBatches);
+        if (clusterAnchor!=null) result.put("clusterAnchor",WorldAccess.coords(clusterAnchor));
         result.put("pendingCount",pendingCount+candidates.size());
         if (!sharedFailure.isEmpty()) result.put("primaryFailure",sharedFailure);
         result.put("localSearch",localSearch);
@@ -693,7 +753,7 @@ final class Prospecting implements Work {
         return collecting==null || collecting.yieldForDefense();
     }
 
-    boolean needsShore() { return reposition instanceof WaterWork || mining!=null && mining.needsShore() || collecting!=null && collecting.needsShore(); }
+    @Override public boolean needsShore() { return reposition instanceof WaterWork || mining!=null && mining.needsShore() || collecting!=null && collecting.needsShore(); }
 
     @Override public boolean allowsTransit(String dimension) {
         return approachTravel!=null && approachTravel.allowsTransit(dimension);

@@ -9,6 +9,8 @@ interface Work {
     default void cancel() {}
     default boolean allowsTransit(String dimension) { return false; }
     default boolean yieldForDefense() { return false; }
+    /** A reversible water operation is already owned by this work or its active child. */
+    default boolean needsShore() { return false; }
     default Object progress() { return Map.of(); }
     default List<String> recoveryEntities() { return List.of(); }
     default List<List<Integer>> recoveryTargets() { return List.of(); }

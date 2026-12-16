@@ -83,6 +83,14 @@ final class HandInventory {
             var choice = new ToolChoice(slot, left >= minimum ? 1 : 0, drops, speed);
             if (choice.betterThan(best)) best = choice;
         }
+        if(best==null && item==null && mode==Mining.DROPS && !state.requiresCorrectToolForDrops()){
+            // A slow harvest is preferable to a tool that makes the requested drop impossible.
+            for(int slot=0;slot<36;slot++){
+                var s=inventory.getItem(slot);
+                if(s.isEmpty()||!PortableStorage.reserved(s)&&!s.isDamageableItem()
+                        &&EnchantmentHelper.getItemEnchantmentLevel(silkTouch,s)==0)return hold(actor,slot);
+            }
+        }
         return best == null ? -1 : hold(actor, best.slot());
     }
 

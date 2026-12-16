@@ -35,7 +35,7 @@ final class ResourcePlanner {
         if(block==null||block==Blocks.AIR||block.defaultBlockState().hasBlockEntity())return false;
         var state=block.defaultBlockState();
         return !source.equals(id)||state.is(BlockTags.LOGS)||state.is(BlockTags.SAND)
-                ||block==Blocks.DIRT||block==Blocks.GRAVEL||block==Blocks.NETHERRACK;
+                ||block==Blocks.OBSIDIAN||block==Blocks.DIRT||block==Blocks.GRAVEL||block==Blocks.NETHERRACK;
     }
     private void observe(){
         var actor=book.actor;var level=actor.level();

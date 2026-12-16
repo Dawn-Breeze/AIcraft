@@ -175,6 +175,76 @@ final class RobotSupplies {
         }
         return AICraft.JSON.toJsonTree(Map.of("freeSlots",free,"usedSlots",36-free,"hasReceiver",accepted)).getAsJsonObject();
     }
+    // Only run at a planning boundary. Never discard an item or touch a delivery slot here.
+    String pullMeal(RobotBody body,java.util.function.Predicate<String> reserved){
+        var actor=body.player();var inv=actor.getInventory();var ext=PortableStorage.of(inv);
+        if(actor.containerMenu!=actor.inventoryMenu||actor.isUsingItem()||!actor.inventoryMenu.getCarried().isEmpty()
+                ||ext==null||!ext.enabled()||d.running!=null)return "";
+        for(int i=0;i<36;i++)if(body.cargoSlot().test(i))return "";
+        for(var pocket:PortableStorage.Pocket.values()){
+            var source=ext.findIn(actor,pocket,s->LocalSurvival.edible(s)&&!reserved.test(WorldAccess.item(s)));
+            if(source==null)continue;
+            int slot=inv.getFreeSlot();
+            if(slot<0)break;
+            String id=WorldAccess.item(source.stack());
+            var r=ext.move(actor,pocket,false,slot,source.index(),Math.min(8,source.stack().getCount()));
+            if(r.state().equals("verified"))return id;
+        }
+        return "";
+    }
+    Map<String,Object> organize(RobotBody body,java.util.function.Predicate<String> reserved) {
+        var actor=body.player();var inv=actor.getInventory();
+        if(actor.containerMenu!=actor.inventoryMenu||!actor.inventoryMenu.getCarried().isEmpty()
+                ||actor.isUsingItem()||!actor.onGround()||d.running!=null)return Map.of();
+        var ext=PortableStorage.of(inv);
+        int free=0;
+        for(int i=0;i<36;i++){
+            if(body.cargoSlot().test(i))return Map.of();
+            if(inv.getItem(i).isEmpty())free++;
+        }
+        boolean hungry=actor.getFoodData().getFoodLevel()<=14&&LocalSurvival.chooseFood(actor,body.cargoSlot())<0;
+        if(free>4&&!hungry)return Map.of();
+        int original=free;
+        var stored=new ArrayList<String>();
+        for(int i=35;i>=9&&free<6;i--){
+            var s=inv.getItem(i);if(s.isEmpty()||!s.isStackable()||PortableStorage.reserved(s))continue;
+            for(int j=0;j<i&&!s.isEmpty();j++){
+                var target=inv.getItem(j);
+                if(!ItemStack.isSameItemSameComponents(s,target))continue;
+                int n=Math.min(s.getCount(),target.getMaxStackSize()-target.getCount());
+                if(n<=0)continue;
+                target.grow(n);s.shrink(n);
+                if(s.isEmpty()){inv.setItem(i,ItemStack.EMPTY);free++;}
+            }
+        }
+        if(ext!=null&&ext.enabled()){
+            for(int i=35;i>=0&&free<6;i--){
+                var s=inv.getItem(i);
+                if(i==inv.getSelectedSlot()||s.isEmpty()||PortableStorage.reserved(s)||!CraftBatch.usable(s))continue;
+                String id=WorldAccess.item(s);
+                if(reserved.test(id)||protect.contains(id)||d.protectedKey(id)||s.has(DataComponents.FOOD)
+                        ||d.plan!=null&&d.plan.materials.containsKey(d.material(s)))continue;
+                boolean duplicate=false;
+                for(int j=0;j<36&&!duplicate;j++){
+                    var other=inv.getItem(j);
+                    duplicate=i!=j&&ItemStack.isSameItemSameComponents(s,other)&&!PortableStorage.reserved(other);
+                }
+                // Keep one normal copy of every tool; configured junk can also be stowed.
+                if(!(duplicate&&s.isDamageableItem())&&!(junk.contains(id)&&!protectedMaterial(s)))continue;
+                if(s.has(DataComponents.CONTAINER)||BoxedItems.shulker(s)||s.has(DataComponents.BUNDLE_CONTENTS))continue;
+                for(var pocket:PortableStorage.Pocket.values()){
+                    if(ext.putWhole(actor,pocket,i)){
+                        stored.add(id);free++;break;
+                    }
+                }
+            }
+        }
+        String meal=hungry&&free>0?pullMeal(body,reserved):"";
+        if(!meal.isEmpty())free--;
+        if(original==free&&stored.isEmpty()&&meal.isEmpty())return Map.of();
+        inv.setChanged();actor.inventoryMenu.broadcastChanges();
+        return Map.of("before",original,"freeSlots",free,"stored",stored,"meal",meal);
+    }
     boolean protectedMaterial(ItemStack s){
         String id=WorldAccess.item(s);
         return PortableStorage.reserved(s)||d.protectedKey(id)||protect.contains(id)||s.isDamageableItem()||s.has(DataComponents.EQUIPPABLE)
@@ -188,6 +258,11 @@ final class RobotSupplies {
         int free=pressure(p).get("freeSlots").getAsInt();
         if(free>4)return Work.Receipt.blocked("PACK_NOT_FULL");
         if(reserved.test(id))return Work.Receipt.blocked("TASK_MATERIAL_PROTECTED");
+        var base=AssemblyStation.stack(id);
+        if(base.has(DataComponents.FOOD)&&p.getFoodData().getFoodLevel()<18)
+            return Work.Receipt.blocked("FOOD_NEEDED");
+        if(base.isDamageableItem()||base.has(DataComponents.EQUIPPABLE))
+            return Work.Receipt.blocked("EQUIPMENT_PROTECTED",Map.of("item",id,"alternative","使用随身扩容寄存多余装备，不能通过丢弃绕过保护"));
         var entries=zones();var slots=new ArrayList<Integer>();int available=0;
         for(int i=35;i>=0;i--){
             var s=pack.getItem(i);
@@ -215,12 +290,28 @@ final class RobotSupplies {
         return false;
     }
     Work create(RobotBody body,boolean force){return new Service(body,force);}
+    private boolean food(Level level){
+        return LocalSurvival.edible(AssemblyStation.stack(level.id));
+    }
+    boolean canRefillFood(RobotBody body){
+        var actor=body.player();
+        if(!options.enabled||d.running!=null||actor.getFoodData().getFoodLevel()>14
+                ||actor.getInventory().getFreeSlot()<0||LocalSurvival.chooseFood(actor,body.cargoSlot())>=0)return false;
+        for(int i=0;i<36;i++)if(body.cargoSlot().test(i))return false;
+        for(var r:levels)if(food(r)&&held(actor,r.id)<r.warn)
+            for(var e:zones())if(e.zone.role.equals("机器人补给")&&e.zone.supports(r.id)
+                    &&(r.zone.isBlank()||r.zone.equals(e.zone.name)))return true;
+        return false;
+    }
+    Work foodService(RobotBody body){
+        var service=new Service(body,false);service.foodOnly=true;return service;
+    }
     final class Service implements Work {
         final RobotBody body;final boolean force;
         final List<Entry> entries=zones();
         final Set<String> failed=new HashSet<>();
         Work travel;String traveling="";MachineDeposit deposit;String depositKey;
-        boolean clearing,receiverBlocked;int changes,discarded;
+        boolean clearing,receiverBlocked,foodOnly;int changes,discarded,foodTicks;
         Service(RobotBody b,boolean f){body=b;force=f;}
         ServerPlayer p(){return body.player();}
         boolean approach(Zone z,BlockPos pos,boolean feet,boolean required){
@@ -309,6 +400,13 @@ final class RobotSupplies {
             return false;
         }
         @Override public Receipt tick(){
+            if(foodOnly){
+                if(++foodTicks>2400)return Receipt.blocked("FOOD_SOURCE_TIMEOUT");
+                if(!options.enabled||d.running!=null)return Receipt.blocked("SUPPLY_DISABLED");
+                for(int i=0;i<36;i++)if(body.cargoSlot().test(i))return Receipt.blocked("ACTIVE_CONSIGNMENT");
+                if(LocalSurvival.chooseFood(p(),body.cargoSlot())>=0||p().getFoodData().getFoodLevel()>14)
+                    return Receipt.verified(progress());
+            }
             if(deposit!=null){
                 var r=deposit.tick();if(r==null)return null;
                 deposit.cancel();deposit=null;
@@ -325,6 +423,10 @@ final class RobotSupplies {
             }
             var actor=p();var pack=actor.getInventory();
             if(actor.containerMenu!=actor.inventoryMenu)return Receipt.blocked("请先结束容器操作");
+            if(foodOnly){
+                for(var r:levels)if(food(r)&&held(actor,r.id)<r.warn&&serve(r,r.goal-held(actor,r.id),true))return null;
+                return Receipt.blocked("FOOD_SOURCE_UNAVAILABLE",progress());
+            }
             merge(actor,options.stack);
             for(var r:levels){
                 int n=held(actor,r.id);

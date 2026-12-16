@@ -39,6 +39,9 @@ final class LocalDefense implements Work {
     private BlockPos targetPosition, moveTo;
     private Navigation movement;
     private int stalledRounds;
+    private int lastCombatProgress;
+    private double bestRange=Double.POSITIVE_INFINITY;
+    private String lastMoveIssue="";
     void continuation(int rounds){stalledRounds=rounds;}
 
     LocalDefense(RobotBody body,Set<UUID> screened) {
@@ -71,6 +74,7 @@ final class LocalDefense implements Work {
                 mob instanceof Enemy && mob.isAlive() && !WorldGuard.protectedMob(mob) && (mob.getTarget()==actor
                         && (actor.hasLineOfSight(mob) || actor.distanceToSqr(mob)<=16)
                         || recentlyAttackedBy(actor,mob) && actor.distanceToSqr(mob)<=100));
+        threats=body.threatMonitor().actionable(body,threats);
         if (screened==null || screened.isEmpty()) return threats;
         screened.removeIf(id -> !(actor.level().getEntity(id) instanceof Mob mob) || !mob.isAlive()
                 || actor.distanceToSqr(mob)>144 || !behindCover(actor,mob));
@@ -141,6 +145,7 @@ final class LocalDefense implements Work {
                 .filter(mob -> mob.getUUID().equals(target)).findFirst().orElse(closest);
         if (!opponent.getUUID().equals(target)) {
             target=opponent.getUUID();
+            lastCombatProgress=ticks; bestRange=Double.POSITIVE_INFINITY;
             creeperRearmUntil=0;
             targetPosition=null;
             rejected.clear();
@@ -150,6 +155,8 @@ final class LocalDefense implements Work {
         boolean detonate=opponent instanceof Creeper creeper && (creeper.isIgnited() || creeper.getSwellDir()>0);
         boolean visible=actor.hasLineOfSight(opponent);
         boolean inReach=visible && actor.canAttack(opponent) && actor.isWithinEntityInteractionRange(opponent,0);
+        double range=actor.distanceToSqr(opponent);
+        if (range<bestRange-.5) { bestRange=range; lastCombatProgress=ticks; }
         boolean creeperDanger=false;
         if (opponent instanceof Creeper creeper) {
             boolean armed=selectWeapon() || usableWeapon(actor.getMainHandItem());
@@ -159,7 +166,8 @@ final class LocalDefense implements Work {
             creeperDanger=creeper.isIgnited() || !armed || actor.getHealth()<14
                     || detonate && !opening || ticks<creeperRearmUntil && actor.distanceToSqr(opponent)<25;
         }
-        boolean needsRetreat=creeperDanger || actor.getHealth()<=9 || threats.size()>2;
+        boolean stalled=ticks-lastCombatProgress>=60;
+        boolean needsRetreat=creeperDanger || actor.getHealth()<=9 || threats.size()>2 || stalled;
         if (needsRetreat!=retreat) {
             retreat=needsRetreat;
             rejected.clear();
@@ -174,7 +182,10 @@ final class LocalDefense implements Work {
                 guard(opponent,true);
                 return null;
             }
-            if (movement==null && ticks>=nextMove) startMove(escapeStance(threats,opponent));
+            if (movement==null && ticks>=nextMove) {
+                if (stalled) stalledRounds=Math.max(1,stalledRounds);
+                startMove(escapeStance(threats,opponent));
+            }
             if (movement!=null) {
                 releaseShield();
                 tickMove();
@@ -221,6 +232,7 @@ final class LocalDefense implements Work {
         strikes++;
         float dealt=Math.max(0,before-opponent.getHealth()-opponent.getAbsorptionAmount());
         if (dealt>0) {
+            lastCombatProgress=ticks;
             hits++;
             damage+=dealt;
         }
@@ -249,7 +261,7 @@ final class LocalDefense implements Work {
     private void tickMove() {
         var result=movement.tick();
         if (result==null) return;
-        if (!result.state().equals("verified")) rejected.add(moveTo);
+        if (!result.state().equals("verified")) { rejected.add(moveTo); lastMoveIssue=result.code(); }
         cancelMove();
     }
 
@@ -330,6 +342,14 @@ final class LocalDefense implements Work {
     }
     private void shield() {
         var actor=body.player();
+        if (!actor.isUsingItem() && actor.getOffhandItem().isEmpty()) {
+            int slot=HandInventory.find(actor,body.cargoSlot(),stack -> stack.is(Items.SHIELD)
+                    && (!stack.isDamageableItem() || stack.getMaxDamage()-stack.getDamageValue()>1));
+            if (slot>=0) {
+                actor.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND,actor.getInventory().removeItem(slot,1));
+                actor.getInventory().setChanged();
+            }
+        }
         if (!actor.isUsingItem() && actor.getOffhandItem().is(Items.SHIELD)) {
             actor.startUsingItem(InteractionHand.OFF_HAND);
             shielding=actor.isUsingItem();
@@ -350,6 +370,8 @@ final class LocalDefense implements Work {
         return Map.ofEntries(Map.entry("threat",threat),Map.entry("phase",phase),Map.entry("strikes",strikes),
                 Map.entry("hits",hits),Map.entry("damage",damage),Map.entry("defeats",defeats),
                 Map.entry("guardTicks",guardTicks),Map.entry("coverTicks",coverTicks),Map.entry("retreated",everRetreated),
+                Map.entry("ticksWithoutCombatProgress",ticks-lastCombatProgress),Map.entry("lastMoveIssue",lastMoveIssue),
+                Map.entry("threatAssessment",body.threatMonitor().evidence()),
                 Map.entry("healthLost",Math.max(0,health-body.player().getHealth())),
                 Map.entry("feet",WorldAccess.coords(body.player().blockPosition())));
     }

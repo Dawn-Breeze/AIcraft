@@ -11,9 +11,21 @@ import net.minecraft.world.level.ChunkPos;
 final class ProspectSearch {
     static final String FIELD="prospectSearch";
     private static final int MAX_BANDS=6, MAX_CHUNKS=1024;
-    record Target(List<Integer> position,int attempts,String failure,List<UUID> drops) {
+    record Target(List<Integer> position,int attempts,String failure,List<UUID> drops,
+                  List<Integer> failedFrom,long failedAt,long terrainStamp) {
+        Target(List<Integer> position,int attempts,String failure,List<UUID> drops) {
+            this(position,attempts,failure,drops,null,0,0);
+        }
         Target(BlockPos pos) { this(WorldAccess.coords(pos),0,"",List.of()); }
         BlockPos pos() { return new BlockPos(position.get(0),position.get(1),position.get(2)); }
+        boolean retryable(RobotBody body) {
+            return failedFrom==null || body.player().blockPosition().distSqr(new BlockPos(failedFrom.get(0),failedFrom.get(1),failedFrom.get(2)))>=9
+                    || body.blockBreaks()!=terrainStamp || body.player().level().getGameTime()-failedAt>=200;
+        }
+        Target failed(RobotBody body,String code) {
+            return new Target(position,attempts+1,code,drops,WorldAccess.coords(body.player().blockPosition()),
+                    body.player().level().getGameTime(),body.blockBreaks());
+        }
     }
     record Coverage(int hits,boolean truncated,int loadFailures,long lastLoadFailure,List<Target> targets) {
         static final Coverage UNKNOWN=new Coverage(-1,false,0,0,List.of());

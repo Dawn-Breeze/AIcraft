@@ -124,7 +124,8 @@ final class ProjectDesk {
                 (robot,args)->new MachineFeed(this,robot,args));
         tools.register("pack.unbundle","从机器人堆叠空盒拆出一只，需一个空槽。","","",(robot,args)->Work.immediate(()->
                 RobotSupplies.splitOne(robot.player())?Work.Receipt.verified("已拆出一个空盒"):Work.Receipt.blocked("没有堆叠空盒或背包已满")));
-        tools.register("pack.service","按主人设置补充随身物资及整理指定物品。","","",(robot,args)->logistics.create(robot,false));
+        tools.register("pack.service","按主人设置补充随身物资及整理指定物品。foodOnly=true 时只从配置的补给源取普通食物。","","foodOnly",
+                (robot,args)->args.has("foodOnly")&&Tools.bool(args,"foodOnly")?logistics.foodService(robot):logistics.create(robot,false));
         tools.register("machine.assemble","使用已登记的九路复杂配方合成站。recipe 为完整配方 ID，amount 为需求件数，整盒生产。可选 inputs 为每个非空配方格的物品 ID 数组。","id recipe amount","inputs plan",
             (robot,args)->new AssemblyStation(this,robot,Tools.string(args,"id",48),Tools.string(args,"recipe",128),
                     Tools.integer(args.get("amount"),"amount",1,65536),args.has("inputs")?Arrays.asList(AICraft.JSON.fromJson(args.get("inputs"),String[].class)):List.of(),

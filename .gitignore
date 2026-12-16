@@ -18,6 +18,10 @@ events.jsonl
 active-goal-v3.json
 routes-v1.json
 
+# 本地专题记录与自主运行复盘（含本机路径与存档日志，不入库）
+/AUTONOMOUS_PLAY.md
+/AUTONOMOUS-PLAY-REPORT-*.md
+
 # 本地凭据
 *.key
 key.txt

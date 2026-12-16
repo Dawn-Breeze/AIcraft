@@ -20,6 +20,10 @@ final class FacilityManager {
     private final Map<String,Site> active=new LinkedHashMap<>();
     private record Deposit(net.minecraft.world.item.ItemStack stack,int count){}
     private final Map<String,Deposit> suppliedFuel=new HashMap<>();
+    private final Map<String,Deposit> outputs=new HashMap<>();
+    private final Map<String,Map<String,Integer>> batches=new HashMap<>();
+    private final Set<String> finished=new LinkedHashSet<>();
+    private final Map<String,Long> retryAfter=new HashMap<>();
     private record Site(ServerLevel level,BlockPos pos,String id,FurnaceBlockEntity oven){}
     private static String key(ServerLevel w,BlockPos p){return WorldAccess.dimension(w)+"/"+p.asLong();}
     FacilityManager(Path dir){
@@ -37,14 +41,14 @@ final class FacilityManager {
         if(!state.is(Blocks.FURNACE)&&!state.is(Blocks.CRAFTING_TABLE))return;
         var site=new Site(w,p.immutable(),WorldAccess.id(state),w.getBlockEntity(p) instanceof FurnaceBlockEntity f?f:null);
         String id=key(w,p);
-        mgr.suppliedFuel.remove(id);
-        mgr.active.put(id,site);
+        mgr.suppliedFuel.remove(id);mgr.outputs.remove(id);mgr.batches.remove(id);mgr.finished.remove(id);
+        mgr.retryAfter.remove(id);mgr.active.put(id,site);
         mgr.records.add(id,AICraft.JSON.toJsonTree(Map.of("dimension",WorldAccess.dimension(w),
                 "pos",WorldAccess.coords(p),"block",site.id,"tick",w.getGameTime())));
         mgr.save();
     }
     void forget(ServerLevel w,BlockPos p){
-        String k=key(w,p);active.remove(k);suppliedFuel.remove(k);
+        String k=key(w,p);retryAfter.remove(k);active.remove(k);suppliedFuel.remove(k);outputs.remove(k);batches.remove(k);finished.remove(k);
         if(records.remove(k)!=null)save();
     }
     void observeFuel(ServerPlayer actor,JsonObject call,Work.Receipt result){
@@ -55,11 +59,55 @@ final class FacilityManager {
         if(s==null||s.oven==null)return;
         var fuel=s.oven.getItem(1);
         String tool=call.get("tool").getAsString();
-        if(tool.equals("inventory.take")||tool.equals("inventory.move")){suppliedFuel.remove(k);return;}
+        var input=s.oven.getItem(0);var output=s.oven.getItem(2);
+        if(tool.equals("inventory.move")){batches.remove(k);outputs.remove(k);finished.remove(k);suppliedFuel.remove(k);return;}
+        if(tool.equals("inventory.take")){
+            if(input.isEmpty()&&batches.containsKey(k)){
+                if(output.isEmpty())finished.add(k);
+                else if(CraftBatch.usable(output)&&batches.get(k).getOrDefault(WorldAccess.item(output),0)==output.getCount()){
+                    outputs.put(k,new Deposit(output,output.getCount()));
+                    finished.add(k);
+                }
+            }
+            return;
+        }
+        if(tool.equals("inventory.put")){
+            finished.remove(k);outputs.remove(k);
+            if(!input.isEmpty()&&WorldAccess.item(input).equals(Warehouse.get(args,"item",""))){
+                batches.remove(k);
+                if(output.isEmpty() && result.evidence() instanceof Map<?,?> data && data.get("moved") instanceof Number n
+                        &&n.intValue()==input.getCount()){
+                    var book=new BatchRecipes(actor,true);
+                    var matches=new HashMap<String,Integer>();
+                    book.recipes.forEach((id,recipes)->{
+                        for(var r:recipes)if(book.cooks(r.id())&&r.slots().size()==1&&r.slots().getFirst().contains(WorldAccess.item(input)))
+                            matches.put(id,r.yield()*n.intValue());
+                    });
+                    if(!matches.isEmpty())batches.put(k,matches);
+                }
+            }
+        }
         if(tool.equals("inventory.put")&&(fuel.is(Items.COAL)||fuel.is(Items.CHARCOAL))
                 &&CraftBatch.usable(fuel)&&WorldAccess.item(fuel).equals(Warehouse.get(args,"item",""))
                 &&result.evidence() instanceof Map<?,?> ev && ev.get("moved") instanceof Number moved
                 &&fuel.getCount()<=moved.intValue())suppliedFuel.put(k,new Deposit(fuel,fuel.getCount()));
+    }
+    boolean readyForCleanup(ServerPlayer actor){
+        for(var k:List.copyOf(finished)){
+            var site=active.get(k);
+            if(site!=null&&site.level==actor.level()&&actor.blockPosition().distSqr(site.pos)<=100
+                    &&site.level.getGameTime()>=retryAfter.getOrDefault(k,0L)&&intact(site,actor)
+                    &&spaceSlot(actor.getInventory(),AssemblyStation.stack(site.id))>=0)return true;
+        }
+        return false;
+    }
+    private void retrieveOutput(Site site,ServerPlayer actor){
+        if(site.oven==null||!site.oven.getItem(0).isEmpty()||WorldAccess.contact(actor,actor.getEyePosition(),site.pos,null)==null)return;
+        var k=key(site.level,site.pos);var tracked=outputs.get(k);
+        var stack=site.oven.getItem(2);
+        if(tracked==null||tracked.stack!=stack||tracked.count!=stack.getCount())return;
+        int slot=spaceSlot(actor.getInventory(),stack);
+        if(slot>=0&&move(site.oven,2,actor.getInventory(),slot,tracked.count)>0)outputs.remove(k);
     }
     private boolean intact(Site site,ServerPlayer actor){
         var w=site.level;var p=site.pos;
@@ -108,17 +156,18 @@ final class FacilityManager {
         records.entrySet().stream().skip(Math.max(0,records.size()-6)).forEach(e->list.add(e.getValue().deepCopy()));
         out.add("sites",list);return out;
     }
-    Work recovery(RobotBody body){return new Recover(body);}
+    Work recovery(RobotBody body,boolean pendingOnly){return new Recover(body,pendingOnly);}
     Work wrap(RobotBody body,Work task){
         return new Work(){
             Receipt result;
             Work cleanup;
+            final Set<Site> existing=new HashSet<>(active.values());
             public Receipt tick(){
                 if(result==null){
                     result=task.tick();
                     if(result==null)return null;
                     if(!result.state().equals("verified") || nearby(body).isEmpty())return result;
-                    cleanup=new Recover(body);
+                    cleanup=new Recover(body,false);
                 }
                 var done=cleanup.tick();if(done==null)return null;
                 var ev=AICraft.JSON.toJsonTree(result.evidence()).getAsJsonObject();
@@ -128,10 +177,17 @@ final class FacilityManager {
             private Work current(){return cleanup==null?task:cleanup;}
             public Object progress(){return current().progress();}
             public boolean yieldForDefense(){return current().yieldForDefense();}
+            public boolean needsShore(){return current().needsShore();}
             public boolean allowsTransit(String d){return current().allowsTransit(d);}
             public List<List<Integer>> recoveryTargets(){return current().recoveryTargets();}
             public List<String> recoveryEntities(){return current().recoveryEntities();}
-            public void cancel(){current().cancel();}
+            public void cancel(){
+                current().cancel();
+                if(cleanup==null||result==null)for(var entry:active.entrySet()){
+                    var site=entry.getValue();
+                    if(!existing.contains(site)&&(site.oven==null||site.oven.isEmpty()))finished.add(entry.getKey());
+                }
+            }
         };
     }
     private final class Recover implements Work{
@@ -141,7 +197,12 @@ final class FacilityManager {
         Site site;
         Work action;
         int before,elapsed;
-        Recover(RobotBody b){body=b;todo=new ArrayDeque<>(nearby(b));}
+        Recover(RobotBody b,boolean pendingOnly){
+            body=b;todo=new ArrayDeque<>(nearby(b));
+            if(pendingOnly)todo.removeIf(s->!finished.contains(key(s.level,s.pos))
+                    ||s.level.getGameTime()<retryAfter.getOrDefault(key(s.level,s.pos),0L));
+            for(var s:todo)if(s.oven==null||s.oven.isEmpty())finished.add(key(s.level,s.pos));
+        }
         public void cancel(){if(action!=null)action.cancel();}
         public Object progress(){return Map.of("recovery",results,"remaining",todo.size());}
         public List<List<Integer>> recoveryTargets(){return site==null?List.of():List.of(WorldAccess.coords(site.pos));}
@@ -150,6 +211,8 @@ final class FacilityManager {
             cancel();action=null;
             var row=Map.of("pos",WorldAccess.coords(site.pos),"block",site.id,"outcome",code);
             results.add(row);AICraft.partner(site.level.getServer()).audit("facility/recovery",row);
+            String k=key(site.level,site.pos);
+            if(finished.contains(k))retryAfter.put(k,site.level.getGameTime()+1200);
             todo.remove();site=null;elapsed=0;
         }
         public Receipt tick(){
@@ -160,11 +223,12 @@ final class FacilityManager {
             var stack=AssemblyStation.stack(site.id);
             if(action==null){
                 if(!intact(site,a)){finish("SITE_CHANGED");return null;}
-                if(site.oven!=null&&!site.oven.isEmpty()&&suppliedFuel.containsKey(key(site.level,site.pos))
+                if(site.oven!=null&&!site.oven.isEmpty()&&(suppliedFuel.containsKey(key(site.level,site.pos))||outputs.containsKey(key(site.level,site.pos)))
                         &&WorldAccess.contact(a,a.getEyePosition(),site.pos,null)==null){
                     action=new Navigation(body,site.pos,Navigation.Mode.TOUCH,null).traversalOnly();
                     return null;
                 }
+                retrieveOutput(site,a);
                 retrieveFuel(site,a);
                 if(!usable(site,a)||spaceSlot(pack,stack)<0||site.oven!=null&&HandInventory.find(a,body.cargoSlot(),
                         x->x.isCorrectToolForDrops(site.level.getBlockState(site.pos)))<0){

@@ -59,6 +59,12 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
     private boolean exploreFrontier;
     private PathNode frontier;
     private Optional<IPath> result = Optional.empty();
+    private java.util.function.Predicate<Moves> movementFilter = move -> true;
+    private java.util.function.BiPredicate<net.minecraft.core.BlockPos,net.minecraft.core.BlockPos> transitionFilter;
+
+    /** Restrict a planning-only search to transitions its owning executor can safely perform. */
+    public void movementFilter(java.util.function.Predicate<Moves> filter) { movementFilter=filter; }
+    public void transitionFilter(java.util.function.BiPredicate<net.minecraft.core.BlockPos,net.minecraft.core.BlockPos> filter) { transitionFilter=filter; }
 
     /**
      * Run a bounded slice of Baritone A* on the server tick thread. Preserve the heap,
@@ -94,6 +100,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 return resolve(Optional.of(new Path(realStart, startNode, currentNode, numNodes, goal, calcContext)));
             }
             for (Moves moves : allMoves) {
+                if (!movementFilter.test(moves)) continue;
                 int newX = currentNode.x + moves.xOffset;
                 int newZ = currentNode.z + moves.zOffset;
                 if (!calcContext.getBaritone().allowsPathPosition(newX,newZ)) continue;
@@ -152,6 +159,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                             SettingsUtil.maybeCensor(res.y),
                             SettingsUtil.maybeCensor(currentNode.y + moves.yOffset)));
                 }
+                if (transitionFilter!=null && !transitionFilter.test(new net.minecraft.core.BlockPos(currentNode.x,currentNode.y,currentNode.z),
+                        new net.minecraft.core.BlockPos(res.x,res.y,res.z))) continue;
                 long hashCode = BetterBlockPos.longHash(res.x, res.y, res.z);
                 if (isFavoring) {
                     // see issue #18

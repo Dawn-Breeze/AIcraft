@@ -17,7 +17,7 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Single writer for one body. Player messages and completed jobs wake the scheduler at action boundaries. */
 final class Partner {
     private record PlayerMessage(UUID owner,String text,JsonObject scene,long seq) {}
-    static final Set<String> RECOVERABLE_WRITES = Set.of("facility.recover","pack.clean","world.use_item","world.traverse","body.set_spawn","world.open_loot","combat.attack","combat.shoot","inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
+    static final Set<String> RECOVERABLE_WRITES = Set.of("world.excavate","facility.recover","pack.clean","world.use_item","world.traverse","body.set_spawn","world.open_loot","combat.attack","combat.shoot","inventory.take","inventory.put","inventory.move","inventory.configure","pack.portable_move",TransferWork.TOOL,
         "world.act","world.goto","world.collect","mine.prospect",ResourceGoal.TOOL,"pack.select_tool","pack.restock_slot","pack.equip","storage.restock","farm.harvest_replant","redstone.set_lever",
         "build.place_on","redstone.press","redstone.configure","redstone.interact","redstone.frame","craft.execute","travel.go","route.go","route.back","route.resume","route.cross","combat.engage","skills.run","machine.run","machine.assemble","pack.service","pack.unbundle","machine.deposit","machine.withdraw","logistics.fetch","machine.feed","items.obtain","trade.buy","pack.drop","pack.give","combat.clear","world.sweep","body.wait","companion.move");
     private static final Set<String> TRANSFER_LOOKUPS=Set.of("route.list","memory.recall","world.find","world.block","inventory.inspect");
@@ -55,11 +55,9 @@ final class Partner {
     private RouteBook.Location motionStart;
     private final List<List<Integer>> motionVia=new ArrayList<>();
     private LocalDefense defense;
-    private Prospecting screenedExcavation;
-    private final Set<UUID> screenedExcavationThreats=new HashSet<>();
     private String defenseGoal;
     private boolean defensePaused;
-    private int safeTicks,landingTicks,lastSafetyTick,foodNotice,nextSpawnTick;
+    private int safeTicks,landingTicks,lastSafetyTick,foodNotice,nextSpawnTick,foodServiceAfter;
     private boolean dead;
     private Map<String,Integer> lastInventory=Map.of();
     private long nextDefense;
@@ -112,8 +110,8 @@ final class Partner {
         machines.desk=engineering;
         VillagerTrade.register(tools,machines);
         ObtainWork.register(tools,engineering);
-        tools.register("facility.recover","回收附近本次会话中机器人自行部署且已空闲的临时工作台、熔炉，保留受保护或有物资的设施。","","",
-                (b,args)->facilities.recovery(b));
+        tools.register("facility.recover","回收附近本次会话中机器人自行部署且已空闲的临时工作台、熔炉，保留受保护或有物资的设施。","","pendingOnly",
+                (b,args)->facilities.recovery(b,args.has("pendingOnly")&&Tools.bool(args,"pendingOnly")));
         ledger=new GoalLedger(dir);
         tools.register("pack.clean","自主任务可在主背包空槽≤4时丢弃无存入区的普通余料，amount=1..64。禁止货物、装备、特殊及目标物品。","item amount","",
                 (robot,args)->Work.immediate(()->{
@@ -770,6 +768,13 @@ final class Partner {
     private void start(String tool,JsonObject args,boolean agent,JsonObject resumeWait,boolean manualTransfer) {
         if(agent&&tool.equals(FetchWork.TOOL)&&"toss".equals(Warehouse.get(args,"delivery",""))
                 &&!ledger.instruction().matches("(?s).*(丢给我|扔给我|抛给我).*"))throw new IllegalArgumentException("需要明确指定向玩家抛出");
+        if(agent&&autonomous()&&tool.equals("world.use_item")&&!args.has("waitForCatch")&&args.has("look")
+                &&"minecraft:fishing_rod".equals(Warehouse.get(args,"item",""))&&body.player().fishing==null){
+            var target=WorldAccess.state(body.player().level(),Tools.position(args,"look"));
+            if(target!=null&&target.getFluidState().is(net.minecraft.tags.FluidTags.WATER)){
+                args=args.deepCopy();args.addProperty("waitForCatch",true);
+            }
+        }
         boolean writes=worldAction(tool);
         boolean prospecting=agent && (tool.equals("mine.prospect") || tool.equals(ResourceGoal.TOOL));
         boolean resumeProspect=prospecting && resumeWait!=null;
@@ -821,7 +826,11 @@ final class Partner {
         call.addProperty("job",job);
         call.addProperty("startTick",server.getTickCount());
         call.addProperty("feetBefore",body.player().blockPosition().toShortString());
-        if(agent)TaskPlan.count(ledger.goal,"operations",1);
+        if(agent){
+            TaskPlan.count(ledger.goal,"operations",1);
+            var baseline=ledger.goal.getAsJsonObject("decisionBaseline");
+            if(baseline!=null)call.add("requestId",baseline.get("requestId"));
+        }
         if (resumeProspect) call.add("resumedFrom",resumeWait.get("job"));
         call.addProperty("tool",tool);
         if(agent)call.addProperty("stateBefore",TaskActivity.fingerprint(body.player()));
@@ -972,9 +981,8 @@ final class Partner {
                 if (!equipped.isEmpty()) journal.append("gear/armor",activeTask(),equipped);
             }
             // WaterWork already owns a reversible dive. Other work can unexpectedly fall in.
-            boolean managedDive=work instanceof Prospecting p && p.needsShore()
-                    || work instanceof GroundCollection g && g.needsShore();
-            if (!defensePaused && !managedDive && (survival.rescuing() || work!=null || activeTask()!=null)
+            boolean managedDive=work!=null && work.needsShore();
+            if (!defensePaused && !managedDive && (survival.rescuing() || work!=null || activeTask()!=null || body!=null&&body.online()&&body.player().isInWater())
                     && survival.rescueTick(body,server.getTickCount(),this::suspendForWater,this::survivalEvent)) return;
             if (work instanceof TransferWork && !ledger.transferHoldsCargo() && ledger.activate(null,true)) {
                 interrupt("TRANSFER_YIELDED_TO_URGENT_TASK");
@@ -1002,6 +1010,11 @@ final class Partner {
                         && (trackedProspecting() || pureMotion(Warehouse.get(call,"tool",""))) && !managedDive
                         && body.player().onGround() && body.player().getFoodData().getFoodLevel()<=12
                         && LocalSurvival.chooseFood(body.player(),body.cargoSlot())<0 && work.yieldForDefense()){
+                    String food=engineering.logistics.pullMeal(body,this::reservedMaterial);
+                    if(!food.isEmpty()){
+                        audit("local/food",Map.of("source","portable","item",food,"continueJob",call.get("job")));
+                        return;
+                    }
                     foodNotice=server.getTickCount()+1200;
                     settle(Work.Receipt.partial("FOOD_RESERVE_EMPTY",work.progress()));
                     Progress.replan(ledger.goal,"FOOD_RESERVE_EMPTY");ledger.saveCheckpoint();return;
@@ -1055,6 +1068,14 @@ final class Partner {
             if (canAdvance && !ledger.queuePaused() && ledger.activate(null,false)) switched();
             if (ledger.state().equals("active") && ledger.activate(null,true)) switched();
             if(!ledger.state().equals("active") || player()==null) return;
+            if(ledger.goal.has("decisionCooldown")){
+                long now=server.overworld().getGameTime();
+                long until=ledger.goal.get("decisionCooldown").getAsLong();
+                if(!ledger.goal.has("unreadUpdate")&&now<until&&until-now<=6000)return;
+                ledger.goal.remove("decisionCooldown");
+                audit("local/retry_ready",Map.of("scheduledTick",until,"tick",now));
+                ledger.save();
+            }
             if(delay>0) { delay--; return; }
             if(!ensureForTick())return;
             if(!body.player().isAlive()) return;
@@ -1254,19 +1275,14 @@ final class Partner {
         if(defense==null) {
             if(cancellationPending() || defensePaused || server.getTickCount()<nextDefense) return false;
             if(body==null || !body.online() || !body.player().isAlive()) return false;
-            if (work!=screenedExcavation) {
-                screenedExcavationThreats.clear();
-                screenedExcavation=work instanceof Prospecting excavation ? excavation : null;
-            }
-            var screened=screenedExcavation==null?null:screenedExcavationThreats;
-            var threats=LocalDefense.threats(body,screened);
+            var threats=LocalDefense.threats(body,null);
             if(threats.isEmpty()){continuity.clearPassing();return false;}
             if(work!=null && call!=null && Set.of("world.goto","travel.go","route.go","route.back","companion.move")
                     .contains(Warehouse.get(call,"tool","")) && continuity.passing(body.player(),threats,server.getTickCount()))return false;
             if(work!=null && (body.generation()!=generation || !work.yieldForDefense())) return false;
             invalidateRequest();
             survival.yieldToDefense();
-            defense=new LocalDefense(body,screened);
+            defense=new LocalDefense(body,null);
             defense.continuation(continuity.begin(body,threats,server.getTickCount()));
             defenseGoal=ledger.state().equals("active") ? ledger.id() : null;
             journal.append("defense/start",defenseGoal,Map.of("idle",defenseGoal==null,"repeat",continuity.rounds,
@@ -1370,7 +1386,9 @@ final class Partner {
         }
         if(agent && ledger.goal.has("uncertainWrite") && result.state().equals("verified") && checksUncertainWrite(call)){
             var previous=ledger.goal.remove("uncertainWrite").getAsJsonObject();
-            previous.add("checkedBy",call.get("job"));ledger.goal.add("lastUncertainWrite",previous);
+            previous.add("checkedBy",call.get("job"));
+            previous.addProperty("checkedAt",actor.level().getGameTime());
+            ledger.goal.add("lastUncertainWrite",previous);
         }
         if (prospecting && !ResourceGoal.TOOL.equals(call.get("tool").getAsString())) ProspectBatch.record(ledger.goal,call);
         if (agent) {
@@ -1385,6 +1403,7 @@ final class Partner {
                     int remaining=pending.has(entry.getKey())?pending.get(entry.getKey()).getAsInt():0;
                     if(remaining<entry.getValue().getAsInt()){
                         entry.setValue(new JsonPrimitive(remaining));TaskPlan.count(ledger.goal,"objectiveAdvances",1);
+                        GoalScheduler.advanceRoot(ledger.goal);
                         ledger.goal.remove("stalled");ledger.goal.remove("idleRounds");
                     }
                 }
@@ -1551,6 +1570,47 @@ final class Partner {
             return false;
         }
     }
+    // The write identity belongs to the ledger. A later navigation receipt must not replace it.
+    private boolean reviewableUse(JsonObject action){
+        if(action==null)return false;
+        String tool=Warehouse.get(action,"tool","");
+        if(tool.equals("world.use_item"))return true;
+        var args=action.getAsJsonObject("args");
+        if(!tool.equals("world.act")||!"use".equals(Warehouse.get(args,"op",""))||!args.has("pos")
+                ||!WorldAccess.dimension(body.player().level()).equals(Warehouse.get(action,"dimension","")))return false;
+        var pos=Tools.position(args,"pos");
+        var state=WorldAccess.state(body.player().level(),pos);
+        return state!=null&&!state.hasBlockEntity()&&WorldGuard.risk(body.player().level(),pos).isEmpty();
+    }
+    private boolean localReview(){
+        var goal=ledger.goal;
+        if(goal.has("transfer")||goal.has("unreadUpdate")||goal.get("learning").getAsBoolean())return false;
+        var action=goal.getAsJsonObject("action");
+        if(reviewableUse(action)
+                && !goal.has("uncertainWrite") && !ledger.transferHoldsCargo()){
+            var scene=Perception.recovery(body.player(),action);
+            goal.add("recoveryScene",scene);
+            var review=new JsonObject();
+            review.add("reconcile",action.get("job"));review.addProperty("outcome","unknown");
+            review.addProperty("checkpoint","使用物品后效果未证实，盘点现有物资，禁止直接重放");
+            reconcile(review);
+            goal.remove("lastError");
+            goal.addProperty("replan","UNVERIFIED_INTERACTION");
+            ledger.save();
+        }
+        var uncertain=goal.getAsJsonObject("uncertainWrite");
+        if(!goal.has("action")&&reviewableUse(uncertain)&&!uncertain.has("localInspection")){
+            String operation=Warehouse.get(uncertain,"tool","");
+            String inspection=operation.equals("world.act")?"world.block":"body.status";
+            var args=new JsonObject();
+            if(operation.equals("world.act"))args.add("pos",uncertain.getAsJsonObject("args").get("pos"));
+            uncertain.addProperty("localInspection",true);
+            audit("local/review",Map.of("job",uncertain.get("job"),"operation",operation,"inspection",inspection));
+            TaskPlan.count(goal,"localInspections",1);
+            start(inspection,args,true);return true;
+        }
+        return false;
+    }
     private void plan() {
         var interruptedFetch=ledger.goal.getAsJsonObject("action");
         if(interruptedFetch!=null&&suspendedFetch!=null&&suspendedJob.equals(Warehouse.get(interruptedFetch,"job",""))){
@@ -1560,6 +1620,28 @@ final class Partner {
             work=suspendedFetch;suspendedFetch=null;
             call=interruptedFetch.deepCopy();call.remove("reason");
             journal.append("local/fetch_resumed",ledger.id(),call);return;
+        }
+        if(localReview())return;
+        if(autonomous()&&!ledger.goal.get("learning").getAsBoolean()&&!ledger.goal.has("action")
+                &&!ledger.goal.has("transfer")&&!ledger.goal.has("uncertainWrite")&&!ledger.goal.has("unreadUpdate")
+                &&!ledger.goal.has(TaskPlan.QUEUE)&&!GoalScheduler.open(ledger.goal)
+                &&!ledger.goal.has(DeliveryProof.FIELD)&&!ledger.goal.has(Prospecting.DEFERRED)){
+            var organized=engineering.logistics.organize(body,this::reservedMaterial);
+            if(!organized.isEmpty()){
+                audit("local/organize",organized);
+                ledger.goal.add("packCare",AICraft.JSON.toJsonTree(organized));
+                ledger.save();return;
+            }
+            if(server.getTickCount()>=foodServiceAfter&&engineering.logistics.canRefillFood(body)){
+                foodServiceAfter=server.getTickCount()+3600;
+                var service=new JsonObject();service.addProperty("foodOnly",true);
+                audit("local/refill_food",Map.of("hunger",body.player().getFoodData().getFoodLevel()));
+                start("pack.service",service,true);return;
+            }
+            if(facilities.readyForCleanup(body.player())){
+                var pending=new JsonObject();pending.addProperty("pendingOnly",true);
+                start("facility.recover",pending,true);return;
+            }
         }
         var sceneAtOrder=ledger.goal.getAsJsonObject("messageScene");
         if(sceneAtOrder!=null&&sceneAtOrder.has("localOrder")&&ledger.revision()==0&&!ledger.goal.has("action")
@@ -1595,6 +1677,7 @@ final class Partner {
             scene.add("packPressure",engineering.logistics.pressure(body.player()));
         }
         if(context.has(TaskPlan.FIELD))context.add("remaining",TaskPlan.missing(context.getAsJsonObject(TaskPlan.FIELD),context.getAsJsonObject(DeliveryProof.FIELD),body.player()));
+        context.add("rootFocus",GoalScheduler.focus(context));
         if(!ledger.history.isEmpty())context.add("completedHistory",AICraft.JSON.toJsonTree(ledger.history));
         var messages=PlanningContext.build(context,scene,tools,skills,journal,machines.summaries("",16));
         var lastError=ledger.goal.getAsJsonObject("lastError");
@@ -1613,12 +1696,28 @@ final class Partner {
         metadata.put("intentRevision",revision);
         metadata.put("contextSha256",contextFingerprint(messages));
         metadata.put("snapshot",frame.reset());
+        if(frame.reset())metadata.put("snapshotReason",sessionContext.resetReason());
         metadata.put("appendedChars",frame.added());
         metadata.put("contextMessages",messages.size());
         TaskPlan.count(ledger.goal,frame.reset()?"snapshots":"deltas",1);
         metadata.put("commonPrefixChars",cacheUsage.prefix(task,messages));
         metadata.put("contextChars",messages.stream().mapToInt(m->m.get("content").length()).sum());
         metadata.put("idleRounds",TaskActivity.idle(ledger.goal));
+        metadata.put("rootFocus",context.get("rootFocus"));
+        var baseline=new JsonObject();
+        baseline.addProperty("requestId",requestId);
+        var previous=ledger.goal.getAsJsonObject("decisionBaseline");
+        var outcome=new JsonObject();
+        for(String key:List.of("operations","effects","objectiveAdvances","executionTicks","exceptions","localSteps","waitMs")){
+            long now=GoalScheduler.metric(ledger.goal,key);
+            baseline.addProperty(key,now);
+            if(previous!=null&&previous.has(key))outcome.addProperty(key,now-previous.get(key).getAsLong());
+        }
+        if(previous!=null){
+            outcome.add("requestId",previous.get("requestId"));
+            metadata.put("previousDecision",outcome);
+        }
+        ledger.goal.add("decisionBaseline",baseline);
         if (Boolean.getBoolean("aicraft.recordPlanning")) metadata.put("messages",messages);
         TaskPlan.count(ledger.goal,"requests",1);
         metadata.put("trigger",ledger.goal.has("lastError")?"retry":ledger.goal.has("lastResult")?"after_tool":"initial");
@@ -1950,7 +2049,7 @@ final class Partner {
     }
     private void reconcile(JsonObject reply) {
         var action=ledger.goal.getAsJsonObject("action");
-        if(action==null || !action.get("job").equals(reply.get("reconcile"))) throw new IllegalArgumentException("UNKNOWN_INTERRUPTED_JOB");
+        if(action==null || !action.get("job").equals(reply.get("reconcile")) && !new com.google.gson.JsonPrimitive("current").equals(reply.get("reconcile"))) throw new IllegalArgumentException("UNKNOWN_INTERRUPTED_JOB");
         if(!ledger.goal.has("recoveryScene")) throw new IllegalArgumentException("OBSERVE_RECOVERY_FIRST");
         var snapshot=Perception.recovery(body.player(),action);
         ledger.goal.add("recoveryScene",snapshot);
@@ -2014,6 +2113,12 @@ final class Partner {
             }
             feedback.addProperty("fieldHint", "field 是相对 receipt.evidence 的路径（如 occupied/0/item、slotCount），不要带 evidence/ 前缀，值不超过 500 字符");
         }
+        var pending=ledger.goal.getAsJsonObject("action");
+        if(pending!=null && !ledger.goal.has("transfer")){
+            feedback.addProperty("pendingOperation",Warehouse.get(pending,"tool",""));
+            feedback.addProperty("pendingJob",Warehouse.get(pending,"job",""));
+            feedback.addProperty("reviewHint","待核实的是 action，不是 lastResult。可用 recovery.read 查现场；未知结果单独返回 reconcile=current、outcome=unknown、checkpoint，禁止同时提交工具。");
+        }
         ledger.goal.add("lastError", feedback);
         ledger.save();
         if(transport){
@@ -2033,6 +2138,24 @@ final class Partner {
                 feedback.addProperty("recovery",errors<6?"读取已有 slots 和实际缺口，改用不同方法。不得靠重复查询、穿戴、改写阶段来重试。":"放弃本阶段失效策略，重读原委托与现场，保留未复核写入，选择不同的可执行方案。");
                 GoalScheduler.end(ledger.goal,"blocked","INVALID_DECISIONS",false);
                 ledger.goal.remove(TaskPlan.QUEUE);ledger.goal.remove(ProspectBatch.FIELD);
+            }
+            if(errors==6 && autonomous() && !ledger.goal.has("transfer")){
+                sessionContext.clear();
+                Progress.replan(ledger.goal,"REVIEW_CURRENT_SCENE");
+                audit("local/context_reset",Map.of("reason",reason,"attempt",errors));
+            }
+            if(autonomous()&&errors>=10&&!ledger.goal.has("transfer")&&!ledger.transferHoldsCargo()
+                    &&!ledger.goal.has("action")&&!ledger.goal.has("uncertainWrite")
+                    &&!ledger.goal.has("unreadUpdate")&&!ledger.goal.has(DeliveryProof.FIELD)){
+                int cycles=ledger.goal.has("recoveryCycles")?ledger.goal.get("recoveryCycles").getAsInt()+1:1;
+                int sleep=Math.min(6000,600<<Math.min(4,cycles-1));
+                ledger.goal.addProperty("decisionCooldown",server.overworld().getGameTime()+sleep);
+                ledger.goal.addProperty("recoveryCycles",cycles);
+                TaskPlan.count(ledger.goal,"recoveryBackoffs",1);
+                sessionContext.clear();
+                errors=7;repeats=0;lastAttempt="";
+                audit("local/decision_cooldown",Map.of("reason",reason,"cycle",cycles,"ticks",sleep));
+                ledger.save();return;
             }
             if(errors>=(autonomous()?10:4)){
                 pause("INVALID_DECISIONS","无法继续规划，已保存进度。最近原因 "+reason.substring(0,Math.min(reason.length(),128))+"。可用 /aicraft resume 继续。");

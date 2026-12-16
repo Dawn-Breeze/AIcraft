@@ -83,6 +83,9 @@ final class BreakWork implements Work {
         while (cursor < targets.size()) {
             if (target == null && !begin(actor, world)) continue;
             var now = WorldAccess.state(world, target);
+            if(actor.onGround()&&(target.equals(actor.getOnPos())||target.equals(actor.blockPosition().below()))){
+                fail(actor,"STANDING_ON_TARGET",Map.of("alternative","world.excavate"));continue;
+            }
             if (now == null) { fail(actor, "TARGET_UNLOADED", null); continue; }
             if (now != before) { fail(actor, "TARGET_CHANGED", Map.of("now", now.toString())); continue; }
             if (guard!=null && !guard.test(target)) { fail(actor, "UNSAFE_EXCAVATION", null); continue; }

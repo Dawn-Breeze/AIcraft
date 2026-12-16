@@ -262,7 +262,8 @@ final class GoalLedger {
         task.remove("lastError");
         task.remove("connectionRetries");
         task.remove("failedApproaches");
-        for(String field:List.of("bestRemaining","activityLog","stage","stageHistory","completionReview","idleRounds","replan","stalled"))task.remove(field);
+        task.addProperty("lastRootRequest",GoalScheduler.metric(task,"requests"));
+        for(String field:List.of("decisionBaseline","decisionCooldown","recoveryCycles","bestRemaining","activityLog","stage","stageHistory","completionReview","idleRounds","replan","stalled"))task.remove(field);
         if (task.get("state").getAsString().equals("waiting_input"))
             task.addProperty("state", current ? "active" : task.has("priority") ? "urgent" : "queued");
         task.addProperty("unreadUpdate", true);

@@ -51,6 +51,7 @@ final class RobotBody implements Baritone.Actuator {
     private final IntPredicate cargoSlot;
     private final FlightGear flightGear=new FlightGear();
     private final ExcavationPassages excavationPassages;
+    private final ThreatMonitor threatMonitor=new ThreatMonitor();
     private ServerPlayer player;
     private PortalTransit.Arrival latestPortal;
     private float forward, strafe;
@@ -141,6 +142,7 @@ final class RobotBody implements Baritone.Actuator {
     IntPredicate cargoSlot() { return cargoSlot; }
     FlightGear flightGear() { return flightGear; }
     ExcavationPassages excavationPassages() { return excavationPassages; }
+    ThreatMonitor threatMonitor() { return threatMonitor; }
     PortalTransit.Arrival latestPortal() { return latestPortal; }
     PortalTransit.Arrival capturePortal() {
         var arrival=PortalTransit.take(player);

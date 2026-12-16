@@ -77,6 +77,7 @@ final class FieldActions {
             var stack=inv.removeItem(e.getKey(),n);
             var entity=actor.drop(stack.copy(),false,Prediction.SERVER_ONLY);
             if(entity==null){inv.setItem(e.getKey(),e.getValue());break;}
+            Discard.justThrown(entity,actor);
             dropped+=n;entities.add(entity.getUUID().toString());
         }
         inv.setChanged();actor.inventoryMenu.broadcastChanges();

@@ -32,10 +32,12 @@ final class TaskActivity {
     static String key(String tool,JsonObject args){
         var sorted=new TreeMap<String,JsonElement>();
         args.entrySet().forEach(e->sorted.put(e.getKey(),e.getValue()));
-        if(tool.equals("resource.gather"))return tool+"/"+Warehouse.get(args,"item","");
+        if(tool.equals("resource.gather")){
+            sorted.keySet().retainAll(Set.of("item","minY","maxY","chunkRadius","maxDig"));
+        }
         return tool+"/"+Integer.toHexString(sorted.hashCode());
     }
-    private static int hits(JsonObject goal,String key,ServerPlayer actor,boolean area){
+    private static int hits(JsonObject goal,String key,ServerPlayer actor,boolean area,JsonObject args){
         var recent=goal.getAsJsonArray("activityLog");
         if(recent==null)return 0;
         int n=0,state=fingerprint(actor);
@@ -47,7 +49,7 @@ final class TaskActivity {
             if(age<0||age>(area?6000:360))continue;
             if(area){
                 if(!WorldAccess.dimension(actor.level()).equals(row.get("dimension").getAsString()) ||
-                        actor.blockPosition().distSqr(Tools.position(row,"feet"))>16*16)continue;
+                        (args.has("center")?Tools.position(args,"center"):actor.blockPosition()).distSqr(Tools.position(row,row.has("center")?"center":"feet"))>16*16)continue;
             }else if(row.get("state").getAsInt()!=state)continue;
             if(!row.get("effect").getAsBoolean())n++;
         }
@@ -82,6 +84,16 @@ final class TaskActivity {
     static void check(JsonObject goal,String tool,JsonObject args,ServerPlayer actor){
         if(goal.has("transfer")||goal.has("unreadUpdate")||goal.has("uncertainWrite")||
                 (goal.has(DeliveryProof.FIELD)&&tool.equals("inventory.inspect")))return;
+        if(goal.get("lastUncertainWrite") instanceof JsonObject checked&&checked.has("checkedAt")
+                &&checked.has("localInspection")&&tool.equals(Warehouse.get(checked,"tool",""))
+                &&WorldAccess.dimension(actor.level()).equals(Warehouse.get(checked,"dimension",""))
+                &&checked.get("args") instanceof JsonObject prior){
+            long age=actor.level().getGameTime()-checked.get("checkedAt").getAsLong();
+            if(age>=0&&age<200&&Objects.equals(args.get("item"),prior.get("item"))
+                    &&Objects.equals(args.get("pos"),prior.get("pos"))&&Objects.equals(args.get("op"),prior.get("op"))
+                    &&Objects.equals(args.get("look"),prior.get("look")))
+                throw new IllegalArgumentException("UNVERIFIED_INTERACTION 不要立即重放此前未证实的交互，先核对状态或更换方案");
+        }
         if(craft(tool)&&goal.get("materialBlocks") instanceof JsonObject blocks
                 &&blocks.get(key(tool,args)) instanceof JsonObject entry){
             var shortage=entry.getAsJsonObject("shortages");
@@ -91,9 +103,9 @@ final class TaskActivity {
                 throw new IllegalArgumentException("MATERIALS_UNCHANGED "+shortage+" 先解决缺口、使用其他来源或切换阶段");
             blocks.remove(key(tool,args));
         }
-        boolean area=tool.equals("resource.gather")&&!args.has("center");
+        boolean area=tool.equals("resource.gather");
         if((NEARBY.contains(tool)||area||tool.equals("craft.execute")||tool.equals("items.obtain")) &&
-                hits(goal,key(tool,args),actor,area)>=2)
+                hits(goal,key(tool,args),actor,area,args)>=2)
             throw new IllegalArgumentException("UNCHANGED_CONTEXT "+tool+" 条件未变化，改用其他资源点、目标或方法。");
     }
     private static boolean positive(JsonObject obj,String k){
@@ -107,7 +119,7 @@ final class TaskActivity {
         materialResult(g,name,call.getAsJsonObject("args"),ev,result.code(),p);
         boolean moved=!call.get("feetBefore").equals(call.get("feetAfter"));
         boolean arrival=moved&&result.state().equals("verified")&&Set.of("world.goto","route.go","travel.go","route.back").contains(name);
-        boolean effect=arrival || explored || positive(ev,"collected") || positive(ev,"completedSteps") ||
+        boolean effect=arrival || explored || positive(ev,"excavated") || new JsonPrimitive(true).equals(ev.get("interactionConfirmed")) || positive(ev,"collected") || positive(ev,"completedSteps") ||
                 positive(ev,"moved") || positive(ev,"delivered") ||
                 new JsonPrimitive(true).equals(ev.get("changed")) ||
                 (call.has("stateBefore") && call.get("stateBefore").getAsInt()!=state &&
@@ -132,6 +144,10 @@ final class TaskActivity {
         arr.add(AICraft.JSON.toJsonTree(Map.of("key",key(name,call.getAsJsonObject("args")),"tool",name,
                 "tick",p.level().getGameTime(),"state",state,"effect",effect,"code",result.code(),
                 "dimension",WorldAccess.dimension(p.level()),"feet",WorldAccess.coords(p.blockPosition()))));
+        if(name.equals("resource.gather")){
+            var args=call.getAsJsonObject("args");
+            arr.get(arr.size()-1).getAsJsonObject().add("center",args.has("center")?args.get("center"):AICraft.JSON.toJsonTree(WorldAccess.coords(p.blockPosition())));
+        }
         while(arr.size()>24)arr.remove(0);
         TaskPlan.count(g,effect?"effects":"withoutEffect",1);
         if(effect){g.remove("idleRounds");g.remove("stalled");}

@@ -71,7 +71,7 @@ final class GroundCollection implements Work {
     }
 
     int openedCount() { return opened.size(); }
-    boolean needsShore() { return water!=null; }
+    @Override public boolean needsShore() { return water!=null; }
 
     GroundCollection onlyDrops(Set<UUID> drops) {
         allowedDrops=Set.copyOf(drops);
@@ -98,7 +98,7 @@ final class GroundCollection implements Work {
             resetApproach();
             var candidates = new ArrayList<ItemEntity>();
             world.getEntities(EntityTypeTest.forClass(ItemEntity.class), new net.minecraft.world.phys.AABB(origin, origin).inflate(radius),
-                    entity -> !Discard.marked(entity) && entity.getItem().is(item) && !tried.contains(entity.getUUID())
+                    entity -> !Discard.marked(entity) && !Discard.recent(entity) && entity.getItem().is(item) && !tried.contains(entity.getUUID())
                             && (allowedDrops==null || allowedDrops.contains(entity.getUUID()))
                             && WorldAccess.state(world, entity.blockPosition()) != null && entity.distanceToSqr(origin) <= radius * radius,
                     candidates, 128);
