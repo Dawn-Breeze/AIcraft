@@ -1,0 +1,7 @@
+[
+  {"target":"water","input":"bucket","result":"water_bucket","source":true},
+  {"target":"lava","input":"bucket","result":"lava_bucket","source":true},
+  {"entity":"cow","input":"bucket","result":"milk_bucket"},
+  {"entity":"mooshroom","input":"bucket","result":"milk_bucket"},
+  {"entity":"mooshroom","input":"bowl","result":"mushroom_stew"}
+]

@@ -37,14 +37,19 @@ final class PlanningBudget {
         var metrics=goal.getAsJsonObject("metrics");
         long turns=metrics!=null&&metrics.has("requests")?metrics.get("requests").getAsLong():0;
         long progress=0;
-        if(metrics!=null)for(String k:goal.has(TaskPlan.FIELD)?List.of("objectiveAdvances"):List.of("goalsMet","changes"))
+        if(metrics!=null)for(String k:List.of("objectiveAdvances","goalsMet","milestones"))
             if(metrics.has(k))progress+=metrics.get(k).getAsLong();
         long prior=state.has("lastAdvance")?state.get("lastAdvance").getAsLong():0;
         long previousReview=state.has("strategyReview")?state.get("strategyReview").getAsLong():-20;
-        if(progress>=prior+4){
+        if(progress<prior||progress>=prior+4){
             used=new JsonArray();state.add("escalations",used);state.addProperty("lastAdvance",progress);
         }
-        if(!first && (idle>=5||goal.has("replan")||goal.has("stalled")||GoalScheduler.drift(goal)>=6) && turns-previousReview>=12){
+        // A long job by itself is not a reason to switch inference profiles.
+        // Review once per distinct stall. Movement and inventory churn do not renew this credit.
+        String stall=revision+"/"+progress+"/"+Warehouse.get(goal,"replan","");
+        if(!first && (idle>=6||goal.has("replan")) && !stall.equals(Warehouse.get(state,"reviewedStall",""))
+                && (goal.has("replan") || turns-previousReview>=6)){
+            state.addProperty("reviewedStall",stall);
             state.addProperty("strategyReview",turns);
             return new Turn("reassess_goals",state);
         }
@@ -77,7 +82,7 @@ final class PlanningBudget {
         identity.add("code",code);
         var args = last.getAsJsonObject("args");
         if (args != null) {
-            for (String field : List.of("pos", "from", "to", "fromDimension", "toDimension", "support", "entity", "id"))
+            for (String field : List.of("fromDimension","toDimension","item","op","mode"))
                 if (args.has(field)) identity.add(field,args.get(field));
         }
         return identity.toString();

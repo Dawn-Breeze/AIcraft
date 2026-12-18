@@ -32,10 +32,11 @@ final class ProjectDesk {
         Map<String,Integer> shipped=new TreeMap<>(),loss=new TreeMap<>(),remainders=new TreeMap<>();
         String last="",job="";
         ProjectOrder order=new ProjectOrder();
+        Map<String,String> shortfall=new TreeMap<>();
         Map<String,Integer> withdrawn=new TreeMap<>();
         int layer=-2048;
     }
-    record Material(String key,String item,String label,String rule,String build,int needed,int target,int fill,int shipped,int lost,int stack,boolean special,boolean custom){}
+    record Material(String key,String item,String label,String rule,String build,int needed,int target,int fill,int shipped,int lost,int stack,boolean special,boolean custom,String issue){}
     record History(String id,String title,String dimension,String position,String last){}
     record View(String name,String status,List<String> details,List<String> ports,List<String> machines,String options,
                 String dimension,boolean busy,List<Material> table,int blocks,int inventories,String stage,String order,
@@ -377,6 +378,7 @@ final class ProjectDesk {
         inspection.add("需求 "+n+" · 目标 "+t+" · "+(t/cap)+" 满盒 + "+(t%cap)+" 件 · 余量 "+Math.max(0,t-n));
         inspection.add("已交 "+checkpoint.shipped.getOrDefault(key,0)+" · 损耗 "+checkpoint.loss.getOrDefault(key,0)+
                 " · 货源保留 "+floor(key)+" · 生产批量 "+config.replenish.getOrDefault(id(item),0));
+        if(checkpoint.shortfall.containsKey(key))inspection.add("上次备货 · "+checkpoint.shortfall.get(key));
         for(var entry:config.ports){
             var p=config.scope.bind(this,entry);
             if(p.furnace())continue;
@@ -406,7 +408,7 @@ final class ProjectDesk {
             String key=e.getKey();var s=e.getValue();
             int delivered=sites.isEmpty()?carried.getOrDefault(key,0):checkpoint.shipped.getOrDefault(key,0);
             table.add(new Material(key,id(s),s.getHoverName().getString(),policy(key),buildMode(key),need(key),target(key,need(key)),
-                plan.stuffing.getOrDefault(key,0),delivered,checkpoint.loss.getOrDefault(key,0),s.getMaxStackSize(),protectedKey(key),order.amounts.containsKey(key)));
+                plan.stuffing.getOrDefault(key,0),delivered,checkpoint.loss.getOrDefault(key,0),s.getMaxStackSize(),protectedKey(key),order.amounts.containsKey(key),checkpoint.shortfall.getOrDefault(key,"")));
         }
         String destination=sites.isEmpty()?"机器人背包":sites.getFirst().pos().toShortString()+(sites.size()>1?" 等 "+sites.size()+" 处":"");
         var frame=ProjectOverlay.frame();

@@ -53,6 +53,7 @@ final class ProjectWork implements Work {
             case "supply.prepare" -> Phase.SUPPLY;
             default -> Phase.BUILD;
         };
+        if(phase==Phase.SUPPLY)d.checkpoint.shortfall.clear();
         d.status="正在执行 "+op;d.checkpoint.job=op;
         d.order.stage=phase==Phase.SUPPLY?"supply":phase==Phase.BUILD?"build":"verify";
         d.order.resume=d.order.stage;publish();

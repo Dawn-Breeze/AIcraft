@@ -192,7 +192,36 @@ final class RobotSupplies {
         }
         return "";
     }
+    boolean stowableTool(RobotBody b,int slot,java.util.function.Predicate<String> reserved){
+        var s=b.player().getInventory().getItem(slot);
+        if(s.isEmpty()||!s.isDamageableItem()||!Kit.surplus(b,slot))return false;
+        String id=WorldAccess.item(s);
+        return !reserved.test(id)&&!protect.contains(id)&&!d.protectedKey(id)
+                &&(d.plan==null||!d.plan.materials.containsKey(d.material(s)));
+    }
+    Map<String,Object> storageFacts(RobotBody body,java.util.function.Predicate<String> reserved,int wanted){
+        var p=body.player();var inv=p.getInventory();
+        var pockets=PortableStorage.bags(p);
+        int empty=0,eligible=0;
+        boolean busy=p.containerMenu!=p.inventoryMenu||!p.inventoryMenu.getCarried().isEmpty()||p.isUsingItem()
+                ||!p.onGround()||d.running!=null;
+        for(var c:pockets)if(c!=inv)for(int i=0;i<c.getContainerSize();i++)if(c.getItem(i).isEmpty())empty++;
+        for(int i=0;i<36;i++){
+            if(body.cargoSlot().test(i))busy=true;
+            var s=inv.getItem(i);
+            if(s.isEmpty()||PortableStorage.reserved(s)||i==inv.getSelectedSlot())continue;
+            String id=WorldAccess.item(s);
+            if(stowableTool(body,i,reserved)||CraftBatch.usable(s)&&junk.contains(id)&&!reserved.test(id)
+                    &&!protectedMaterial(s)&&!d.protectedKey(id)&&(d.plan==null||!d.plan.materials.containsKey(d.material(s))))eligible++;
+        }
+        return Map.of("wantedFreeSlots",wanted,"boundPockets",pockets.size()-1,"emptyPocketSlots",empty,
+                "eligibleCandidates",eligible,"scope","portable_only","reason",busy?"BUSY_OR_CARGO":
+                pockets.size()==1?"NO_PORTABLE_STORAGE":eligible==0?"NO_STOWABLE_ITEMS":"NO_COMPATIBLE_SPACE");
+    }
     Map<String,Object> organize(RobotBody body,java.util.function.Predicate<String> reserved) {
+        return organize(body,reserved,6);
+    }
+    Map<String,Object> organize(RobotBody body,java.util.function.Predicate<String> reserved,int wanted) {
         var actor=body.player();var inv=actor.getInventory();
         if(actor.containerMenu!=actor.inventoryMenu||!actor.inventoryMenu.getCarried().isEmpty()
                 ||actor.isUsingItem()||!actor.onGround()||d.running!=null)return Map.of();
@@ -203,28 +232,28 @@ final class RobotSupplies {
             if(inv.getItem(i).isEmpty())free++;
         }
         boolean hungry=actor.getFoodData().getFoodLevel()<=14&&LocalSurvival.chooseFood(actor,body.cargoSlot())<0;
-        if(free>4&&!hungry)return Map.of();
-        int original=free;
+        if(free>=wanted&&!hungry)return Map.of();
+        int original=free,merged=0;
         var stored=new ArrayList<String>();
-        for(int i=35;i>=9&&free<6;i--){
+        for(int i=35;i>=9&&free<wanted;i--){
             var s=inv.getItem(i);if(s.isEmpty()||!s.isStackable()||PortableStorage.reserved(s))continue;
             for(int j=0;j<i&&!s.isEmpty();j++){
                 var target=inv.getItem(j);
                 if(!ItemStack.isSameItemSameComponents(s,target))continue;
                 int n=Math.min(s.getCount(),target.getMaxStackSize()-target.getCount());
                 if(n<=0)continue;
-                target.grow(n);s.shrink(n);
+                target.grow(n);s.shrink(n);merged+=n;
                 if(s.isEmpty()){inv.setItem(i,ItemStack.EMPTY);free++;}
             }
         }
         if(ext!=null&&ext.enabled()){
-            for(int i=35;i>=0&&free<6;i--){
+            for(int i=35;i>=0&&free<wanted;i--){
                 var s=inv.getItem(i);
-                if(i==inv.getSelectedSlot()||s.isEmpty()||PortableStorage.reserved(s)||!CraftBatch.usable(s))continue;
+                if(i==inv.getSelectedSlot()||s.isEmpty()||PortableStorage.reserved(s)||(!CraftBatch.usable(s)&&!Kit.surplus(body,i)))continue;
                 String id=WorldAccess.item(s);
                 if(reserved.test(id)||protect.contains(id)||d.protectedKey(id)||s.has(DataComponents.FOOD)
                         ||d.plan!=null&&d.plan.materials.containsKey(d.material(s)))continue;
-                boolean duplicate=false;
+                boolean duplicate=Kit.surplus(body,i);
                 for(int j=0;j<36&&!duplicate;j++){
                     var other=inv.getItem(j);
                     duplicate=i!=j&&ItemStack.isSameItemSameComponents(s,other)&&!PortableStorage.reserved(other);
@@ -241,9 +270,9 @@ final class RobotSupplies {
         }
         String meal=hungry&&free>0?pullMeal(body,reserved):"";
         if(!meal.isEmpty())free--;
-        if(original==free&&stored.isEmpty()&&meal.isEmpty())return Map.of();
+        if(original==free&&merged==0&&stored.isEmpty()&&meal.isEmpty())return Map.of();
         inv.setChanged();actor.inventoryMenu.broadcastChanges();
-        return Map.of("before",original,"freeSlots",free,"stored",stored,"meal",meal);
+        return Map.of("before",original,"freeSlots",free,"merged",merged,"stored",stored,"meal",meal);
     }
     boolean protectedMaterial(ItemStack s){
         String id=WorldAccess.item(s);
@@ -261,8 +290,13 @@ final class RobotSupplies {
         var base=AssemblyStation.stack(id);
         if(base.has(DataComponents.FOOD)&&p.getFoodData().getFoodLevel()<18)
             return Work.Receipt.blocked("FOOD_NEEDED");
-        if(base.isDamageableItem()||base.has(DataComponents.EQUIPPABLE))
-            return Work.Receipt.blocked("EQUIPMENT_PROTECTED",Map.of("item",id,"alternative","使用随身扩容寄存多余装备，不能通过丢弃绕过保护"));
+        if(base.isDamageableItem()||base.has(DataComponents.EQUIPPABLE)){
+            var slots=new ArrayList<Integer>();
+            for(int i=0;i<36;i++)
+                if(id.equals(WorldAccess.item(pack.getItem(i)))&&stowableTool(body,i,reserved))slots.add(i);
+            return Work.Receipt.blocked("EQUIPMENT_PROTECTED",Map.of("item",id,"surplusSlots",slots,
+                    "alternative",slots.isEmpty()?"保留装备":"先用 pack.organize 收入扩容，或向已知安全容器用 purpose=stash 寄存淘汰的普通工具"));
+        }
         var entries=zones();var slots=new ArrayList<Integer>();int available=0;
         for(int i=35;i>=0;i--){
             var s=pack.getItem(i);

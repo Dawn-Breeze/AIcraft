@@ -1,0 +1,30 @@
+{
+  "id": "live-oak-family-collection",
+  "fixture": "natural",
+  "naturalDelivery": true,
+  "observerNightVision": true,
+  "liveModelTest": true,
+  "liveExpect": {"main": {"terminal": "goal/completed", "minRequests": 1, "minDecisions": 1}},
+  "steps": [
+    {"id": "spawn-chest-starts-empty", "op": "deliveryChest", "item": "minecraft:oak_log",
+      "expect": {"dimension": "minecraft:overworld", "allItems": 0, "nearby": true, "alive": true}},
+    {"id": "survival-kit-ready", "op": "kitStatus", "withinTicks": 30,
+      "expect": {"armorCount": 4, "backpack": {"3": {"item": "minecraft:netherite_axe"}},
+        "offhand": {"item": "minecraft:totem_of_undying"}, "portable": {"enabled": true}}},
+    {"id": "request-oak-collection", "op": "liveActions",
+      "actions": [{"type": "queue", "label": "main", "text": "收集所有橡木制的特有物品。"}],
+      "expect": {"current": "main", "taskCount": 1}},
+    {"id": "wait-for-collection", "op": "liveStatus", "withinTicks": 60000,
+      "expect": {"current": "main", "currentState": "complete", "taskCount": 0, "modelPending": false}},
+    {"id": "verify-oak-collection", "op": "collectionStatus",
+      "items": [
+        "minecraft:oak_log", "minecraft:oak_wood", "minecraft:stripped_oak_log", "minecraft:stripped_oak_wood",
+        "minecraft:oak_planks", "minecraft:oak_stairs", "minecraft:oak_slab", "minecraft:oak_fence",
+        "minecraft:oak_fence_gate", "minecraft:oak_door", "minecraft:oak_trapdoor", "minecraft:oak_pressure_plate",
+        "minecraft:oak_button", "minecraft:oak_sign", "minecraft:oak_hanging_sign", "minecraft:oak_shelf",
+        "minecraft:oak_boat", "minecraft:oak_chest_boat"
+      ],
+      "expect": {"missing": []}},
+    {"id": "survived-collection", "op": "survivalPack", "expect": {"alive": true, "deaths": 0}}
+  ]
+}

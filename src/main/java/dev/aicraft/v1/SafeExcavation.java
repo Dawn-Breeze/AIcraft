@@ -367,8 +367,11 @@ final class SafeExcavation implements Work {
                 return finish("EXCAVATION_NEEDS_SAFE_START");
             else {
                 approachIssue=result==null?"APPROACH_TIME_BUDGET":result.code();
-                if (routedMineral() && !approachIssue.equals("NO_ROUTE"))
-                    return finish(approachIssue.equals("PATH_SEARCH_ERROR")?approachIssue:"EXCAVATION_SEARCH_BUDGET");
+                // The dry walking pass may run out of work before testing a stair route.
+                // Let the guarded search prove a complete path. Never dig on a partial path.
+                if (routedMineral() && !Set.of("NO_ROUTE","NO_REACHABLE_ROUTE","NO_NEW_PREFIX","SEARCH_BUDGET",
+                        "APPROACH_TIME_BUDGET","NAVIGATION_STALLED","NO_INTERACTION_STANCE").contains(approachIssue))
+                    return finish(approachIssue);
                 beginSearch();
             }
             return null;

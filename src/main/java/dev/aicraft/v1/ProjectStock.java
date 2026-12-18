@@ -31,7 +31,7 @@ final class ProjectStock {
     }
     static int limit(Container c){return c instanceof net.minecraft.world.entity.player.Inventory?36:c.getContainerSize();}
     static int boxed(ItemStack box,ItemStack item){
-        if(BoxedItems.named(box)||PortableStorage.reserved(box)||!(box.getItem() instanceof BlockItem b)||!(b.getBlock() instanceof ShulkerBoxBlock))return 0;
+        if(box.getCount()!=1||BoxedItems.named(box)||PortableStorage.reserved(box)||!(box.getItem() instanceof BlockItem b)||!(b.getBlock() instanceof ShulkerBoxBlock))return 0;
         var payload=box.get(DataComponents.CONTAINER);
         if(payload==null)return 0;
         int count=0;
@@ -75,6 +75,20 @@ final class ProjectStock {
     static boolean close(ServerPlayer actor,BlockPos p){
         return MachineAccess.close(actor,p);
     }
+    // A production output can fill compatible partial piles. A box lane needs
+    // a physically empty slot; a partly filled box is not a free slot.
+    static int outputRoom(Container c,ItemStack item,boolean bulk){
+        int n=0;
+        for(int i=0;i<limit(c);i++){
+            var s=c.getItem(i);
+            if(bulk){
+                if(s.isEmpty()&&c.canPlaceItem(i,Items.SHULKER_BOX.getDefaultInstance()))n+=27*item.getMaxStackSize();
+            }else if((s.isEmpty()||same(s,item))&&c.canPlaceItem(i,item)){
+                n+=Math.max(0,Math.min(item.getMaxStackSize(),c.getMaxStackSize(item))-s.getCount());
+            }
+        }
+        return n;
+    }
     static int spaceSlot(Container c,ItemStack stack){
         int empty=-1;
         for(int i=0;i<limit(c);i++){
@@ -88,7 +102,7 @@ final class ProjectStock {
     static boolean refill(Container pack,int slot,Container dest,ItemStack item){
         if(!dest.isEmpty()||dest.getContainerSize()<27)return false;
         var box=pack.getItem(slot);
-        if(!AssemblyStation.full(box,WorldAccess.item(item))||PortableStorage.reserved(box)||box.getCount()!=1)return false;
+        if(!BoxedItems.standard(box)||boxed(box,item)!=27*item.getMaxStackSize())return false;
         for(int i=0;i<27;i++)if(!dest.canPlaceItem(i,item)||dest.getMaxStackSize(item)<item.getMaxStackSize())return false;
         var saved=box.copy();
         var empty=box.copy();empty.set(DataComponents.CONTAINER,ItemContainerContents.EMPTY);
@@ -108,10 +122,19 @@ final class ProjectStock {
         if(s.isEmpty()||PortableStorage.reserved(s)||!dst.canPlaceItem(to,s)||!d.isEmpty()&&!same(d,s))return 0;
         int n=Math.min(Math.min(max,s.getCount()),Math.min(dst.getMaxStackSize(s),s.getMaxStackSize())-d.getCount());
         if(n<=0)return 0;
-        var moved=s.copyWithCount(n+d.getCount());
-        src.removeItem(from,n);
+        int expected=n+d.getCount();
+        var moved=s.copyWithCount(expected);
+        int before=s.getCount();
+        var original=s.copy();
+        var removed=src.removeItem(from,n);
+        var after=src.getItem(from);
+        if(!same(removed,original)||removed.getCount()!=n||after.getCount()!=before-n||!after.isEmpty()&&!same(after,original))
+            throw new IllegalStateException("来源扣减未确认，请核对两个容器");
         dst.setItem(to,moved);
         src.setChanged();dst.setChanged();
+        var received=dst.getItem(to);
+        if(!same(received,original)||received.getCount()!=expected)
+            throw new IllegalStateException("目的槽写入未确认，请核对两个容器");
         return n;
     }
     static int loose(Container c,ItemStack item){
@@ -120,16 +143,17 @@ final class ProjectStock {
         return total;
     }
     // Only pack real, empty, unbound boxes. Components of the box and of all contents are preserved.
-    static boolean repack(Container c,ItemStack item){
+    static boolean repack(Container c,ItemStack item){return repack(c,item,s->true);}
+    static boolean repack(Container c,ItemStack item,java.util.function.Predicate<ItemStack> spare){
         if(!item.getItem().canFitInsideContainerItems())return false;
         int size=item.getMaxStackSize();
         if(size==1||loose(c,item)<27*size)return false;
         for(int i=0;i<limit(c);i++){
             var box=c.getItem(i);
-            if(PortableStorage.reserved(box)||!(box.getItem() instanceof BlockItem b)
+            if(BoxedItems.named(box)||PortableStorage.reserved(box)||!(box.getItem() instanceof BlockItem b)
                     ||!(b.getBlock() instanceof ShulkerBoxBlock)||box.getCount()!=1)continue;
             var old=box.get(DataComponents.CONTAINER);
-            if(old!=null&&old.nonEmptyItemCopyStream().findAny().isPresent())continue;
+            if(old!=null&&old.nonEmptyItemCopyStream().findAny().isPresent()||!spare.test(box))continue;
             int need=size*27;
             var slots=NonNullList.withSize(27,ItemStack.EMPTY);
             for(int j=0;j<27;j++)slots.set(j,item.copyWithCount(size));
@@ -147,15 +171,19 @@ final class ProjectStock {
         return -1;
     }
     static int moveItem(Container src,Container dst,ItemStack item,int max,boolean whole,boolean onlyFull){
+        return moveItem(src,dst,item,max,whole,onlyFull,s->true);
+    }
+    static int moveItem(Container src,Container dst,ItemStack item,int max,boolean whole,boolean onlyFull,
+                        java.util.function.Predicate<ItemStack> allowed){
         int capacity=item.getMaxStackSize()*27;
         if(whole){
             for(int i=0;i<limit(src);i++){
                 var s=src.getItem(i);
                 int n=boxed(s,item);
-                if(n>0&&n<=max&&(!onlyFull||n==capacity&&BoxedItems.standard(s))&&move(src,i,dst,spaceSlot(dst,s),1)==1)return n;
+                if(n>0&&n<=max&&allowed.test(s)&&(!onlyFull||n==capacity&&BoxedItems.standard(s))&&move(src,i,dst,spaceSlot(dst,s),1)==1)return n;
             }
         }
-        return onlyFull?0:move(src,find(src,item),dst,spaceSlot(dst,item),max);
+        return onlyFull||!allowed.test(item)?0:move(src,find(src,item),dst,spaceSlot(dst,item),max);
     }
     // Split only boxes already withdrawn to the robot. Never return a partial box to a bulk port.
     static boolean unpack(Container pack,ItemStack item){

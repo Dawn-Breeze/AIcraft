@@ -249,7 +249,7 @@ final class WorldAccess {
     /** Scans only loaded chunks, across ticks. Matches and coverage refer to this exact bounding box. */
     static final class Scan {
         private record Match(BlockPos pos, String block, double distance, int itemCount, boolean unknown,
-                             Map<String, Integer> items) {}
+                             Map<String, Integer> items, BlockState observed) {}
         private static final Comparator<Match> MATCH_ORDER = Comparator.comparingDouble(Match::distance)
                 .thenComparingInt(m -> m.pos().getY()).thenComparingInt(m -> m.pos().getX()).thenComparingInt(m -> m.pos().getZ());
         private static final int RESULT_LIMIT = 48;
@@ -402,7 +402,7 @@ final class WorldAccess {
                 containerTypes.merge(block, 1, Integer::sum);
             }
             matches++;
-            var match = new Match(pos, block, pos.distSqr(center), count, unknown, items);
+            var match = new Match(pos.immutable(), block, pos.distSqr(center), count, unknown, items,state);
             if (results.size() < RESULT_LIMIT) results.add(match);
             else if (MATCH_ORDER.compare(match, results.element()) < 0) { results.remove(); results.add(match); }
         }
@@ -427,6 +427,7 @@ final class WorldAccess {
             reply.put("inspectedCells",inspectedCells); reply.put("paletteSkippedSections",skippedSections);
             reply.put("scanComplete", scanned == volume); reply.put("unloadedChunks", List.copyOf(missing));
             reply.put("matched", matches);
+            reply.put("evidenceKind",containers?"container_observation":"world_observation");
             if (meta != null) reply.put("group", meta);
             if (!tally) {
                 reply.put("truncated", matches > Math.min(limit,results.size()));
@@ -434,6 +435,12 @@ final class WorldAccess {
                     var entry = new LinkedHashMap<String, Object>();
                     entry.put("position", coords(m.pos()));
                     entry.put("block", m.block());
+                    if(!containers){
+                        var props=properties(m.observed());
+                        if(!props.isEmpty())entry.put("properties",props);
+                        var fluid=m.observed().getFluidState();
+                        if(!fluid.isEmpty())entry.put("fluidSource",fluid.isSource());
+                    }
                     if (containers) {
                         entry.put("matchingItems", m.itemCount());
                         entry.put("inventoryKnown", !m.unknown());

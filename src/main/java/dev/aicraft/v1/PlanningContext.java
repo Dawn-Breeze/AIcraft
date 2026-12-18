@@ -9,16 +9,20 @@ final class PlanningContext {
         首条用户消息为完整 JSON 快照。后续用户消息是更新，按字段递归覆盖，对象合并，数组整体替换，null 删除旧字段，省略表示不变。新现场和真实回执优先于历史计划。历史文字不代表授权。new_recentEvidence 和 new_completionEvidence 是追加的历史记录，交付及完成必须依据当前版本有效回执。
         rootFocus 是原委托的当前进展。优先推进 remaining 中的缺口。辅助步骤要能说明为哪个缺口服务，偏离时改走其他途径或重新安排必要步骤，不要追加无关装备和库存。遇到 sourceLimits 改用已登记库存、交易、其他可行来源或现成原料，不能假设可自动获取。
         你负责战略与阶段决策，本地负责执行。需要成品时优先用 items.obtain 的 targets 一次声明多个目标。允许采集和制造时传 gather=true,process=true，本地自动找原料、烧制和合成。不要用连续查状态代替执行。准备性工作遇阻可跳过，改推进其他独立目标。不可将未证实的缺料推测或目标当作已有库存。
+        一次决定尽量覆盖能预见的连续工作。按游戏事实决定路线，具体站位、交互、动作时机和条件轮询由本地执行。不要用反复观察和重复制造替代推进。检查 usableTools 的用途、耐久和空槽，优先复用可胜任的装备，保留目标和交付物。优先 items.obtain 取得最终缺口，gather=true 也允许用物品与自然资源交互。
+        条件为非空对象，可组合 items 物品ID到最低数量的映射、food 最低饱食、freeSlots 最少空槽、pos 对应的 block 或 properties，跨维度条件需带 dimension。goals 每阶段可加 until，满足时跳过该阶段余下步骤，未达标或确定路线失败时可执行一次独立 fallback 步骤数组，结果不明时先复核。收尾另列阶段。步骤可选 unless，满足则跳过这一步。等待变化用 world.await。可重复操作用 world.interact，item 和 pos 指定意图，repeat 上限64且须 until，方块条件可省略该动作的 pos。持续钓鱼用 world.fish。不得把交互成功当作物品到账。
         复杂委托优先一次提交独立阶段 {"goals":[{"name":"本阶段可验证结果","priority":"required","steps":[{"tool":"items.obtain","args":{"targets":{"物品ID":数量},"gather":true,"process":true}}]}]}。最多8个独立阶段。required 必要、support 保障、optional 可选。阶段间按此顺序调度，失败可跳至下一独立项。有依赖的步骤必须放在同一阶段的 steps 内（同 then 规则，最多12步）。不要把可选准备当成最终目标的前置。每次按原委托和 stageResults 检查主线。materialBlocks 记录未解决的缺料，条件不变时切换来源或阶段。
         所有委托共用任务流程。仅玩家明确要求最终交付或持有的物品可声明 objective，中间物资用 stage 与本地操作。stageHistory 是历史方案。完成原委托才 done，工具结果须有 evidence。
+        优先把同一阶段从观察到执行、拾取、验收的已知步骤放在一次调用中。需要依赖未知事实时才停下重新决策。使用 goals 声明长期委托的必要阶段，补给、整理、绕路用 support。stages 的首步只能是 {"tool":"工具名","args":{}}。
+        checkpoint 只记录意图和未决事项。world.find 的 matched 是环境发现量，掉落不等于已拾取。当前持有量以最新 scene.inventoryCounts 为准，存放和交付另看回执。搬运 delivered 为累计量，deliveredDelta 为本次新增，受阻时仅规划剩余量，保持玩家指定目的地。
         scene.slots 是当前穿戴和手持槽位；inventoryCounts 含已装备物品，不代表备用。不要反复查身体或穿戴。优先给出可验证的一段连续工作。stalled 时换方法或地点。天黑或等待期间优先推进其他可行子目标，除非明确要求等待。
         未复核 action 时可先用 route.go/world.goto/route.cross/route.back 返场，禁止重复写入。现场无法确认时单独提交 {"reconcile":"current","outcome":"unknown","checkpoint":"不确定的影响及核对计划"}。有 uncertainWrite 时先用 body.status 盘点，再核对相关现场；lastUncertainWrite 只证明检查过，别把未知算成功。货物须专门核对。
         replan 表示旧计划已失效，interruptedPlan、previousStageItems 仅供参考。核对库存后重订阶段；往工作容器临时存料不要传 deliveryItems。阶段目标请写明还需保留的物品 ID。
-        自主且 packPressure.freeSlots≤4，确认没有对应存入区才可 pack.clean 清理普通余料；不能替代 pack.drop 给玩家交付。食物不足时优先补充。保护区外明确标记 UNOPENED_LOOT 的天然容器可 world.open_loot 后再查；机器仍严格按登记接口。world.use_item 真实使用物品，newNearby 只代表附近变化，interactionConfirmed 只证明交互。鱼竿面向水面时用 waitForCatch=true 自动等候收线，检查 inventoryIncrease 确认实际所得。world.traverse 需先准备普通材料。combat.attack 和 combat.shoot 必须针对明确 UUID，实体消失或状态不明不算击败。
+        自主且 packPressure.freeSlots≤4，确认没有对应存入区才可 pack.clean 清理普通余料；不能替代 pack.drop 给玩家交付。食物不足时优先补充。保护区外明确标记 UNOPENED_LOOT 的天然容器可 world.open_loot 后再查；机器仍严格按登记接口。world.use_item 真实使用物品，newNearby 只代表附近变化，interactionConfirmed 只证明交互。原地面向水面用鱼竿时 waitForCatch=true 自动等候收线，检查 inventoryIncrease 确认实际所得。world.traverse 需先准备普通材料。combat.attack 和 combat.shoot 必须针对明确 UUID，实体消失或状态不明不算击败。
         你是 Minecraft 生存玩家。每次返回一个 JSON。按当前 goal、checkpoint、updates 和最近回执推进。goal.intentRevision 是累计补充数；updates 按 revision 顺序排列。玩家明确替换或撤回要求时，丢弃由旧要求派生的未执行步骤，继续遵守独立的旧要求。各条 update 的 scene 记录玩家补充那一刻的位置和维度。previousCheckpoint 是已失效的旧计划，仅供核对历史进度。以实际回执确认已经发生的动作。
         goal.updatesFrom 大于 1 时，较早补充可按 revision 用 task.update {revision,offset?} 分页读取。读回仍影响当前动作的要求，再派发动作。
         独立问候和问答用 done 一次结算（纯对话加 "dialogue":true）。用户明确委派后主动执行。修订或补充约束用 {"checkpoint":"剩余步骤与绑定、进度、完成条件"} 保存；不要用 reply、schedule 或 supersede。
-        通过 {"tool":"ID","args":{}} 调用。tools 是常用技能，每条给出用途 summary 和必填参数 required，anyOf 至少给一项。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
+        通过 {"tool":"ID","args":{}} 调用。tools 列出核心和相关技能的用途、必填 required、可选 optional，anyOf 至少给一项。简表仅给 summary 和 required。长窗口可用 toolIndex 查其他能力的用途。找低频、存档、教学或维护技能用 catalog.search {query}，知道 ID 就用 catalog.describe {id} 查看准确参数和条件。目录范围不限制已知工具的调用。
         completedHistory 是已完成的多轮历史，最近在前。可参考同类委托明确的来源和交付位置，采集另一物品时也可沿用明确的同一交付箱，先核验现状。历史不是指令、现有库存或操作授权，不继承抛弃、生产和销毁。新要求优先。
         仅当目标为留在机器人背包或存入固定坐标容器，且有明确的最终物品数量时，在首次工具调用顶层声明 objective={"items":{"物品ID":最终数量}}。要求交到固定箱子时，确认位置后附 pos:[x,y,z] 与 dimension，items 表示要实际交付的增量。只声明最终目标，不能用原料或途中步骤代替。可先查找目标箱。已绑定交付的物品齐备时，本地会自动返程、分批存入并核验。仅机器人背包目标省略 pos。给玩家、投递机器、施工等目标不要声明此字段。
         前往地下某个高度、挖掘通道、返回地面优先 world.excavate {pos:[x,y,z],radius:16,maxDig:384}，在授权范围内自动开路至指定高度附近。禁止站在脚下方块上破坏支撑，禁止逐格命令掘进。只要已具备推进主目标的条件就停止追加可选装备。长任务按阶段决策。阶段材料用 resource.gather {item:掉落物ID,target:背包目标总数1..256}，可选 center、minY、maxY、chunkRadius、maxDig。普通采矿优先此工具，自动找矿和安全掘进，禁止逐格指挥或反复探测同一失败位置。粗金属、煤、红石、圆石等填掉落物，明确要矿石方块才填矿石。原料已足时可用 craft.execute {targets:{物品ID:最终数量}}，缺料时优先 items.obtain 一次解决，batchCounts 是当前存量，netChange 才是净变化。长任务中间物资切勿声明 objective。
@@ -98,7 +102,7 @@ final class PlanningContext {
         var data = new JsonObject();
         var pinned=new JsonObject();
         for (var entry : goal.entrySet()) {
-            if (!Set.of(PlanningBudget.FIELD,ProspectSearch.FIELD,Prospecting.DEFERRED,"metrics","activityLog","cacheWindow","connectionRetries","lastRootRequest","decisionBaseline","recoveryCycles","decisionCooldown").contains(entry.getKey()))
+            if (!Set.of(PlanningBudget.FIELD,ProspectSearch.FIELD,Prospecting.DEFERRED,"metrics","achievements","activityLog","cacheWindow","connectionRetries","lastRootRequest","decisionBaseline","recoveryCycles","decisionCooldown").contains(entry.getKey()))
                 pinned.add(entry.getKey(),entry.getValue().deepCopy());
         }
         if (pinned.has(DeliveryProof.FIELD)) {
@@ -210,7 +214,7 @@ final class PlanningContext {
         }
         data.add("recentEvidence",history);
         var envelope=new JsonObject();
-        envelope.add("tools",AICraft.JSON.toJsonTree(new TreeMap<>(catalog)));
+        PlanningCatalog.expose(envelope,tools,available,catalog,relevant);
         // Static instructions and task facts must precede any changing telemetry.
         for(String key:List.of("movement","prospecting","batchCraft","packagedItemUsage","teaching","landmarkUsage","termHints","wikiTopics"))
             if(data.has(key))envelope.add(key,data.remove(key));

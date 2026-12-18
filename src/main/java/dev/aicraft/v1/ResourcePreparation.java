@@ -69,6 +69,18 @@ final class ResourcePreparation {
             }
             var pickup=nearbyDrop(id,count);
             if(pickup!=null)return pickup;
+            var recipes=UseSources.forItem(id);
+            if(!recipes.isEmpty()&&tried.add("use/"+id+"/"+count)){
+                var active=new UseSources(body,id,recipes);
+                if(active.available()){
+                    String input="minecraft:"+recipes.getFirst().input();
+                    if(available(input)>=1)return new Job("interact",id,active);
+                    var supply=equipment(input,1);
+                    if(supply!=null){tried.remove("use/"+id+"/"+count);return supply;}
+                    sources.put(id,"NEEDS_INPUT "+input);
+                }else sources.put(id,"NO_LOCAL_INTERACTION_TARGET");
+                continue;
+            }
             var work=gather(id,count);
             if(work!=null)return work;
             sources.put(id,ResourcePlanner.harvestable(id)?"LOCAL_SEARCH_OR_TOOL_UNAVAILABLE":"NO_DIRECT_SOURCE_IN_RANGE");
@@ -93,7 +105,21 @@ final class ResourcePreparation {
                 if(coal!=null)return coal;
             }
         }
-        if(prerequisite && !exact.isEmpty() && ticks==0){
+        // A prerequisite may itself need both grid and furnace recipes. Perform only
+        // the next proven transformation, then rebuild the plan from the live inventory.
+        if(prerequisite && !exact.isEmpty() && ticks>0 && process){
+            var next=exact.getFirst();
+            int time=book.cookTicks(next);
+            if(time==0&&!craft)return null;
+            String key="prepare/"+next.output()+"/"+next.runs()+"/"+stock.hashCode();
+            if(!tried.add(key))return null;
+            if(time==0)return new Job("prepare",next.output(),
+                    new CraftBatch(body,next,targets.getOrDefault("minecraft:crafting_table",0)));
+            var facilities=FacilityManager.get(body);
+            var station=facilities==null?null:facilities.furnace(body.player());
+            return new Job("smelt_input",next.output(),CookingWork.plan(body,next,time,targets,station));
+        }
+        if(prerequisite && !exact.isEmpty() && ticks==0 && craft){
             String id=goals.keySet().iterator().next();
             if(tried.add("make/"+id+"/"+stock.hashCode()))
                 return new Job("prepare",id,new CraftBatch(body,targets(id,goals.get(id))));

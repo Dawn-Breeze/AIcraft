@@ -135,7 +135,12 @@ final class ObtainWork implements Work {
             child=ticks>0?CookingWork.plan(body,step,ticks,targets,station):
                     new CraftBatch(body,step,targets.getOrDefault("minecraft:crafting_table",0));
         }else if(craft){
-            craft=false;stage="craft";item="";
+            craft=false;
+            if(!unavailable.isEmpty()&&!shortages.isEmpty()){
+                if(!buy.isEmpty())return null;
+                return stop("SOURCE_UNAVAILABLE");
+            }
+            stage="craft";item="";
             args.add("targets",AICraft.JSON.toJsonTree(targets));
             child=new CraftBatch(body,args);
         }else if(!buy.isEmpty()){

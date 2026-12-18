@@ -9,7 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 /** The real goal and verified quantities survive planning rounds. Never repeat an unacknowledged write. */
 final class TaskPlan {
     static final String FIELD="objective", QUEUE="nextOperations";
-    private static final Set<String> CHAINABLE=Set.of("world.excavate","pack.clean","build.place_on","facility.recover","body.status","pack.equip","world.use_item","world.entities","body.wait","world.traverse","inventory.move","body.set_spawn","inventory.inspect","pack.count","craft.plan","craft.execute",
+    private static final Set<String> CHAINABLE=Set.of("pack.organize","world.interact","world.fish","world.await","world.wait_block","world.excavate","pack.clean","build.place_on","facility.recover","body.status","pack.equip","world.use_item","world.entities","body.wait","world.traverse","inventory.move","body.set_spawn","inventory.inspect","pack.count","craft.plan","craft.execute",
             "inventory.put","inventory.take","world.goto","world.collect","world.find","world.block","route.go",
             ResourceGoal.TOOL,"world.act","world.sweep","mine.prospect","logistics.fetch","machine.withdraw","machine.deposit","inventory.wait_processing","inventory.wait_item","trade.buy","items.obtain");
     static JsonObject declaration(JsonObject decision,JsonObject goal,ServerPlayer actor){
@@ -45,18 +45,27 @@ final class TaskPlan {
         var parsed=JsonParser.parseString(text);
         if(parsed.isJsonObject()){
             var reply=parsed.getAsJsonObject();
+            if(reply.has("steps")&&!reply.has("tool")&&!reply.has("stages")&&!reply.has("goals"))
+                reply.add("stages",reply.remove("steps"));
             if(reply.has("stages") && !reply.has("tool") && !reply.has("then")){
                 var steps=reply.remove("stages");
                 if(!steps.isJsonArray() || steps.getAsJsonArray().isEmpty() || steps.getAsJsonArray().size()>13
                         || !Set.of("objective","checkpoint","planSummary","stage").containsAll(reply.keySet()))
                     throw new IllegalArgumentException("EXPECTED_1_TO_13_STAGES");
                 var rows=steps.getAsJsonArray();
+                // Accept grouped steps under either label only when the entire shape
+                // is unambiguous. GoalScheduler validates each step and condition.
+                if(rows.asList().stream().allMatch(e->e instanceof JsonObject o&&o.has("name")&&o.has("steps")&&!o.has("tool"))){
+                    reply.add("goals",rows);
+                    return reply;
+                }
                 var first=rows.remove(0).getAsJsonObject();
-                if(!first.keySet().equals(Set.of("tool","args")) || !CHAINABLE.contains(Tools.string(first,"tool",64)))
-                    throw new IllegalArgumentException("EXPECTED_EXECUTABLE_STAGE");
+                if(!first.has("args")&&first.keySet().equals(Set.of("tool")))first.add("args",new JsonObject());
+                if(!first.keySet().equals(Set.of("tool","args")) || !rows.isEmpty()&&!CHAINABLE.contains(Tools.string(first,"tool",64)))
+                    throw new IllegalArgumentException("EXPECTED_EXECUTABLE_STAGE 首步仅含 tool 和 args，单独调用工具请直接返回顶层 tool 和 args");
                 reply.add("tool",first.get("tool"));
                 reply.add("args",first.get("args"));
-                reply.add("then",rows);
+                if(!rows.isEmpty())reply.add("then",rows);
             }
             return reply;
         }
@@ -78,11 +87,15 @@ final class TaskPlan {
         if(!reply.has("then"))return null;
         var rows=reply.getAsJsonArray("then");
         if(rows.size()>12)throw new IllegalArgumentException("CHAIN_LIMIT_12");
+        boolean maySkip=false;
         for(var el:rows){
             var op=el.getAsJsonObject();
+            if(maySkip&&op.has("posFrom"))throw new IllegalArgumentException("POSITION_REQUIRES_UNCONDITIONAL_PREVIOUS_STEP");
+            maySkip=op.has("unless")||op.has("ifMissing");
             String tool=Tools.string(op,"tool",64);
-            if(!CHAINABLE.contains(tool)||!Set.of("tool","args","ifMissing","repeat","posFrom").containsAll(op.keySet()))throw new IllegalArgumentException("UNSUPPORTED_CHAIN_STEP "+tool);
+            if(!CHAINABLE.contains(tool)||!Set.of("tool","args","ifMissing","repeat","posFrom","unless").containsAll(op.keySet()))throw new IllegalArgumentException("UNSUPPORTED_CHAIN_STEP "+tool);
             var args=SkillBook.object(op,"args");
+            if(op.has("unless"))new LocalCycle.Condition(SkillBook.object(op,"unless"),null);
             if(op.has("ifMissing")){
                 var condition=new JsonObject();condition.add("targets",op.get("ifMissing"));
                 CraftBatch.requested(condition);
@@ -114,6 +127,9 @@ final class TaskPlan {
     static JsonObject resolveNext(JsonObject goal,JsonArray queue,ServerPlayer actor,Journal journal,int revision){
         while(!queue.isEmpty()){
             var source=queue.remove(0).getAsJsonObject();
+            if(source.has("unless")&&new LocalCycle.Condition(SkillBook.object(source,"unless"),null).met(actor)){
+                count(goal,"conditionsSkipped",1);continue;
+            }
             if(source.has("ifMissing")){
                 var condition=new JsonObject();condition.add("targets",source.get("ifMissing"));
                 var needed=CraftBatch.requested(condition);
@@ -125,7 +141,7 @@ final class TaskPlan {
                 if(needed.isEmpty()){count(goal,"conditionsSkipped",1);continue;}
             }
             var op=source.deepCopy();
-            op.remove("ifMissing");op.remove("repeat");
+            op.remove("unless");op.remove("ifMissing");op.remove("repeat");
             if(source.has("posFrom")){
                 var last=goal.getAsJsonObject("lastResult");
                 // A verified observation may guide movement without proving task completion.
@@ -215,7 +231,7 @@ final class TaskPlan {
                 gear.add(WorldAccess.item(stack)+stack.getEnchantments());
             return dimension+"|"+tool+"|"+args.get("block")+"|"+args.get("item")+"|"+args.get("drop")+"|"+gear.hashCode();
         }
-        return dimension+"|"+actor.blockPosition().asLong()+"|stance|"+args.get("pos");
+        return dimension+"|"+actor.blockPosition().asLong()+"|stance|"+tool+"|"+args.get("pos")+"|"+args.get("face")+"|"+args.get("item");
     }
     static void rememberFailure(JsonObject goal,JsonObject call,Work.Receipt result,ServerPlayer actor){
         String tool=call.get("tool").getAsString();
@@ -225,7 +241,7 @@ final class TaskPlan {
             var failed=AICraft.JSON.toJsonTree(result.evidence()).getAsJsonObject().getAsJsonArray("failed");
             if(failed!=null&&!failed.isEmpty())cause=Warehouse.get(failed.get(0).getAsJsonObject(),"state",cause);
         }
-        boolean stance=Set.of("world.act","world.goto").contains(tool) && Set.of("NO_INTERACTION_STANCE","NO_ROUTE").contains(cause);
+        boolean stance=call.getAsJsonObject("args").has("pos")&&Set.of("world.interact","world.act","world.goto").contains(tool) && Set.of("NO_INTERACTION_STANCE","NO_ROUTE").contains(cause);
         if(!stance && !(equipment && Set.of("SILK_TOUCH_TOOL_UNAVAILABLE","SHEARS_TOOL_UNAVAILABLE",
                 "LEAF_HARVEST_TOOL_UNAVAILABLE","NO_SUITABLE_TOOL").contains(result.code())))return;
         var failed=goal.getAsJsonObject("failedApproaches");
@@ -236,7 +252,8 @@ final class TaskPlan {
     }
     static void avoidFailed(JsonObject goal,String tool,JsonObject args,ServerPlayer actor){
         var failed=goal.getAsJsonObject("failedApproaches");
-        if(failed==null||!Set.of("world.act","world.goto","mine.prospect",ResourceGoal.TOOL).contains(tool))return;
+        if(failed==null||!Set.of("world.act","world.interact","world.goto","mine.prospect",ResourceGoal.TOOL).contains(tool))return;
+        if(tool.equals("world.interact")&&!args.has("pos"))return;
         if(tool.equals("world.goto")&&!"touch".equals(Warehouse.get(args,"mode","feet")))return;
         var constraint=failed.getAsJsonObject(approach(tool,args,actor,Set.of("mine.prospect",ResourceGoal.TOOL).contains(tool)));
         if(constraint!=null && actor.level().getGameTime()<constraint.get("until").getAsLong())

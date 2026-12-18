@@ -750,7 +750,7 @@ public final class ControlScreen extends Screen {
         })));
         field("model","模型 ID",model.model());
         field("contextTokens","会话上限 · Token",String.valueOf(model.contextTokens()));
-        hint("按模型设置，默认 32768。长任务可设 100000。接近上限时重建当前任务快照。");
+        hint("内置模型默认 131072，其他模型默认 32768。按实际窗口设置，已有配置保留。");
         choose("thinking","思考模式",model.thinking(),"off","auto","on");
         choose("effort","推理强度",model.effort(),"low","high","max");
         choose("json","JSON 模式",String.valueOf(model.jsonMode()),"true","false");
@@ -1653,16 +1653,66 @@ public final class ControlScreen extends Screen {
         }
         return result.toString().strip();
     }
-    private static final Map<String,String> SHORTCUTS=Map.of(
-            "resource.gather","采集资源","world.goto","移动到目标","world.block","检查方块",
-            "world.excavate","阶梯掘进","inventory.inspect","检查容器","body.status","查看身体状态",
-            "body.wait","原地等待","pack.give","交付给玩家","pack.drop","丢出物品");
+    private static final Map<String,String> SHORTCUTS=Map.ofEntries(
+            Map.entry("resource.gather","采集资源"),
+            Map.entry("world.goto","移动到目标"),
+            Map.entry("world.block","检查方块"),
+            Map.entry("world.excavate","阶梯掘进"),
+            Map.entry("inventory.inspect","检查容器"),
+            Map.entry("body.status","查看身体状态"),
+            Map.entry("body.wait","原地等待"),
+            Map.entry("pack.give","交付给玩家"),
+            Map.entry("pack.drop","丢出物品"),
+            Map.entry("world.fish","自动钓鱼"),
+            Map.entry("pack.organize","整理背包"),
+            Map.entry("world.interact","对目标使用物品"),
+            Map.entry("world.use_item","使用手中物品"),
+            Map.entry("world.await","等待现场条件"),
+            Map.entry("items.obtain","获取物品"));
     private void quickTool(){
         String label=SHORTCUTS.get(id);
         switch(id){
             case "resource.gather","pack.give","pack.drop" -> {
                 itemField("supplyItem","");
                 field("quantity",id.equals("resource.gather")?"采集数 1–256":"数量","1");
+            }
+            case "items.obtain" -> {
+                itemField("supplyItem","");
+                field("quantity","背包目标总数 1–256","1");
+                choose("method","允许使用的来源","库存和合成","仅库存","库存和合成","再采集和烧制");
+                hint("先检查已有物品和登记库存。已有数量会抵扣目标。");
+            }
+            case "world.fish" -> {
+                field("quantity","成功收获次数 1–16","1");
+                pickPosition("pos","水域中心 · 留空在机器人附近找岸","",false);
+                hint("需要鱼竿和空槽。只统计收线后实际进入背包的渔获。");
+            }
+            case "pack.organize" -> {
+                field("quantity","希望腾出的空槽总数 1–27","6");
+                hint("合并同类物品，尝试把冗余工具和杂物放入已启用的随身扩容。不会丢弃物品。");
+            }
+            case "world.interact" -> {
+                itemField("supplyItem","");
+                pickPosition("pos","方块坐标 · 倒液体时填目标空格","",false);
+                row(action("改用准星指向的生物",()->{
+                    if(!(minecraft.hitResult instanceof net.minecraft.world.phys.EntityHitResult e)
+                            ||!(e.getEntity() instanceof net.minecraft.world.entity.Mob))
+                        throw new IllegalArgumentException("请先瞄准生物");
+                    change("pos","");change("mobId",e.getEntity().getUUID().toString());
+                    change("mobLabel",e.getEntity().getName().getString());rebuildWidgets();
+                }));
+                if(val("pos").isBlank()&&!val("mobId").isBlank())hint("已选生物 · "+val("mobLabel")+"，填写方块坐标可切回方块。");
+            }
+            case "world.use_item" -> {
+                itemField("supplyItem","");
+                pickPosition("pos","瞄准位置 · 留空保持朝向","",false);
+                field("hold","持续使用刻数 · 留空自动结束","");
+            }
+            case "world.await" -> {
+                choose("condition","等待条件","获得物品","获得物品","饱食度","空槽数");
+                if("获得物品".equals(val("condition")))itemField("supplyItem","");
+                field("quantity","至少达到","1");
+                field("seconds","最多等待秒数 1–600","30");
             }
             case "body.wait" -> field("seconds","等待秒数","5");
             case "body.status" -> {}
@@ -1681,6 +1731,38 @@ public final class ControlScreen extends Screen {
                     request.addProperty("item",val("supplyItem"));
                     request.addProperty(id.equals("resource.gather")?"target":"amount",Integer.parseInt(val("quantity")));
                 }
+                case "items.obtain" -> {
+                    request.add("targets",args(val("supplyItem"),Integer.parseInt(val("quantity"))));
+                    request.addProperty("craft",!"仅库存".equals(val("method")));
+                    boolean gather="再采集和烧制".equals(val("method"));
+                    request.addProperty("gather",gather);request.addProperty("process",gather);
+                }
+                case "world.fish" -> {
+                    if(!val("pos").isBlank())request.add("pos",pos("pos"));
+                    request.addProperty("count",Integer.parseInt(val("quantity")));
+                }
+                case "pack.organize" -> request.addProperty("freeSlots",Integer.parseInt(val("quantity")));
+                case "world.interact" -> {
+                    request.addProperty("item",val("supplyItem"));
+                    if(val("pos").isBlank()&&!val("mobId").isBlank())request.addProperty("entity",val("mobId"));
+                    else request.add("pos",pos("pos"));
+                }
+                case "world.use_item" -> {
+                    request.addProperty("item",val("supplyItem"));
+                    if(!val("pos").isBlank())request.add("look",pos("pos"));
+                    if(!val("hold").isBlank())request.addProperty("holdTicks",Integer.parseInt(val("hold")));
+                }
+                case "world.await" -> {
+                    int n=Integer.parseInt(val("quantity"));
+                    var until=new JsonObject();
+                    switch(val("condition")){
+                        case "饱食度" -> until.addProperty("food",n);
+                        case "空槽数" -> until.addProperty("freeSlots",n);
+                        default -> until.add("items",args(val("supplyItem"),n));
+                    }
+                    request.add("until",until);
+                    request.addProperty("waitTicks",Math.multiplyExact(20,Integer.parseInt(val("seconds"))));
+                }
                 case "body.wait" -> request.addProperty("seconds",Integer.parseInt(val("seconds")));
                 case "body.status" -> {}
                 default -> {
@@ -1694,7 +1776,7 @@ public final class ControlScreen extends Screen {
                     }
                 }
             }
-            if(id.equals("pack.drop")||id.equals("world.excavate"))ask("确认"+label,()->tool(id,request));
+            if(Set.of("pack.drop","world.excavate","world.interact","world.use_item","items.obtain").contains(id))ask("确认"+label,()->tool(id,request));
             else tool(id,request);
         }));
     }

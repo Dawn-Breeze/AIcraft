@@ -89,7 +89,10 @@ final class Navigation implements Work {
     Navigation goal(Goal value) { suppliedGoal=value; return this; }
     List<BlockPos> reachableSamples() { return samples; }
     void aimAt(Vec3 local) { localHit=local; }
+    private java.util.function.Function<Vec3,BlockHitResult> resolver;
+    Navigation contactResolver(java.util.function.Function<Vec3,BlockHitResult> fn){resolver=fn;return this;}
     private BlockHitResult contactFrom(Vec3 eye) {
+        if(resolver!=null)return resolver.apply(eye);
         if (localHit==null) return WorldAccess.contact(actor,eye,target,face);
         var point=Vec3.atLowerCornerOf(target).add(localHit);
         var end=point.add(point.subtract(eye).normalize().scale(.002));
@@ -113,7 +116,7 @@ final class Navigation implements Work {
         if (suppliedGoal==null && state==null && !exploreFrontier) return finish("TARGET_UNLOADED");
         engine.traversalOnly(traversalOnly || state==null);
         if (state!=null && expectedBlock!=null && !expectedBlock.equals(WorldAccess.id(state))) return finish("TARGET_CHANGED");
-        if (state!=null && (mode==Mode.TOUCH || mode==Mode.TOP) && state.isAir()) return finish("TARGET_IS_AIR");
+        if (resolver==null && state!=null && (mode==Mode.TOUCH || mode==Mode.TOP) && state.isAir()) return finish("TARGET_IS_AIR");
         if (suppliedGoal==null && state!=null && mode==Mode.FEET && state.getFluidState().isEmpty()) {
             var below=WorldAccess.state(world,target.below());
             if (below!=null && below.getCollisionShape(world,target.below()).isEmpty()

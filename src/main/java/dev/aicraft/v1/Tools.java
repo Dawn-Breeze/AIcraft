@@ -31,7 +31,7 @@ final class Tools {
         return switch (id) {
             case "knowledge.recipes" -> List.of("output","type");
             case "craft.execute" -> List.of("output","targets");
-            case "inventory.put","inventory.take","inventory.move" -> List.of("pos","entity");
+            case "world.interact","inventory.put","inventory.take","inventory.move" -> List.of("pos","entity");
             default -> null;
         };
     }
@@ -71,8 +71,8 @@ final class Tools {
                             ? Work.Receipt.blocked("ENTITY_SEARCH_CENTER_OUT_OF_RANGE")
                             : Work.Receipt.verified(Perception.entities(body.player(),center,type,radius,vertical,visible)));
                 });
-        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块，limit 限制返回最近结果数（1..48）。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界",
-                "", "center radius vertical block containers item components group limit", Tools::scan);
+        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块，limit 限制返回最近结果数（1..48）。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界。可传 properties 属性映射或 fluidSource 布尔筛选。返回方块属性，发现不代表持有",
+                "", "center radius vertical block containers item components group limit properties fluidSource", Tools::scan);
         register("world.locate_biome", "找指定群系样点，未加载处由原版生成器预测，样点用于选区。biomes 为 1..16 个 ID。center 默认脚位，radius 32..6400 默认2048，step 16..128 默认32，minY/maxY 限定采样高度。limit 1..6 默认3，spacing 是候选间距，exclude 为已搜区坐标数组。候选 pos 是群系样点，不能直接当作站位。",
                 "biomes", "center radius step minY maxY limit spacing exclude", BiomeLocate::new);
         register(ResourceGoal.TOOL,"按背包最终数量自动搜矿、掘进、拾取。item 为期望掉落物，target 1..256，自动合并深层矿。默认当前位置上下 -48..+24，半径2区块。",
@@ -256,6 +256,16 @@ final class Tools {
         if (!containers && !hasBlock && group == null) throw new IllegalArgumentException("SPECIFY_BLOCK_GROUP_OR_CONTAINERS");
         if (tally && !containers) throw new IllegalArgumentException("TALLY_REQUIRES_CONTAINERS_OR_GROUP");
         Predicate<BlockState> blockFilter = group != null ? group.filter() : hasBlock ? scanBlockFilter(args) : state -> true;
+        if(args.has("fluidSource")){
+            boolean source=bool(args,"fluidSource");
+            blockFilter=blockFilter.and(s->!s.getFluidState().isEmpty()&&s.getFluidState().isSource()==source);
+        }
+        if(args.has("properties")){
+            var wanted=new java.util.TreeMap<String,String>();
+            for(var e:SkillBook.object(args,"properties").entrySet())wanted.put(e.getKey(),e.getValue().getAsString());
+            if(wanted.isEmpty()||wanted.size()>16)throw new IllegalArgumentException("EXPECTED_BLOCK_PROPERTIES");
+            blockFilter=blockFilter.and(s->WorldAccess.properties(s).entrySet().containsAll(wanted.entrySet()));
+        }
         Predicate<ItemStack> itemFilter = item == null ? stack -> true : itemFilter(item);
         var world = actor.level();
         if (filterComponents) itemFilter = itemFilter.and(stack -> ItemFacts.matches(world, stack, components));
@@ -297,8 +307,8 @@ final class Tools {
         if (mode != Navigation.Mode.NEAR && (args.has("radius") || args.has("vertical"))) {
             throw new IllegalArgumentException("RADIUS_AND_VERTICAL_REQUIRE_NEAR");
         }
-        int radius = args.has("radius") ? integer(args.get("radius"), "radius", 1, 4) : 1;
-        int vertical = args.has("vertical") ? integer(args.get("vertical"), "vertical", 0, 3) : 1;
+        int radius = args.has("radius") ? integer(args.get("radius"), "radius", 1, 4) : 3;
+        int vertical = args.has("vertical") ? integer(args.get("vertical"), "vertical", 0, 3) : 2;
         return MixedNavigation.create(body,args,mode,optionalId(args,"block"),radius,vertical);
     }
 
@@ -391,6 +401,10 @@ final class Tools {
             case "place" -> BlockWork.Operation.PLACE;
             default -> throw new IllegalArgumentException("EXPECTED_USE_BREAK_PLACE");
         };
+        if(item!=null&&PlayerUse.bucket(item)){
+            if(!desired.isEmpty())throw new IllegalArgumentException("FLUID_HAS_NO_ORIENTATION");
+            return PlayerUse.at(body,pos,item,face,optionalId(args,"block"),action==BlockWork.Operation.PLACE);
+        }
         if (action == BlockWork.Operation.PLACE && (item == null || face == null)) throw new IllegalArgumentException("PLACE_REQUIRES_FACE_AND_ITEM");
         return new BlockWork(body, pos, action, face, optionalId(args, "block"), item, desired);
     }

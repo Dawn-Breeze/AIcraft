@@ -77,11 +77,12 @@ final class ResourcePlanner {
         int n=count-have;
         if(n==0)return b;
         boolean natural=harvestable(item);
+        boolean interaction=!UseSources.forItem(item).isEmpty();
         var variants=book.recipes.getOrDefault(item,List.of());
         Branch best=null;
-        if(natural||variants.isEmpty()){
+        if(natural||interaction||variants.isEmpty()){
             best=b.copy();best.need.merge(item,n,Integer::sum);
-            best.cost+=(natural?(local.contains(item)?4L:12L):1000L)*n;
+            best.cost+=(natural?(local.contains(item)?4L:12L):interaction?24L:1000L)*n;
             if(natural)return best;
         }
         stack.add(item);

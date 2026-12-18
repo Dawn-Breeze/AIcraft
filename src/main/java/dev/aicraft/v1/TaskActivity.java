@@ -70,13 +70,17 @@ final class TaskActivity {
         if(blocks==null)g.add("materialBlocks",blocks=new JsonObject());
         String k=key(name,args);
         blocks.remove(k);
-        if(!"BATCH_PLAN_INCOMPLETE".equals(code))return;
+        if(!Set.of("BATCH_PLAN_INCOMPLETE","SOURCE_UNAVAILABLE").contains(code))return;
         if(!ev.has("shortages") && ev.get("lastResult") instanceof JsonObject last)ev=last;
         if(!(ev.get("shortages") instanceof JsonObject missing)||missing.isEmpty())return;
         var row=new JsonObject();
         row.add("targets",args.get("targets").deepCopy());
         row.add("shortages",missing.deepCopy());
         row.add("before",inputs(args,missing,p));
+        if(name.equals("items.obtain")){
+            row.addProperty("dimension",WorldAccess.dimension(p.level()));
+            row.add("feet",AICraft.JSON.toJsonTree(WorldAccess.coords(p.blockPosition())));
+        }
         row.addProperty("tick",p.level().getGameTime());
         blocks.add(k,row);
         if(blocks.size()>8)blocks.remove(blocks.keySet().iterator().next());
@@ -99,16 +103,20 @@ final class TaskActivity {
             var shortage=entry.getAsJsonObject("shortages");
             long age=actor.level().getGameTime()-entry.get("tick").getAsLong();
             // Recheck alternatives after a bounded interval, earlier if a required count changed.
-            if(age>=0&&age<2400&&entry.get("before").equals(inputs(args,shortage,actor)))
+            boolean sameArea=!entry.has("feet")||WorldAccess.dimension(actor.level()).equals(Warehouse.get(entry,"dimension",""))
+                    &&actor.blockPosition().distSqr(Tools.position(entry,"feet"))<144;
+            if(sameArea&&age>=0&&age<2400&&entry.get("before").equals(inputs(args,shortage,actor)))
                 throw new IllegalArgumentException("MATERIALS_UNCHANGED "+shortage+" 先解决缺口、使用其他来源或切换阶段");
             blocks.remove(key(tool,args));
         }
         boolean area=tool.equals("resource.gather");
-        if((NEARBY.contains(tool)||area||tool.equals("craft.execute")||tool.equals("items.obtain")) &&
+        if((NEARBY.contains(tool)||area||craft(tool)||tool.equals("world.interact")||tool.equals("world.use_item")||tool.equals("world.fish")) &&
                 hits(goal,key(tool,args),actor,area,args)>=2)
             throw new IllegalArgumentException("UNCHANGED_CONTEXT "+tool+" 条件未变化，改用其他资源点、目标或方法。");
     }
-    private static boolean positive(JsonObject obj,String k){
+    static boolean positive(JsonObject obj,String k){
+        if(k.equals("collected")&&obj.get(k) instanceof JsonObject counts)
+            return counts.entrySet().stream().anyMatch(e->e.getValue() instanceof JsonPrimitive v && v.isNumber() && v.getAsDouble()>0);
         return obj.get(k) instanceof JsonPrimitive n && n.isNumber() && n.getAsDouble()>0;
     }
     static void observe(JsonObject g,JsonObject call,Work.Receipt result,ServerPlayer p,boolean explored){
@@ -119,7 +127,7 @@ final class TaskActivity {
         materialResult(g,name,call.getAsJsonObject("args"),ev,result.code(),p);
         boolean moved=!call.get("feetBefore").equals(call.get("feetAfter"));
         boolean arrival=moved&&result.state().equals("verified")&&Set.of("world.goto","route.go","travel.go","route.back").contains(name);
-        boolean effect=arrival || explored || positive(ev,"excavated") || new JsonPrimitive(true).equals(ev.get("interactionConfirmed")) || positive(ev,"collected") || positive(ev,"completedSteps") ||
+        boolean effect=arrival || explored || positive(ev,"excavated") || new JsonPrimitive(true).equals(ev.get("interactionConfirmed")) || positive(ev,"catchCount") || positive(ev,"collected") || positive(ev,"completedSteps") ||
                 positive(ev,"moved") || positive(ev,"delivered") ||
                 new JsonPrimitive(true).equals(ev.get("changed")) ||
                 (call.has("stateBefore") && call.get("stateBefore").getAsInt()!=state &&
@@ -134,6 +142,8 @@ final class TaskActivity {
             TaskPlan.count(g,"localSteps",steps.size());
             for(var step:steps)if("verified".equals(Warehouse.get(step.getAsJsonObject(),"state","")))effect=true;
         }
+        // A resumed job reports cumulative totals even if this attempt did no work.
+        if(ev.has("deliveredDelta"))effect=positive(ev,"deliveredDelta")||positive(ev,"writesDelta");
         boolean observation=!call.get("worldAction").getAsBoolean()&&result.state().equals("verified");
         String kind=arrival?"arrivals":name.equals("body.wait")?"waits":effect?"changes":observation?"observations":"noChange";
         TaskPlan.count(g,kind,1);

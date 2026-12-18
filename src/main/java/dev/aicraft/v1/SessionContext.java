@@ -41,8 +41,24 @@ final class SessionContext {
         var cfg=Model.currentConfig();
         String key=task+"|"+revision+"|"+cfg;
         var state=JsonParser.parseString(full.getLast().get("content")).getAsJsonObject();
-        int budget=cfg.contextTokens()-Math.max(Math.min(8192,cfg.contextTokens()/3),cfg.contextTokens()/8);
-        int limit=cfg.contextTokens()>=100000?320:160;
+        int budget=cfg.contextTokens()-Math.max(Math.min(12288,cfg.contextTokens()/3),cfg.contextTokens()/8);
+        // Select a stable directory view BEFORE computing the patch, so a compacted
+        // snapshot won't re-send the full catalog on the very next turn.
+        if(cfg.contextTokens()<65536){
+            state.remove("toolIndex");
+            if(state.get("tools") instanceof JsonObject directory){
+                for(String name:List.copyOf(directory.keySet())){
+                    var tool=directory.getAsJsonObject(name);
+                    if(cfg.contextTokens()<24576&&!tool.has("optional")){directory.remove(name);continue;}
+                    if(tool.has("description")){
+                        tool.addProperty("summary",Tools.brief(tool.remove("description").getAsString()));
+                        tool.remove("slotAddressing");tool.remove("targetRule");
+                    }
+                }
+            }
+        }
+        // Compact on measured context pressure. Long, low-churn sessions can retain the prefix.
+        int limit=Math.clamp(cfg.contextTokens()/200,160,900);
         resetReason=previous==null?"initial":!scope.equals(key)?"task_or_config":
                 !prefix.getFirst().equals(full.getFirst())?"instructions":turns>=limit?"turn_limit":"";
         if(resetReason.isEmpty()){
@@ -57,6 +73,24 @@ final class SessionContext {
                 patch.remove(k);
                 if(!additions.isEmpty())patch.add("new_"+k,additions);
             }
+            // Restate the live objective at the tail of long transcripts. Never copy the old
+            // scene or the catalog back into a delta, even when the planner changes strategy.
+            var goal=state.getAsJsonObject("goal");
+            if(goal!=null){
+                var focus=new JsonObject();
+                for(String name:List.of("instruction","stage","replan")){
+                    if(goal.has(name)&&goal.get(name).isJsonPrimitive()&&goal.get(name).getAsString().length()<=240)
+                        focus.add(name,goal.get(name));
+                }
+                if(!focus.isEmpty())patch.add("currentFocus",focus);
+            }
+            // A previous checkpoint may be speculative. Repeat an authoritative, bounded
+            // inventory view after observations, even when unchanged in the JSON patch.
+            if(state.get("scene") instanceof JsonObject scene&&scene.has("inventoryCounts")
+                    &&goal!=null&&goal.get("lastResult") instanceof JsonObject last
+                    &&Set.of("world.find","world.tally","inventory.inspect","world.collect","mine.prospect",
+                    "resource.gather","items.obtain").contains(Warehouse.get(last,"tool","")))
+                patch.add("liveInventoryIncludingEquipment",scene.get("inventoryCounts"));
             String delta=patch.toString();
             int total=measured+estimate(delta);
             if(total<=budget){

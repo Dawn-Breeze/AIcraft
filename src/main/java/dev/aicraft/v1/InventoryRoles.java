@@ -5,7 +5,7 @@ import java.util.*;
 
 /** A stash is a retrieval hint, never delivery proof or a grant to reopen a container. */
 final class InventoryRoles {
-    static void beforePut(RobotBody b,JsonObject args,JsonObject g,ProjectDesk desk){
+    static void beforePut(RobotBody b,JsonObject args,JsonObject g,ProjectDesk desk,java.util.function.Predicate<String> reserved){
         if(!args.has("purpose"))return;
         String use=Tools.string(args,"purpose",16);
         if(!Set.of("input","stash","delivery").contains(use))throw new IllegalArgumentException("EXPECTED_INPUT_STASH_DELIVERY");
@@ -15,7 +15,8 @@ final class InventoryRoles {
         var pack=b.player().getInventory();
         for(int i=0;i<36;i++){
             var stack=pack.getItem(i);
-            if(!stack.isEmpty()&&id.equals(WorldAccess.item(stack))&&(desk.logistics.protectedMaterial(stack)||b.cargoSlot().test(i)))
+            if(!stack.isEmpty()&&id.equals(WorldAccess.item(stack))&&(b.cargoSlot().test(i)
+                    ||desk.logistics.protectedMaterial(stack)&&!desk.logistics.stowableTool(b,i,reserved)))
                 throw new IllegalArgumentException("STASH_PROTECTED_EQUIPMENT_OR_CARGO");
         }
         for(String k:List.of(TaskPlan.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING))

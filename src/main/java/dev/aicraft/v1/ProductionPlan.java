@@ -87,6 +87,42 @@ final class ProductionPlan {
             }
         }
     }
+    // An ordinary all-craft order can be proved without a model round trip. Do not
+    // infer permissions, substitute unregistered stations, or consume held materials.
+    boolean localCraft(ServerPlayer actor,Map<String,Integer> stock){
+        if(policyOnly||!desk.order.memo.isBlank()||wanted.size()>64||
+                wanted.values().stream().anyMatch(n->n>65536))return false;
+        var planner=new BatchRecipes(actor);
+        for(var e:planner.recipes.entrySet()){
+            if(!usable(e.getKey())){e.getValue().clear();continue;}
+            e.getValue().removeIf(r->!recipes.containsKey(r.id())||
+                    r.slots().stream().flatMap(Collection::stream).anyMatch(id->!usable(id)));
+        }
+        var steps=planner.plan(stock,wanted);
+        if(steps.isEmpty()||planner.missing()!=null)return false;
+        var draft=new LinkedHashMap<String,Step>();
+        var ids=new TreeMap<String,String>();
+        for(var op:steps){
+            var recipe=recipes.get(op.recipe());
+            if(recipe==null||!recipe.type().equals("craft")||!recipe.output().equals(op.output())
+                    ||op.inputs().size()!=recipe.input().size())return false;
+            for(int i=0;i<op.inputs().size();i++)if(!recipe.input().get(i).contains(op.inputs().get(i)))return false;
+            var edge=new Step("craft","",0,recipe.yield(),op.inputs(),0);
+            var prev=draft.putIfAbsent(op.output(),edge);
+            if(prev!=null&&(!prev.equals(edge)||!ids.get(op.output()).equals(op.recipe())))return false;
+            ids.put(op.output(),op.recipe());
+        }
+        // Multiple valid expansions can form a cycle when collapsed to one recipe per item.
+        try{
+            for(String key:wanted.keySet())include(key,draft,new HashSet<>());
+        }catch(IllegalArgumentException cycle){routes.clear();display.clear();return false;}
+        if(!routes.keySet().containsAll(wanted.keySet())){routes.clear();display.clear();return false;}
+        selectedRecipes.putAll(ids);
+        return true;
+    }
+    private boolean usable(String id){
+        return !desk.protectedKey(id)&&!Set.of("none","hold","mother").contains(desk.policy(id));
+    }
     private Object stock(Port p){
         var level=MachineFiles.level(desk.server,p.dimension());
         var c=at(level,p.pos());

@@ -138,6 +138,11 @@ final class TransferWork implements Work {
 
         List<String> identity(boolean source) { return source ? sourceId : destinationId; }
         Map<Integer,Image> slots(boolean source) { return source ? sourceSlots : destinationSlots; }
+        boolean canRelease(String reason) {
+            return !spec.finishGoal() && carry==null && extraCargo.isEmpty() && pending==null
+                    && requestedDestination==null && !destinationCheckRequired
+                    && Set.of("TRANSFER_DESTINATION_FULL","TRANSFER_SOURCE_EMPTY","TRANSFER_BACKPACK_FULL").contains(reason);
+        }
         int inTransit() { return carry == null ? 0 : carry.count()+extraCargo.values().stream().mapToInt(Image::count).sum(); }
 
         private int deliveredHere() {
@@ -224,6 +229,7 @@ final class TransferWork implements Work {
     private final State state;
     private final String session;
     private final Consumer<State> save;
+    private final int initialDelivered,initialWrites;
     private boolean checkedSource;
     private boolean checkedDestination;
     private boolean checkedCargo;
@@ -237,6 +243,7 @@ final class TransferWork implements Work {
         this.body = body;
         this.routes = routes;
         this.state = state;
+        initialDelivered=state.delivered;initialWrites=state.writes;
         this.session = session;
         this.save = save;
     }
@@ -414,6 +421,12 @@ final class TransferWork implements Work {
         int packSlot = -1;
         for (int slot = 9; slot < 36; slot++) {
             if (pack.getItem(slot).isEmpty()) { packSlot = slot; break; }
+        }
+        var sink=state.spec.endpoint(false);
+        if(atDimension(actor,sink)&&actor.level().isLoaded(sink.pos())){
+            var dest=ContainerWork.storage(actor,sink.pos());
+            var invalid=state.destinationId==null?storageError(dest,false):boundStorageError(dest,false);
+            if(invalid!=null)return invalid;
         }
         if (packSlot < 0) return finishLoad("TRANSFER_BACKPACK_FULL");
         var storage = target.container();boolean found=false;
@@ -625,7 +638,7 @@ final class TransferWork implements Work {
     private Receipt blocked(String code) { return blocked(code, Map.of()); }
 
     private Receipt blocked(String code, Map<String,Object> details) {
-        var evidence = state.summary();
+        var evidence = balance();
         evidence.putAll(details);
         return state.delivered == 0 && state.carry == null && state.pending == null
                 ? Receipt.blocked(code, evidence) : Receipt.partial(code, evidence);
@@ -657,7 +670,13 @@ final class TransferWork implements Work {
         return value;
     }
 
-    @Override public Object progress() { return state.summary(); }
+    private Map<String,Object> balance(){
+        var evidence=state.summary();
+        evidence.put("deliveredDelta",state.delivered-initialDelivered);
+        evidence.put("writesDelta",state.writes-initialWrites);
+        return evidence;
+    }
+    @Override public Object progress() { return balance(); }
     @Override public boolean allowsTransit(String dimension) { return route!=null && route.allowsTransit(dimension); }
     @Override public boolean yieldForDefense() { return route!=null ? route.yieldForDefense() : navigation==null || navigation.yieldForDefense(); }
     @Override public void cancel() {

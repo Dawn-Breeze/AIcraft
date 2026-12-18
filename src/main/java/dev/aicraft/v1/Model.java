@@ -23,11 +23,14 @@ final class Model {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     record Config(boolean go,String model,String thinking,String effort,boolean jsonMode,int contextTokens) {
         Config(boolean go,String model,String thinking,String effort,boolean jsonMode){
-            this(go,model,thinking,effort,jsonMode,32768);
+            this(go,model,thinking,effort,jsonMode,defaultWindow(model));
         }
         Config {
             if(contextTokens<8192||contextTokens>2097152)throw new IllegalArgumentException("上下文请输入 8192～2097152 之间的整数");
         }
+    }
+    private static int defaultWindow(String model){
+        return GO_MODEL.equals(model)||ID.equals(model)?131072:32768;
     }
     private static Path configFile() { return FabricLoader.getInstance().getConfigDir().resolve("aicraft-model.json"); }
     private static Config defaults(boolean go) { return new Config(go,go?GO_MODEL:ID,"off","high",true); }
@@ -52,7 +55,7 @@ final class Model {
             if(!Set.of("off","auto","on").contains(thinking) || !Set.of("low","high","max").contains(effort))
                 throw new IllegalArgumentException("INVALID_MODEL_THINKING_CONFIGURATION");
             boolean jsonMode=settings.has("jsonMode")?Tools.bool(settings,"jsonMode"):!go || model.equals(GO_MODEL);
-            return new Config(go,model,thinking,effort,jsonMode,settings.has("contextTokens")?settings.get("contextTokens").getAsInt():32768);
+            return new Config(go,model,thinking,effort,jsonMode,settings.has("contextTokens")?settings.get("contextTokens").getAsInt():defaultWindow(model));
     }
     static Config currentConfig() { return config(); }
     static Config profile(boolean go) {
@@ -133,8 +136,9 @@ final class Model {
 
     static Request request(List<Map<String, String>> messages,String session,String complexity,boolean shorterRetry) {
         var cfg=config();
-        boolean deep=cfg.thinking.equals("on") || cfg.thinking.equals("auto") && !complexity.isEmpty() && !shorterRetry;
-        int requested=deep?(shorterRetry?12288:8192):shorterRetry?4096:2400;
+        boolean deep=cfg.thinking.equals("on") || cfg.thinking.equals("auto") && !complexity.isEmpty()
+                && !complexity.equals("blocked_world_operation") && !shorterRetry;
+        int requested=deep?(shorterRetry?12288:8192):shorterRetry?6144:4096;
         return request(cfg,messages,session,complexity,deep,
                 Math.min(requested,cfg.contextTokens()/3),deep?120:40);
     }
@@ -157,7 +161,7 @@ final class Model {
         var builder=HttpRequest.newBuilder(URI.create(cfg.go ?
                     "https://opencode.ai/inference/go/openai/v1/chat/completions":"https://api.deepseek.com/chat/completions"))
                 .timeout(Duration.ofSeconds(timeout)).header("Authorization","Bearer "+key(cfg))
-                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.1.3");
+                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.2.2");
         if(cfg.go) builder.header("x-opencode-session",session);
         var request=builder.POST(HttpRequest.BodyPublishers.ofString(AICraft.JSON.toJson(payload))).build();
         var result=HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {

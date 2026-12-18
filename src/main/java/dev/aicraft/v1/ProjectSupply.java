@@ -31,9 +31,10 @@ final class ProjectSupply {
 
     final List<String> keys;
     final Map<String,Integer> withdrawn;
-    final Set<String> inspectedBins=new HashSet<>();
-    int siteIndex,siteCount;
-    boolean storageChecked;
+    final ProjectManifest manifest;
+    final Set<String> stores=new HashSet<>();
+    final Set<String> batch=new LinkedHashSet<>();
+    private int extraLoads;
     int cursor,shortages;
     ProductionPlan graph,proposal;
     final SupplyScope scope;
@@ -61,6 +62,8 @@ final class ProjectSupply {
         }
         keys=new ArrayList<>(desk.plan.materials.keySet().stream().filter(k->desk.target(k,desk.need(k))>0).toList());
         sites.addAll(desk.order.sites(desk));
+        manifest=new ProjectManifest(this);
+        desk.machines.projectMachines().forEach((id,m)->{if(Warehouse.storage(m))stores.add(id);});
         for(var entry:desk.config.ports){
             var p=scope.bind(desk,entry);
             if(p.site()||sites.stream().anyMatch(s->s.dimension().equals(p.dimension())&&s.pos().equals(p.pos())))continue;
@@ -70,6 +73,7 @@ final class ProjectSupply {
         }
         if(scope.discover(desk))discoverOutputs();
         search=new SupplySearch(this);
+
         desk.log("stock.start",Map.of("sources",sources,"sites",sites,"items",keys.size(),"dimension",WorldAccess.dimension(actor().level()),"position",actor().blockPosition().toShortString()));
     }
     final Map<Port,Warehouse.Zone> linked=new LinkedHashMap<>();
@@ -131,7 +135,9 @@ final class ProjectSupply {
     private boolean replenishLoose(){
         if(refillDestination==null)return false;
         var p=refillDestination;
-        if(!scope.permits(desk,p)||unavailable.contains(p)){stalled="散货补充位置不可用";return true;}
+        if(!scope.permits(desk,p)||unavailable.contains(p)||!linked.containsKey(p)||!linked.get(p).role.equals("手动散货")){
+            stalled="散货补充位置不可用";return true;
+        }
         if(!approach(p))return true;
         var c=bin(p);var item=refillBox;
         if(c==null||!c.isEmpty()||c.getContainerSize()<27||!compatible(p,WorldAccess.item(item))){
@@ -214,22 +220,45 @@ final class ProjectSupply {
         if(spaceSlot(pack(),item)>=0)return true;
         return PortableStorage.tidy(actor(),1,s->same(s,item)||BoxedItems.empty(s));
     }
+    private boolean spareBox(ItemStack box){
+        int keep=reserved(desk.material(box));
+        return keep==0||loose(pack(),box)>keep;
+    }
+    private boolean canPackHere(ItemStack item){
+        if(item.getMaxStackSize()==1||!item.getItem().canFitInsideContainerItems())return false;
+        int free=0;boolean spare=false;
+        for(int i=0;i<limit(pack());i++){
+            var stack=pack().getItem(i);
+            if(stack.isEmpty())free++;
+            else if(stack.getCount()==1&&BoxedItems.empty(stack)&&!BoxedItems.named(stack)
+                    &&!PortableStorage.reserved(stack)&&spareBox(stack))spare=true;
+        }
+        return spare&&free*item.getMaxStackSize()+loose(pack(),item)>=27*item.getMaxStackSize();
+    }
     boolean packBulk(ItemStack item){
         if(item.getMaxStackSize()==1||loose(pack(),item)<27*item.getMaxStackSize()||!item.getItem().canFitInsideContainerItems())return false;
-        if(repack(pack(),item)||RobotSupplies.splitOne(actor()))return true;
+        if(repack(pack(),item,this::spareBox)||RobotSupplies.splitOne(actor()))return true;
         if(actor().getInventory().getFreeSlot()<0)return false;
         for(var e:desk.logistics.zones()){
             var z=e.zone();
             if(!z.role.equals("机器人补给")||!z.dimension.equals(WorldAccess.dimension(actor().level())))continue;
             for(var b:Warehouse.scan(actor().level(),z,false)){
-                if(!scope.allows(z.dimension,b.p())||b.c() instanceof net.minecraft.world.entity.Entity)continue;
+                if(scope.mode.equals("registered")||!scope.allows(z.dimension,b.p())||b.c() instanceof net.minecraft.world.entity.Entity
+                        ||!MachineAccess.permitted(actor().level(),b.p(),"take")
+                        ||desk.order.warehouse()||graph!=null&&graph.excluded.contains(e.id()))continue;
                 var port=new Port("stock",z.dimension,b.p().getX(),b.p().getY(),b.p().getZ(),0,0,e.id());
                 if(unavailable.contains(port))continue;
                 for(int i=0;i<b.c().getContainerSize();i++){
                     var box=b.c().getItem(i);
                     if(!RobotSupplies.empty(box)||PortableStorage.reserved(box)||BoxedItems.named(box)||!z.supports(WorldAccess.item(box)))continue;
+                    String boxId=WorldAccess.item(box);
+                    int keep=Math.max(desk.floor(boxId),graph==null?0:graph.reserve.getOrDefault(boxId,0));
+                    if(loose(b.c(),box)<=keep||graph!=null&&graph.limits.containsKey(boxId)
+                            &&withdrawn.getOrDefault(boxId,0)>=graph.limits.get(boxId))continue;
                     if(!approach(port))return true;
-                    if(move(b.c(),i,pack(),actor().getInventory().getFreeSlot(),1)==1)return true;
+                    if(move(b.c(),i,pack(),actor().getInventory().getFreeSlot(),1)==1){
+                        withdrawn.merge(boxId,1,Integer::sum);desk.save();return true;
+                    }
                 }
             }
         }
@@ -279,11 +308,19 @@ final class ProjectSupply {
             for(var e:z.getAsJsonArray("items"))if(WorldAccess.item(item).equals(e.getAsJsonObject().get("item").getAsString()))return true;
         return false;
     }
+    private String binKey(Port p){
+        if(entities.containsKey(p))return "entity/"+entities.get(p);
+        return p.dimension()+SupplyScope.parts(level(p),p.pos()).stream().map(q->q.asLong()).sorted().toList();
+    }
     private int products(ItemStack item){
-        int n=0;
-        for(var p:sources)if(collecting.equals(p.machine())&&scope.permits(desk,p)&&compatible(p,WorldAccess.item(item)))
-            n+=count(bin(p),item).units(item.getMaxStackSize());
-        return n;
+        long n=0;
+        var seen=new HashSet<String>();
+        for(var p:sources)if(collecting.equals(p.machine())&&scope.permits(desk,p)&&compatible(p,WorldAccess.item(item))&&seen.add(binKey(p))){
+            var stock=count(bin(p),item);
+            int size=item.getMaxStackSize();
+            n+=p.bulk()?stock.full()*27*size:p.type().equals("loose")?stock.loose():stock.units(size);
+        }
+        return (int)Math.min(Integer.MAX_VALUE,n);
     }
     boolean producing(){
         if(production.isEmpty())return false;
@@ -329,20 +366,22 @@ final class ProjectSupply {
             var m=desk.machines.projectMachines().get(machine);
             if(m==null||m.get("revision").getAsInt()!=choice.revision()||!m.get("availableToStart").getAsBoolean())continue;
             if(!approach(p))return true;
+            int current=products(item);
+            long room=0;
+            var seen=new HashSet<String>();
+            for(var port:sources){
+                if(!collecting.equals(port.machine())||!scope.permits(desk,port)||!compatible(port,id)||unavailable.contains(port))continue;
+                var c=bin(port);
+                if(c==null||!seen.add(binKey(port)))continue;
+                boolean box=port.bulk()||!linked.containsKey(port)&&collecting.equals(machine)
+                        &&m.get("products") instanceof JsonObject products&&products.toString().contains("full_box");
+                room+=outputRoom(c,item,box);
+            }
+            if(room<=0){problem(id,"产物区无可用空位");return false;}
             attempted.add(id+machine);
             child=desk.machines.operation(machine,"start",task,false,graph.variants.getOrDefault(id,""));
             started.add(machine);production=id;
-            int current=products(item);
-            int batch=choice.batch();
-            int capacity=0;
-            for(var port:sources)if(port.machine().equals(p.machine())&&scope.permits(desk,port)){
-                var c=bin(port);if(c==null)continue;
-                var products=m.has("products")&&m.get("products").isJsonObject()?m.getAsJsonObject("products"):null;
-                boolean box=port.bulk()||products!=null&&products.toString().contains("full_box");
-                capacity+=c.getContainerSize()*item.getMaxStackSize()*(box?27:1);
-            }
-            if(capacity<=current){child=null;production="";started.clear();continue;}
-            productionGoal=current+Math.max(1,Math.min(Math.max(batch,wanted),Math.max(1,capacity-current)));
+            productionGoal=(int)Math.min(Integer.MAX_VALUE,current+Math.min(Math.max(choice.batch(),wanted),room));
             deadline=time()+72000;
             desk.log("machine.start",Map.of("machine",machine,"output",id,"gap",wanted,"target",productionGoal));
             desk.note("已请求 "+machine+" 产出 "+(productionGoal-current)+" "+id+"，多余库存保留在产物区");
@@ -367,6 +406,9 @@ final class ProjectSupply {
     }
     // Returns true while obtaining material. No withdrawal is performed from the upstream estimate.
     boolean fetch(ItemStack item,int wanted,boolean printing,boolean processing){
+        return fetch(item,wanted,printing,processing,Integer.MAX_VALUE);
+    }
+    private boolean fetch(ItemStack item,int wanted,boolean printing,boolean processing,int looseBudget){
         String id=WorldAccess.item(item);
         int size=item.getMaxStackSize(),cap=27*size;
         String key=desk.material(item);
@@ -378,7 +420,8 @@ final class ProjectSupply {
         if(!supplied)for(var p:sources)if(printing||productionPass||search.possible(p,id))ports.add(p);
         ports.removeIf(p->!p.site()&&(desk.order.warehouse()&&!p.machine().isBlank()||graph!=null&&graph.excluded.contains(p.machine())));
         ports.sort(Comparator.comparingInt((Port p)->p.site()?0:graph!=null&&graph.preferred.contains(p)?1:
-            p.bulk()?(wanted>=cap?1:4):p.type().equals("loose")?2:3)
+            p.bulk()&&wanted<cap?5:p.machine().isEmpty()||stores.contains(p.machine())?2:3)
+            .thenComparingInt(p->p.bulk()&&wanted>=cap?0:p.type().equals("loose")?1:2)
             .thenComparingDouble(p->level(p)==actor().level()?actor().blockPosition().distSqr(p.pos()):Double.MAX_VALUE));
         ports.removeIf(p->!compatible(p,id));
         if(!opening.containsKey(key)&&!printing){
@@ -393,7 +436,8 @@ final class ProjectSupply {
         Port pending=null,remote=null,manual=null;
         for(var p:ports){
             if(unavailable.contains(p)){problem(key,"货源不可达或无法取出 · "+p.label());continue;}
-            if(!scope.permits(desk,p))continue;
+            if(!scope.permits(desk,p)||level(p)==null)continue;
+            if(p.site()&&!MachineAccess.permitted(level(p),p.pos(),"take"))continue;
             if(p.bulk()&&wanted<cap&&!desk.config.split){
                 if(count(at(level(p),p.pos()),item).full()>0)problem(key,"仅有满盒，未允许拆盒");
                 continue;
@@ -441,12 +485,18 @@ final class ProjectSupply {
             if(!p.bulk()&&wanted<cap&&flow.now().loose()>0)allowBox=false;
             int max=Math.min(avail,allowBox&&wanted<cap?cap:wanted);
             if(flow.now().loose()==0&&!allowBox){problem(key,"仅有盒装成品，未允许拆盒");continue;}
+            boolean sealed=allowBox&&max>=cap&&flow.now().full()>0;
+            if(looseBudget<wanted&&!sealed){
+                if(looseBudget<=0)continue;
+                max=Math.min(max,looseBudget);
+            }
             if(p.bulk()&&max<cap)continue;
             if(p.bulk()&&wanted<cap&&pending!=null&&waitPort(pending,id))return true;
             if(!approach(p))return true;
-            int moved=moveItem(c,pack(),item,max,allowBox,p.bulk());
+            int moved=moveItem(c,pack(),item,max,allowBox,p.bulk()||sealed&&looseBudget<wanted,
+                    s->MachineAccess.accepts(world,p.pos(),s,false));
             if(moved<=0){problem(key,"无法转移或背包空间不足 · "+p.label());unavailable.add(p);continue;}
-            if(moved>wanted&&manual!=null&&p.bulk()&&moved==cap){
+            if(moved>wanted&&manual!=null&&manual.machine().equals(p.machine())&&p.bulk()&&moved==cap){
                 refillDestination=manual;refillBox=item;
             }
             if(!p.site()&&refillDestination==null)warn(key,moved);
@@ -459,6 +509,8 @@ final class ProjectSupply {
                 desk.checkpoint.remainders.put(id,moved-wanted);
             }
             portWaits.remove(waitKey(p,id));
+            if(!printing&&!productionPass&&refillDestination==null&&!sites.isEmpty()&&moved==wanted)
+                loadNearby(p,key);
             desk.status="取货 "+item.getHoverName().getString()+" ×"+moved+" · "+p.label();
             desk.note(desk.status);
             return true;
@@ -481,13 +533,19 @@ final class ProjectSupply {
                     WorldAccess.coords(port.pos().above()),null,""),0);
             return true;
         }
+        if(looseBudget<=0)return false;
+        int toMake=Math.min(wanted,looseBudget);
         if(!productionPass||!processing||printing||desk.inventoryOnly||desk.order.stockOnly()||graph==null||blocked.containsKey(key))return false;
-        if(!desk.order.noStart()&&start(item,wanted))return true;
+        if(!desk.order.noStart()&&start(item,toMake))return true;
         if(!CraftBatch.usable(item))return false;
         var step=graph.routes.get(id);
         if(step==null||step.type().equals("machine"))return false;
-        int batch=Math.min(item.getMaxStackSize(),Math.max(1,wanted));
+        int batch=Math.min(item.getMaxStackSize(),Math.max(1,toMake));
         int runs=(batch+step.yield()-1)/step.yield();
+        if(step.type().equals("craft")){
+            runs=craftRuns(step,item,runs);
+            if(runs==0){problem(key,"背包不足以容纳一轮原料和产物");return false;}
+        }
         Map<String,Integer> inputs=new LinkedHashMap<>();
         for(var input:step.inputs())inputs.merge(input,runs,Integer::sum);
         if(step.type().equals("smelt")){
@@ -514,6 +572,40 @@ final class ProjectSupply {
         var fixed=new BatchRecipes.Step(id,runs*step.yield(),runs,recipe,step.inputs(),graph.recipes.get(recipe).table());
         desk.log("craft",Map.of("output",id,"gap",wanted,"recipe",recipe,"runs",runs,"inputs",inputs));
         child=new CraftBatch(body,fixed,reserved("minecraft:crafting_table"));desk.status="按原料清单合成 "+id;return true;
+    }
+    private int craftRuns(ProductionPlan.Step step,ItemStack output,int requested){
+        var quantities=new LinkedHashMap<String,Integer>();
+        for(var id:step.inputs())quantities.merge(id,1,Integer::sum);
+        for(int runs=requested;runs>0;runs--){
+            var copy=new net.minecraft.world.SimpleContainer(36);
+            for(int i=0;i<36;i++)copy.setItem(i,pack().getItem(i).copy());
+            boolean fits=true;
+            for(var e:quantities.entrySet()){
+                var s=stackOf(e.getKey());
+                int amount=runs*e.getValue();
+                int missing=Math.max(0,amount-Math.max(0,loose(copy,s)-reserved(e.getKey())));
+                if(!insert(copy,s,missing)){fits=false;break;}
+            }
+            if(!fits)continue;
+            for(var e:quantities.entrySet()){
+                var s=stackOf(e.getKey());
+                int left=runs*e.getValue();
+                for(int i=0;i<36&&left>0;i++)if(same(copy.getItem(i),s))left-=copy.removeItem(i,left).getCount();
+                var remainder=s.getItem().getCraftingRemainder();
+                if(remainder!=null&&!insert(copy,remainder.create(),remainder.count()*runs*e.getValue()))fits=false;
+            }
+            if(fits&&insert(copy,output,runs*step.yield()))return runs;
+        }
+        return 0;
+    }
+    private static boolean insert(Container c,ItemStack s,int n){
+        while(n>0){
+            int i=spaceSlot(c,s);if(i<0)return false;
+            int old=c.getItem(i).getCount(),add=Math.min(n,s.getMaxStackSize()-old);
+            if(add<=0)return false;
+            c.setItem(i,s.copyWithCount(old+add));n-=add;
+        }
+        return true;
     }
     // Keep the active recipe across travel and furnace ticks. Only the verified output feeds the next edge.
     private void cookTick(){
@@ -563,21 +655,99 @@ final class ProjectSupply {
         refill=ItemStack.EMPTY;
         return false;
     }
-    private boolean deliver(String key,ItemStack item,int need){
-        for(var p:sites){
+    // Opportunistic consolidation never travels, opens an unregistered interface or splits a box.
+    // Only immediately reachable loose finished goods compete for the same simulated site slots.
+    private void loadNearby(Port origin,String key){
+        if(!origin.machine().isEmpty()&&!stores.contains(origin.machine())||graph!=null&&!graph.preferred.isEmpty())return;
+        var current=desk.plan.materials.get(key);
+        int n=reserved(key);
+        if(n<=0||loose(pack(),current)<n)return;
+        var space=manifest.new Space();
+        if(space.add(current,n)<n)return;
+        var nearby=new LinkedHashSet<Port>();
+        nearby.add(origin);
+        for(var p:sources){
+            if(nearby.size()>=12)break;
+            if(level(p)==actor().level()&&p.pos().distSqr(actor().blockPosition())<49&&close(actor(),p.pos()))nearby.add(p);
+        }
+        int writes=0;
+        for(var p:nearby){
+            if(!p.type().equals("stock")||unavailable.contains(p)||!scope.permits(desk,p)
+                    ||!p.machine().isBlank()&&!stores.contains(p.machine())
+                    ||graph!=null&&graph.excluded.contains(p.machine()))continue;
+            var src=bin(p);
+            if(src==null||src instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity)continue;
+            for(int i=0;i<limit(src)&&writes<12;i++){
+                var stack=src.getItem(i);
+                if(stack.isEmpty()||PortableStorage.reserved(stack)||BoxedItems.shulker(stack))continue;
+                String other=desk.material(stack);
+                var target=desk.plan.materials.get(other);
+                if(target==null||!same(stack,target)||key.equals(other)||desk.protectedKey(other)||reserved(other)<=0)continue;
+                String id=WorldAccess.item(stack);
+                if(!compatible(p,id)||!MachineAccess.accepts(level(p),p.pos(),stack,false))continue;
+                int need=reserved(other)-carried(target).units(target.getMaxStackSize());
+                if(need<=0)continue;
+                int slot=spaceSlot(pack(),target);
+                if(slot<0)return;
+                var old=pack().getItem(slot);
+                int floor=Math.max(desk.floor(id),graph==null?0:graph.reserve.getOrDefault(id,0));
+                int available=flow(level(p),p,target,floor,false,src).available();
+                if(graph!=null&&graph.limits.containsKey(id))available=Math.min(available,graph.limits.get(id)-withdrawn.getOrDefault(id,0));
+                int limit=Math.min(Math.min(need,available),Math.min(stack.getCount(),target.getMaxStackSize()-old.getCount()));
+                if(limit<=0)continue;
+                int allowed=space.add(target,limit);
+                if(allowed<=0)continue;
+                opening.computeIfAbsent(other,ignored->visibleStock(target));
+                int moved=move(src,i,pack(),slot,allowed);
+                if(moved<=0)continue;
+                if(graph!=null&&graph.limits.containsKey(id)){withdrawn.merge(id,moved,Integer::sum);desk.save();}
+                batch.add(other);writes++;extraLoads++;warn(other,moved);
+                desk.log("stock.consolidated",Map.of("item",other,"port",p,"moved",moved,"alongside",key));
+            }
+            if(writes>=12)break;
+        }
+    }
+    private int visibleStock(ItemStack target){
+        int n=0;
+        for(var p:sources)if(scope.permits(desk,p)&&compatible(p,WorldAccess.item(target))
+                &&(graph==null||!graph.excluded.contains(p.machine())))n+=count(bin(p),target).units(target.getMaxStackSize());
+        return n;
+    }
+    private int deposit(Port p,Container c,String key){
+        int need=reserved(key);
+        if(need<=0)return 0;
+        var item=desk.plan.materials.get(key);
+        for(var bag:PortableStorage.bags(actor())){
+            int before=count(c,item).units(item.getMaxStackSize());
+            int n=moveItem(bag,c,item,need,true,false,s->MachineAccess.accepts(level(p),p.pos(),s,true));
+            if(n<=0)continue;
+            int after=count(c,item).units(item.getMaxStackSize());
+            if(after-before!=n)throw new IllegalStateException("交付数量与实收不一致 "+key);
+            desk.checkpoint.shipped.merge(key,n,Integer::sum);
+            desk.log("delivery",Map.of("item",key,"port",p,"moved",n,"before",before,"after",after));
+            return n;
+        }
+        return 0;
+    }
+    private boolean deliver(String key,ItemStack item){
+        for(var p:manifest.ports()){
             if(unavailable.contains(p))continue;
             var c=at(level(p),p.pos());
-            if(c==null&&level(p)!=null&&WorldAccess.state(level(p),p.pos())==null){
+            if(c==null&&WorldAccess.state(level(p),p.pos())==null){
                 if(!approach(p))return true;
                 unavailable.add(p);continue;
             }
-            if(c==null||c instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity)continue;
+            if(c==null)continue;
             if(!approach(p))return true;
-            int n=0;
-            for(var bag:PortableStorage.bags(actor()))if((n=moveItem(bag,c,item,need,true,false))>0)break;
-            if(n>0){
-                desk.log("delivery",Map.of("item",key,"port",p,"moved",n));
-                desk.checkpoint.shipped.merge(key,n,Integer::sum);
+            if(!manifest.refresh(p,c))return true;
+            int n=deposit(p,c,key);
+            int budget=12;
+            for(String extra:batch){
+                while(budget>0&&deposit(p,c,extra)>0)budget--;
+                if(budget==0)break;
+            }
+            if(n>0||budget<12||reserved(key)<=0){
+                manifest.refresh(p,c);
                 desk.status="交付 "+item.getHoverName().getString()+" ×"+n+" · "+p.label();
                 desk.save();return true;
             }
@@ -592,7 +762,7 @@ final class ProjectSupply {
                 "delivered",sites.isEmpty()?0:desk.checkpoint.shipped.getOrDefault(key,0),"gap",Math.max(0,reserved(key)-held),
                 "pass",productionPass?"production":"stock"));
         cursor++;unavailable.clear();portWaits.clear();
-        inspectedBins.clear();siteIndex=0;siteCount=0;storageChecked=false;
+        batch.clear();
     }
     Map<String,Integer> ingredients(){
         var stock=new TreeMap<String,Integer>();
@@ -601,18 +771,27 @@ final class ProjectSupply {
             if(CraftBatch.usable(stack))stock.merge(WorldAccess.item(stack),stack.getCount(),Integer::sum);
         }
         stock.replaceAll((id,n)->Math.max(0,n-reserved(id)));
-        for(var p:search.contents.keySet()){
-            if(!scope.permits(desk,p))continue;
-            var c=at(level(p),p.pos());if(c==null)continue;
+        var supply=new TreeMap<String,Integer>();
+        var seen=new HashSet<String>();
+        for(var p:sources){
+            if(p.bulk()||!scope.permits(desk,p)||unavailable.contains(p)||graph!=null&&graph.excluded.contains(p.machine()))continue;
+            var c=bin(p);if(c==null||c instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity)continue;
+            if(!seen.add(binKey(p)))continue;
             var bin=new HashMap<String,Integer>();
             for(int i=0;i<c.getContainerSize();i++){
-                var s=c.getItem(i);if(CraftBatch.usable(s))bin.merge(WorldAccess.item(s),s.getCount(),Integer::sum);
+                var s=c.getItem(i);
+                if(!CraftBatch.usable(s)||!compatible(p,WorldAccess.item(s))||!MachineAccess.accepts(level(p),p.pos(),s,false))continue;
+                bin.merge(WorldAccess.item(s),s.getCount(),Integer::sum);
             }
             bin.forEach((id,n)->{
-                int keep=Math.max(desk.floor(id),graph==null?0:graph.reserve.getOrDefault(id,0));
-                if(n>keep)stock.merge(id,n-keep,Integer::sum);
+                int keep=Math.max(p.keep(),Math.max(desk.floor(id),graph==null?0:graph.reserve.getOrDefault(id,0)));
+                if(n>keep)supply.merge(id,n-keep,Integer::sum);
             });
         }
+        supply.forEach((id,n)->{
+            if(graph!=null&&graph.limits.containsKey(id))n=Math.min(n,graph.limits.get(id)-withdrawn.getOrDefault(id,0));
+            if(n>0)stock.merge(id,n,Integer::sum);
+        });
         stock.values().removeIf(n->n<=0);
         return stock;
     }
@@ -638,16 +817,32 @@ final class ProjectSupply {
                 gaps.put(k,gap);
         }
         shortages=missing.size();
+        for(var entry:missing.entrySet()){
+            String k=entry.getKey();
+            String why=blocked.getOrDefault(k,desk.carried.getOrDefault(k,0)>=reserved(k)?"待交付":"现货不足");
+            desk.checkpoint.shortfall.put(k,why);
+        }
+        desk.checkpoint.shortfall.keySet().retainAll(missing.keySet());
+        desk.save();
         blocked.keySet().retainAll(missing.keySet());
         desk.log(productionPass?"production.balance":"stock.balance",Map.of("missing",missing,"eligible",gaps,"blocked",blocked,
                 "backpack",desk.carried,"delivered",sites.isEmpty()?Map.of():desk.checkpoint.shipped));
         if(!productionPass&&!settled&&!missing.isEmpty()){
             if(desk.inventoryOnly||desk.order.stockOnly())reason="仅用库存 · 未安排生产";
             else if(gaps.isEmpty())reason="请检查取货、交付或特殊物料";
-            else if(!Model.LIVE_PLANNER.available())reason="已取现货 · 模型不可用";
             else{
                 try{
                     proposal=new ProductionPlan(desk,actor(),gaps,graph);
+                    if(proposal.localCraft(actor(),ingredients())){
+                        desk.log("production.local",Map.of("demand",gaps,"recipes",proposal.selectedRecipes));
+                        desk.production=proposal;
+                        decide(true);
+                        return null;
+                    }
+                    if(!Model.LIVE_PLANNER.available()){
+                        proposal=null;settled=true;reason="已取现货 · 本地无法补齐，模型不可用";
+                        return null;
+                    }
                     desk.log("production.request",Map.of("demand",gaps,"recipes",proposal.recipes.size()));
                     desk.request=Model.LIVE_PLANNER.request(proposal.messages(),"engineering-"+desk.hash,"production",false).result();
                     desk.analyzing=true;desk.status="已取现货 · 仅规划 "+gaps.size()+" 种缺口";desk.note(desk.status);
@@ -655,7 +850,7 @@ final class ProjectSupply {
                 }catch(RuntimeException e){failed(e);}
             }
         }
-        var evidence=Map.of("items",cursor,"unresolved",shortages,"missing",missing,"blocked",blocked,
+        var evidence=Map.of("items",cursor,"extraLoads",extraLoads,"unresolved",shortages,"missing",missing,"blocked",blocked,
                 "delivered",sites.isEmpty()?desk.carried:desk.checkpoint.shipped);
         if(!productionPass)desk.log("production.skip",shortages==0?"现货已备齐":reason);
         return shortages==0?Work.Receipt.verified(evidence):Work.Receipt.partial(reason,evidence);
@@ -690,7 +885,7 @@ final class ProjectSupply {
             reason=approve?"缺口无可执行生产路线":"仅用库存 · 未安排生产";
             desk.production=graph;proposal=null;return;
         }
-        graph=proposal;proposal=null;productionPass=true;
+        graph=proposal;proposal=null;productionPass=true;manifest.resurvey();
         for(var p:graph.ports)if(scope.permits(desk,p)&&p.furnace())oven=p;
         cursor=shortages=0;unavailable.clear();portWaits.clear();
         desk.status="复查现货并补齐缺口";desk.note(desk.status);
@@ -698,7 +893,11 @@ final class ProjectSupply {
     Work.Receipt prepare(){
         if(waiting)return null;
         if(proposal!=null){poll();return null;}
-        if(cursor>=keys.size())return result();
+        if(!manifest.survey(false))return null;
+        if(cursor>=keys.size()){
+            if(!manifest.survey(true))return null;
+            return result();
+        }
         String k=keys.get(cursor);
         var item=desk.plan.materials.get(k);
         int goal=desk.target(k,desk.need(k));
@@ -713,40 +912,43 @@ final class ProjectSupply {
             desk.note(item.getHoverName().getString()+" 缺 "+(goal-available)+" · "+blocked.getOrDefault(k,productionPass?"请检查生产路线":"现货未备齐"));
             shortages++;advance();return null;
         }
-        if(!storageChecked){
-            while(siteIndex<sites.size()){
-                var site=sites.get(siteIndex);
-                var world=level(site);
-                if(world==null||unavailable.contains(site)){stalled="工地箱不可达 · "+site.label();return null;}
-                if(WorldAccess.state(world,site.pos())==null){
-                    if(!approach(site))return null;
-                    stalled="工地箱未加载 · "+site.label();return null;
-                }
-                var c=at(world,site.pos());
-                if(c==null){stalled="请检查交付位置 · "+site.label();return null;}
-                siteIndex++;
-                if(!inspectedBins.add(site.dimension()+site.pos()))continue;
-                var group=ContainerWork.storage(world,site.pos());
-                if(group.error()==null)for(var other:group.blocks())inspectedBins.add(site.dimension()+other);
-                siteCount+=count(c,item).units(item.getMaxStackSize());
-            }
-            if(Math.min(siteCount,goal)!=desk.checkpoint.shipped.getOrDefault(k,0)){
-                desk.checkpoint.shipped.put(k,Math.min(siteCount,goal));desk.save();
-            }
-            storageChecked=true;
-        }
         int remaining=goal-desk.checkpoint.shipped.getOrDefault(k,0);
         if(remaining<=0){advance();return null;}
         int size=item.getMaxStackSize();
         var have=carried(item);
         int available=have.units(size);
-        if(have.loose()>=size*27&&remaining>=size*27&&packBulk(item))return null;
+        if(have.loose()>=size*27&&remaining>=size*27&&manifest.capacity(Items.SHULKER_BOX.getDefaultInstance(),1)>0
+                &&packBulk(item))return null;
+        // Ship intact boxes first. Otherwise a full box plus a fractional tail can
+        // oscillate between unpack and repack without ever visiting the destination.
+        if(available>remaining&&manifest.fitsBox(item,remaining)){
+            if(deliver(k,item))return null;
+            problem(k,"交付箱未接受已备盒装物品");shortages++;advance();return null;
+        }
         if(available>remaining&&have.loose()<remaining&&desk.config.split){
             if(pull(item,remaining)||unpack(pack(),item))return null;
         }
-        if(available<remaining&&space(item)&&fetch(item,remaining-available,false,processing))return null;
+        int room=manifest.capacity(item,remaining);
+        int cap=size*27;
+        int boxes=remaining>=cap&&item.getItem().canFitInsideContainerItems()?
+                manifest.capacity(Items.SHULKER_BOX.getDefaultInstance(),remaining/cap):0;
+        // One empty destination slot is shared by loose items and boxes. Finish
+        // the full-box portion before reserving the tail against the new image.
+        int shipment=boxes>0?boxes*cap:room;
+        if(shipment==0&&!manifest.fitsBox(item,remaining)){
+            problem(k,"交付箱无可用容量或不接受该物品");shortages++;advance();return null;
+        }
+        if(available>0&&have.loose()==0&&!manifest.fitsBox(item,remaining)&&room>0&&desk.config.split){
+            if(pull(item,1)||unpack(pack(),item))return null;
+        }
+        // Projected full-box capacity must never turn into a loose withdrawal
+        // unless an actual spare box and the space to fill it are present.
+        int looseLimit=room;
+        if(shipment>room&&canPackHere(item))looseLimit=Math.max(room,cap);
+        int looseBudget=Math.max(0,looseLimit-available);
+        if(available<shipment&&space(item)&&fetch(item,shipment-available,false,processing,looseBudget))return null;
         if(refillDestination!=null)return null;
-        if(available>0&&deliver(k,item,remaining))return null;
+        if(available>0&&deliver(k,item))return null;
         if(available>0)problem(k,"交付箱已满或无法转移");
         else if(spaceSlot(pack(),item)<0)problem(k,"背包空间不足");
         desk.note(k+" 尚缺 "+remaining+" · 检查货源、背包、拆盒设置或交付箱");

@@ -94,7 +94,7 @@ final class GoalLedger {
         return false;
     }
     private boolean reserved(JsonObject task,String id,Knowledge knowledge){
-        for(String field:List.of(TaskPlan.FIELD,DeliveryProof.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING,ProspectBatch.FIELD,ProspectBatch.REMAINING,
+        for(String field:List.of(TaskPlan.FIELD,DeliveryProof.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING,GoalScheduler.ACTIVE,ProspectBatch.FIELD,ProspectBatch.REMAINING,
                 Prospecting.DEFERRED,"stage","checkpoint","transfer","uncertainWrite"))
             if(task.has(field)&&task.get(field).toString().contains(id))return true;
         if(mentions(task.get("instruction").getAsString(),id,knowledge))return true;

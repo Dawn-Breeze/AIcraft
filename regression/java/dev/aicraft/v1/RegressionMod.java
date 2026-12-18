@@ -760,6 +760,7 @@ public final class RegressionMod implements ModInitializer {
                 case "projectionStatus" -> projectionStatus();
                 case "survivalPack" -> SurvivalProbe.pack(actor);
                 case "deliveryChest" -> deliveryStatus(step);
+                case "collectionStatus" -> collectionStatus(step);
                 case "kitStatus" -> kitStatus();
                 case "killActor" -> {
                     actor.hurtServer(actor.level(), actor.damageSources().genericKill(), 1000);
@@ -1030,6 +1031,29 @@ public final class RegressionMod implements ModInitializer {
             if (!world.addFreshEntity(creeper)) throw new IllegalStateException("CREEPER_SPAWN_FAILED");
             creeper.setTarget(actor);
             return AICraft.JSON.toJsonTree(Map.of("position",WorldAccess.coords(pos)));
+        }
+
+        private JsonElement collectionStatus(JsonObject step) {
+            var level = owner.level().getServer().overworld();
+            if (deliveryChest == null || !(level.getBlockEntity(deliveryChest) instanceof Container chest))
+                throw new IllegalStateException("SPAWN_DELIVERY_CHEST_MISSING");
+            var counts = new LinkedHashMap<String, Integer>();
+            for (var id : step.getAsJsonArray("items")) counts.put(id.getAsString(), 0);
+            for (Container storage : new Container[]{actor.getInventory(), actor.getEnderChestInventory(), chest}) {
+                for (int slot = 0; slot < storage.getContainerSize(); slot++) {
+                    var stack = storage.getItem(slot);
+                    counts.computeIfPresent(WorldAccess.item(stack), (id, n) -> n + stack.getCount());
+                    var contents = stack.get(DataComponents.CONTAINER);
+                    if (contents == null) continue;
+                    var items = NonNullList.withSize(27, ItemStack.EMPTY);
+                    contents.copyInto(items);
+                    for (var item : items)
+                        counts.computeIfPresent(WorldAccess.item(item), (id, n) -> n + item.getCount());
+                }
+            }
+            var missing = new JsonArray();
+            counts.forEach((id, count) -> { if (count == 0) missing.add(id); });
+            return AICraft.JSON.toJsonTree(Map.of("counts", counts, "missing", missing));
         }
 
         private JsonElement itemCount(JsonObject step) {

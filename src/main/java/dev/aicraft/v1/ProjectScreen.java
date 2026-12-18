@@ -445,18 +445,21 @@ public final class ProjectScreen extends Screen {
         int u=Math.min(100,cw/5);
         text(l,a+22,cw-3*u,"物料",SUB);text(r-3*u,a+22,u,"目标",SUB);
         text(r-2*u,a+22,u,"已备",MINT);text(r-u,a+22,u,"状态",SUB);
-        list(a+35,b-45,view.table().size(),(i,t)->{
-            var m=view.table().get(i);
+        var rows=new ArrayList<>(view.table());
+        if(!active&&view.stage().equals("short"))
+            rows.sort(Comparator.comparingInt(m->m.target()>m.shipped()?0:1));
+        list(a+35,b-45,rows.size(),(i,t)->{
+            var m=rows.get(i);
             item(t,cw-u*3-3,m.item(),m.label(),()->{
                 if(!active)send("inspect",m.key(),"log");
             });
             text(r-3*u,t+5,u,""+m.target(),WHITE);
             text(r-2*u,t+5,u,""+m.shipped(),MINT);
             String state=m.target()==0?m.needed()==0?"已满足":m.build().equals("ignore")?"忽略":"玩家提供":
-                m.shipped()>=m.target()?"已备齐":supply?"准备中":"缺 "+(m.target()-m.shipped());
+                m.shipped()>=m.target()?"已备齐":supply?"准备中":m.issue().contains("交付箱")?"交付受阻":"缺 "+(m.target()-m.shipped());
             text(r-u,t+5,u,state,m.shipped()>=m.target()?SUB:AMBER);
         });
-        status("交付    "+view.destination()+"    ·    "+view.blocks()+" 格    "+view.location());
+        status(view.stage().equals("short")?"缺料已置顶 · 点物料查看原因和货源":"交付    "+view.destination()+"    ·    "+view.blocks()+" 格    "+view.location());
         if(active){
             btn(l,b-44,cw,"暂停并补充要求",0,()->send("pause","","notes"));
             main("暂停工程",()->send("pause","","flow"));

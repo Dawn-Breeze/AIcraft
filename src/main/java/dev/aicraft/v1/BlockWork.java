@@ -1,5 +1,7 @@
 package dev.aicraft.v1;
 
+import java.util.List;
+
 import dev.aicraft.v1.mixin.BlockItemPlacement;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -91,13 +93,19 @@ final class BlockWork implements Work {
         var arrived = navigate.tick();
         if (arrived == null || !arrived.state().equals("verified")) return arrived;
         if (!world.mayInteract(actor, clicked) || !world.mayInteract(actor, target)) return Receipt.blocked("ACTION_DENIED", evidence(state));
+        if(requiredHand==InteractionHand.OFF_HAND){
+            if(!item.equals(WorldAccess.item(actor.getOffhandItem())))return Receipt.blocked("ITEM_NOT_HELD",evidence(state));
+            return apply(requiredHand,state);
+        }
         if(operation==Operation.USE && item!=null && !item.equals(WorldAccess.item(actor.getMainHandItem()))
-                && !item.equals(WorldAccess.item(actor.getOffhandItem()))){
+                && (requiredHand==InteractionHand.MAIN_HAND||!item.equals(WorldAccess.item(actor.getOffhandItem())))){
             swap=new HandInventory.Temporary(body,item);
             return swap.ready()?apply(InteractionHand.MAIN_HAND,state):Receipt.blocked("ITEM_NOT_HELD",evidence(state));
         }
         return apply(heldHand(),state);
     }
+    private InteractionHand requiredHand;
+    BlockWork withHand(InteractionHand hand){requiredHand=hand;return this;}
     private Receipt apply(InteractionHand hand,BlockState state){
         if (hand == null) return Receipt.blocked("ITEM_NOT_HELD", evidence(state));
         var hit = navigate.contact();
@@ -142,11 +150,20 @@ final class BlockWork implements Work {
                 }
             }
             var trace=operation==Operation.USE?new UseEvidence(actor,original):null;
+            var eyes=actor.getEyePosition();
+            var above=WorldAccess.state(world,clicked.above());
             var result = RobotBody.use(actor, hit, hand);
             var after = WorldAccess.state(world, target);
             int remaining = actor.getItemInHand(hand).getCount();
             var evidence = evidence(after);
             boolean opened = actor.containerMenu != actor.inventoryMenu;
+            if(operation==Operation.USE){
+                var point=hit.getLocation();
+                evidence.put("useTrace",Map.of("item",WorldAccess.item(original),"hand",hand.name(),
+                        "eyes",List.of(eyes.x,eyes.y,eyes.z),"hit",List.of(point.x,point.y,point.z),
+                        "face",hit.getDirection().getName(),"above",String.valueOf(above),
+                        "result",result.getClass().getSimpleName(),"targetChanged",after!=null&&after!=before));
+            }
             evidence.put("consumedAction", result.consumesAction());
             evidence.put("openedMenu", opened);
             evidence.put("heldBefore", quantity);

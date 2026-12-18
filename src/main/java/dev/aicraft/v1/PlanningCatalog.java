@@ -43,6 +43,32 @@ final class PlanningCatalog {
             Map.entry("skills.run",new ManagementTool("按指定版本执行存档技能或读取指南，执行步骤时传 inputs。已启用技能也可直接用 local.<id> 调用。",
                     List.of("id"),List.of("revision","inputs"))));
 
+    private static final Set<String> CORE=Set.of("world.excavate","world.traverse","world.interact","world.await","world.fish","world.act",
+            "world.use_item","world.find","world.goto","world.collect","world.sweep","route.go",
+            "items.obtain",ResourceGoal.TOOL,"mine.prospect","craft.execute","pack.organize","pack.equip",
+            "inventory.put","inventory.take","catalog.describe","catalog.search","detail.read");
+    // Keep descriptions independent of the live scene. Changes to the goal can expand the
+    // relevant subset without making the executor dependent on a particular prompt view.
+    static void expose(JsonObject envelope,Tools tools,Map<String,Tools.PromptTool> available,
+                       Map<String,Tools.PromptTool> shortlist,List<String> relevant) {
+        var index=new java.util.TreeMap<String,String>();
+        available.forEach((id,tool)->index.put(id,tool.summary()));
+        MANAGEMENT.forEach((id,tool)->index.put(id,tool.brief().summary()));
+        var expanded=new java.util.TreeMap<String,Object>();
+        var names=new java.util.TreeSet<>(shortlist.keySet());
+        names.addAll(CORE);
+        for(String name:names){
+            if(CORE.contains(name)||relevant.stream().anyMatch(name::startsWith)){
+                var spec=available.containsKey(name)?tools.describe(name):describe(name);
+                if(spec==null)continue;
+                expanded.put(name,new java.util.TreeMap<>(spec));
+            }else expanded.put(name,shortlist.get(name));
+            index.remove(name);
+        }
+        envelope.add("toolIndex",AICraft.JSON.toJsonTree(index));
+        envelope.add("tools",AICraft.JSON.toJsonTree(expanded));
+    }
+
     static Map<String,Tools.PromptTool> common(Tools tools,JsonObject goal) {
         var entries=new LinkedHashMap<String,Tools.PromptTool>();
         tools.planningCatalog().forEach((name,tool) -> { if (COMMON.contains(name)) entries.put(name,tool); });
