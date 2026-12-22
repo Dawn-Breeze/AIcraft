@@ -278,9 +278,9 @@ final class TravelWork implements Work {
             landingSettleTicks = 0;
             if (!actor.isFallFlying()) actor.tryToStartFallFlying();
         }
-        if (!actor.onGround() && !actor.isFallFlying() && !airborne) actor.tryToStartFallFlying();
+        if (!actor.onGround() && !actor.isFallFlying() && !actor.isInWater()) actor.tryToStartFallFlying();
         if (!actor.isFallFlying()) {
-            if (!actor.onGround() && airborne && ticks<flightDeadline()+160) return null;
+            if (airborne) return failure("GLIDE_INTERRUPTED");
             return ticks>=25 ? failure("GLIDE_NOT_ACTIVE") : null;
         }
         if (!airborne) {
@@ -353,6 +353,7 @@ final class TravelWork implements Work {
 
     @Override public void cancel() {
         if (approach!=null) approach.cancel();
+        if (flightGearHeld && body.player()==actor) body.handoff(pilot,"FLIGHT_INTERRUPTED");
         releaseFlightGear();
         body.stop();
     }

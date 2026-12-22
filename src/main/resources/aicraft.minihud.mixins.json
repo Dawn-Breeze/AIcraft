@@ -1,0 +1,5 @@
+{
+  "required": false,
+  "package": "dev.aicraft.v1.compat",
+  "client": ["MiniHudLines"]
+}

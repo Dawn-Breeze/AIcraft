@@ -140,6 +140,36 @@ final class RobotBody implements Baritone.Actuator {
 
     ServerPlayer player() { return player; }
     IntPredicate cargoSlot() { return cargoSlot; }
+    // Only the currently executing job owns the change log, including nested work.
+    OperationLog operations;
+    private ElytraPilot recovery;
+    private RouteChunkWindow recoveryChunks;
+    boolean landing(){return recovery!=null;}
+    void handoff(ElytraPilot pilot,String reason){
+        if(recovery!=null||!online()||!player.isAlive()||player.isInWater()
+                ||player.onGround()&&!player.isFallFlying()&&player.getDeltaMovement().horizontalDistance()<=.12)return;
+        recovery=pilot!=null?pilot:new ElytraPilot(this,player.blockPosition());
+        recovery.recover(reason);
+        recoveryChunks=new RouteChunkWindow(player.level());
+        stop();
+    }
+    void endLanding(){
+        if(recoveryChunks!=null)recoveryChunks.close();
+        recoveryChunks=null;
+        recovery=null;
+    }
+    String land(){
+        if(!online()){endLanding();return "BODY_UNAVAILABLE";}
+        if(!recovery.controls(player)){endLanding();return "BODY_CHANGED";}
+        var chunks=new java.util.LinkedHashSet<net.minecraft.world.level.ChunkPos>();
+        RouteChunkWindow.area(chunks,player.blockPosition(),1);
+        RouteChunkWindow.strip(chunks,player.position(),player.position().add(player.getDeltaMovement().scale(16)),6);
+        recoveryChunks.update(chunks,6);
+        String status=recovery.cleanupTick();
+        if(status!=null)endLanding();
+        return status;
+    }
+    Object landingProgress(){return recovery.progress();}
     FlightGear flightGear() { return flightGear; }
     ExcavationPassages excavationPassages() { return excavationPassages; }
     ThreatMonitor threatMonitor() { return threatMonitor; }
@@ -219,6 +249,7 @@ final class RobotBody implements Baritone.Actuator {
     }
 
     void remove() {
+        endLanding();
         stop();
         var current = server.getPlayerList().getPlayer(id);
         try {

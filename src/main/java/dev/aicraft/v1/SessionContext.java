@@ -38,7 +38,9 @@ final class SessionContext {
         return patch;
     }
     Frame prepare(String task,int revision,List<Map<String,String>> full){
-        var cfg=Model.currentConfig();
+        return prepare(task,revision,full,Model.currentConfig());
+    }
+    Frame prepare(String task,int revision,List<Map<String,String>> full,Model.Config cfg){
         String key=task+"|"+revision+"|"+cfg;
         var state=JsonParser.parseString(full.getLast().get("content")).getAsJsonObject();
         int budget=cfg.contextTokens()-Math.max(Math.min(12288,cfg.contextTokens()/3),cfg.contextTokens()/8);
@@ -73,21 +75,41 @@ final class SessionContext {
                 patch.remove(k);
                 if(!additions.isEmpty())patch.add("new_"+k,additions);
             }
+            // Recall and stage logs are historical, never state or authorization.
+            // Compare with the previous committed frame, not a rejected/aborted request.
+            if(patch.get("goal") instanceof JsonObject changed&&previous.get("goal") instanceof JsonObject old){
+                for(String name:List.of("historicalRecall","stageHistory","stageResults")){
+                    if(!(changed.get(name) instanceof JsonArray rows)||!(old.get(name) instanceof JsonArray prior))continue;
+                    var additions=new JsonArray();
+                    var sent=published.getOrDefault("goal."+name,Set.of());
+                    for(var row:rows)if(!sent.contains(row)&&!prior.contains(row))additions.add(row);
+                    changed.remove(name);
+                    if(!additions.isEmpty())patch.add("new_"+name,additions);
+                }
+            }
             // Restate the live objective at the tail of long transcripts. Never copy the old
             // scene or the catalog back into a delta, even when the planner changes strategy.
             var goal=state.getAsJsonObject("goal");
             if(goal!=null){
                 var focus=new JsonObject();
                 for(String name:List.of("instruction","stage","replan")){
+                    if("instruction".equals(name)&&turns%6!=0&&!goal.has("planningWarning"))continue;
                     if(goal.has(name)&&goal.get(name).isJsonPrimitive()&&goal.get(name).getAsString().length()<=240)
                         focus.add(name,goal.get(name));
                 }
+                if(goal.get(ProjectPlan.FIELD) instanceof JsonObject plan)ProjectPlan.focus(focus,plan);
+                if(goal.get("resumeHint") instanceof JsonObject resume){
+                    focus.add("resumeAfterDetour",resume.get("next"));
+                    focus.add("priorRevision",new JsonPrimitive(resume.has("priorRevision")));
+                }
                 if(!focus.isEmpty())patch.add("currentFocus",focus);
             }
-            // A previous checkpoint may be speculative. Repeat an authoritative, bounded
-            // inventory view after observations, even when unchanged in the JSON patch.
+            // The scene diff already sends exact inventory changes. Refresh periodically
+            // and on recovery, not on every repeated scan of an unchanged inventory.
             if(state.get("scene") instanceof JsonObject scene&&scene.has("inventoryCounts")
-                    &&goal!=null&&goal.get("lastResult") instanceof JsonObject last
+                    &&goal!=null&&(turns%6==0||goal.has("uncertainWrite")||goal.has("recoveryScene")
+                    ||goal.has("planningWarning")||goal.has("transfer")||goal.has("action"))
+                    &&goal.get("lastResult") instanceof JsonObject last
                     &&Set.of("world.find","world.tally","inventory.inspect","world.collect","mine.prospect",
                     "resource.gather","items.obtain").contains(Warehouse.get(last,"tool","")))
                 patch.add("liveInventoryIncludingEquipment",scene.get("inventoryCounts"));
@@ -107,6 +129,14 @@ final class SessionContext {
             if(estimate(system)+estimate(state.toString())<=budget)break;
             if(state.has(k))state.remove(k);else goal.remove(k);
         }
+        // Trim only recall results, never drop the active project, return pointer or pending work.
+        if(goal.get("historicalRecall") instanceof JsonArray recalled){
+            int excess=estimate(system)+estimate(state.toString())-budget;
+            while(excess>0&&recalled.size()>2){
+                String removed=recalled.remove(recalled.size()-1).toString();
+                excess-=Math.max(1,estimate(removed)-12);
+            }
+        }
         String text=state.toString();
         return new Frame(key,List.of(full.getFirst(),message("user",text)),state,text.length(),true,estimate(system)+estimate(text));
     }
@@ -122,6 +152,10 @@ final class SessionContext {
             if(!(previous.get(k) instanceof JsonArray entries)){published.remove(k);continue;}
             var sent=published.computeIfAbsent(k,ignored->new HashSet<>());
             sent.addAll(entries.asList());
+        }
+        if(previous.get("goal") instanceof JsonObject goal)for(String name:List.of("historicalRecall","stageHistory","stageResults")){
+            if(goal.get(name) instanceof JsonArray entries)
+                published.computeIfAbsent("goal."+name,ignored->new HashSet<>()).addAll(entries.asList());
         }
         turns=frame.reset()?1:turns+1;
         measured=(reply.usage().get("inputTokens") instanceof Number n && n.intValue()>0?n.intValue():frame.estimated())

@@ -69,6 +69,10 @@ public final class MachineRecording {
         inlet=next;
         last=owner.level().getServer().getTickCount();
     }
+    public static void crafted(ServerPlayer player,ItemStack stack){
+        var r=current;
+        if(r!=null&&r.station!=null&&r.active(player))r.station.crafted(player.containerMenu,stack);
+    }
     public static void clicked(Player player,AbstractContainerMenu menu,boolean after){
         var r=current;
         if(r!=null&&r.station!=null&&player==r.owner&&r.active(r.owner)){r.station.click(menu,after);return;}
@@ -133,14 +137,14 @@ public final class MachineRecording {
     }
     static void mode(boolean path,boolean station){
         current.tracePath=path;
-        if(station)current.station=new StationTrace(current.owner);
+        if(station){current.station=new StationTrace(current.owner);current.hint();}
     }
     static Result finish(ServerPlayer player){
         var session=current;
         current=null;
         if(session==null||!session.active(player))throw new IllegalStateException("录制中断，原流程已保留");
         AICraft.instance.localPartner(player).console().machines().trace("record.finish",Map.of(
-            "dimension",session.dimension,"steps",session.steps.size(),"overflow",session.overflow,
+            "mode",session.station==null?"flow":"station","dimension",session.dimension,"steps",session.steps.size(),"overflow",session.overflow,
             "actions",session.steps.stream().map(line->line.split(" ",2)[0]).toList()));
         if(session.overflow)throw new IllegalStateException("超过 24 步，原流程已保留，请缩短录制");
         if(!session.error.isEmpty())throw new IllegalStateException(session.error);
@@ -160,11 +164,11 @@ public final class MachineRecording {
         return owner==p&&!p.level().getServer().isPublished()&&WorldAccess.dimension(p.level()).equals(dimension);
     }
     private void hint(){
-        if(station!=null){owner.sendOverlayMessage(Component.literal("合成站演示 · 已记录 "+station.inputs.size()+"/9 路，打开工作台和装盒位后 F8 结束"));return;}
-        owner.sendOverlayMessage(Component.literal((sample.isEmpty()?"● 正在录制机器操作   ":inlet==null?"● 请存入快捷栏第 9 格样例   ":"● 入口已确认，演示后续动作   ")+(overflow?"超出步数":steps.size()+" 步")+"   F8 结束并编辑"));
+        if(station!=null){owner.sendOverlayMessage(Component.literal("合成站 · "+station.hint()));return;}
+        owner.sendOverlayMessage(Component.literal((sample.isEmpty()?"● 正在录制机器操作   ":inlet==null?"● 请存入快捷栏第 9 格样例   ":"● 入口已确认，演示后续动作   ")+(overflow?"超出步数":steps.size()+" 步")+"   T+C 结束并编辑"));
     }
     private void add(String line){
-        if(station!=null)return;
+        if(station!=null){station.action(line);hint();return;}
         if(precise&&!line.startsWith("command ")){
             Vec3 pos=owner.position();
             line="pose "+pos.x+" "+pos.y+" "+pos.z+" "+owner.getYRot()+" "+owner.getXRot()+" "+owner.isShiftKeyDown()+" | "+line;
@@ -176,11 +180,17 @@ public final class MachineRecording {
         if(steps.size()>=24||line.length()>480){overflow=true;hint();return;}
         steps.add(line);last=now;hint();
     }
-    public static void used(ServerPlayer player,BlockPos pos,Direction face){
+    public static void used(ServerPlayer player,net.minecraft.world.phys.BlockHitResult hit){
+        var pos=hit.getBlockPos();var face=hit.getDirection();
         var r=current;
         if(r==null||!r.active(player))return;
         var world=player.level();var state=world.getBlockState(pos);
-        if(r.station!=null){r.station.open(pos);return;}
+        if(r.station!=null){
+            if(state.is(Blocks.CRAFTING_TABLE)||world.getBlockEntity(pos) instanceof net.minecraft.world.Container){
+                r.station.open(hit);r.hint();return;
+            }
+            if(!(state.getBlock() instanceof LeverBlock||state.getBlock() instanceof ButtonBlock||state.is(Blocks.NOTE_BLOCK)))return;
+        }
         if(world.getBlockEntity(pos) instanceof net.minecraft.world.Container){r.opened(pos,"");return;}
         if(state.isAir())return;
         String xyz=Warehouse.xyz(pos);

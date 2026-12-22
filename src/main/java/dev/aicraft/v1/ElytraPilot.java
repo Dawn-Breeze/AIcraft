@@ -46,6 +46,10 @@ final class ElytraPilot {
     private final float[] candidateYaw=new float[PRECISION_TURNS.length];
     private final float[] candidatePitch=new float[PRECISION_PITCHES.length];
     private int ticks, recoveryTicks, searchAt, missingCourse;
+    private int retreatTicks;
+    private double lastRange=Double.NaN;
+    private BlockPos alternateFeet;
+    private double glideMargin;
     private String phase = "cruise";
     private String recovery = "";
     private Vec3 climbDirection;
@@ -66,6 +70,7 @@ final class ElytraPilot {
     ElytraPilot(RobotBody body, BlockPos goal,List<Vec3> course) {
         this.body = body;
         this.actor = body.player();
+        originLevel=actor.level();
         this.goal = goal;
         this.course = List.copyOf(course);
         yaw = actor.getYRot();
@@ -74,6 +79,8 @@ final class ElytraPilot {
 
     void recover(String reason) {
         if (!recovery.isEmpty()) return;
+        var alternate=landing!=null&&safe(landing)&&actor.position().y>=landing.getY()
+                &&clear(actor.position().add(0,.35,0),Vec3.atBottomCenterOf(landing).add(0,.45,0))?landingApproach:null;
         recovery = reason;
         landing = null;
         landingApproach = null;
@@ -81,6 +88,9 @@ final class ElytraPilot {
         climbDirection = null;
         reentry = null;
         searchAt = 0;
+        if(alternate!=null){
+            landing=alternate.key().feet();landingApproach=alternate;approachHeading=alternate.heading();
+        }
         phase = "recovery";
     }
 
@@ -95,6 +105,11 @@ final class ElytraPilot {
                 "takeoffRise",takeoffRise,"takeoffDrift",takeoffDrift,
                 "verticalDeparture",takeoffRise>=ElytraTakeoff.CLIMB_HEIGHT && takeoffDrift<=1,
                 "velocity", java.util.List.of(actor.getDeltaMovement().x, actor.getDeltaMovement().y, actor.getDeltaMovement().z)));
+        result.put("controls",List.copyOf(controls));
+        result.put("recoveryTicks",recoveryTicks);
+        result.put("retreatTicks",retreatTicks);
+        result.put("glideMargin",glideMargin);
+        if(alternateFeet!=null)result.put("alternate",WorldAccess.coords(alternateFeet));
         result.put("landingAttempts",List.copyOf(landingAttempts));
         result.put("controlMode",air==null?"cruise":"precision");
         result.put("precisionTicks",precisionTicks);
@@ -128,6 +143,26 @@ final class ElytraPilot {
             climbDirection = null;
             searchAt = 0;
         }
+        // Count sustained retreat only on an established final. A go-around and
+        // its re-entry deliberately fly away from the threshold.
+        if(!recovering()&&climbDirection==null&&reentry==null&&landing!=null){
+            var offset=Vec3.atBottomCenterOf(landing).subtract(position);
+            double range=offset.horizontalDistance();
+            retreatTicks=range>lastRange+.03&&offset.dot(approachHeading)>0?retreatTicks+1:0;
+            lastRange=range;
+            if(retreatTicks>=20)beginGoAround(position,target,hasFuel||rocketTicks>0,"FINAL_RETREAT");
+        }else{retreatTicks=0;lastRange=Double.NaN;}
+        if(!recovering()&&climbDirection==null&&reentry==null&&ticks%8==0){
+            var primary=landing==null?goal:landing;
+            glideMargin=margin(primary);
+            if(!hasFuel&&rocketTicks<=0&&glideMargin<0&&position.y>actor.level().getMinY()){
+                var alternate=chooseLanding(true);
+                if(alternate!=null&&margin(alternate.key().feet())>=0){
+                    recover("GLIDE_RESERVE_LOW");
+                    divert(alternate);
+                }
+            }
+        }
         if (!recovering() && climbDirection == null && reentry == null && missedLanding(position)) {
             beginGoAround(position, target, hasFuel || rocketTicks > 0,"MISSED_LANDING");
         }
@@ -158,12 +193,18 @@ final class ElytraPilot {
         boolean followingCourse=!recovering() && (waypoint<course.size() || rollingCruise);
         double approachDistance = Math.max(24, speed * 28 + Math.max(0, position.y - target.y));
         if (recovering() || landing != null || !followingCourse && distance < approachDistance) {
-            if (ticks >= searchAt && (landing == null || !safe(landing) || position.y < landing.getY() - .15)) {
+            if(landing!=null&&(!safe(landing)||position.y<landing.getY()-.15
+                    ||recovering()&&ticks%8==0&&margin(landing)<0)){
+                if(landingApproach!=null)recordApproach(landingApproach,"LANDING_INVALIDATED");
+                landing=null;landingApproach=null;searchAt=ticks;
+            }
+            if (ticks >= searchAt && landing==null) {
                 var available = chooseLanding(recovering() || position.y < goal.getY() - 1);
                 landingApproach=available;
                 if (available!=null) {
                     approachHeading=available.heading();
-                    if (!recovering()) recordApproach(available,"selected");
+                    if(recovering())alternateFeet=available.key().feet();
+                    recordApproach(available,recovering()?"divert":"selected");
                     if (available.viaEntry()) {
                         reentry=available.entry();
                         goAroundStarted=ticks;
@@ -329,24 +370,24 @@ final class ElytraPilot {
         return false;
     }
 
+    private final net.minecraft.server.level.ServerLevel originLevel;
+    private final List<Map<String,Object>> controls=new ArrayList<>();
+    private int stableGround;
+    boolean controls(net.minecraft.server.level.ServerPlayer p){return actor==p&&actor.level()==originLevel;}
     String cleanupTick() {
         if (!body.online() || !actor.isAlive()) return "BODY_UNAVAILABLE";
-        if (actor.onGround()) return "LANDED";
-        if (!actor.isFallFlying() && ++recoveryTicks >= 120) return "LANDING_UNCONFIRMED";
-        if (!actor.isFallFlying()) return null;
         recoveryTicks++;
-        steer(FlightRockets.attachedTicks(actor),0);
-        if (recoveryTicks == 180 || recoveryTicks == 210) {
-            BlockPos below = BlockPos.containing(actor.position());
-            for (int offset = 0; offset <= 2; offset++) {
-                BlockPos feet = below.below(offset);
-                if (safe(feet) && clear(actor.position().add(0, .15, 0), Vec3.atBottomCenterOf(feet).add(0, .15, 0))) {
-                    actor.stopFallFlying();
-                    break;
-                }
-            }
+        if(actor.isInWater())return "WATER_HANDOFF";
+        if(actor.onGround()){
+            body.stop();
+            if(actor.getDeltaMovement().horizontalDistance()>.12||actor.isFallFlying())stableGround=0;
+            else if(++stableGround>=3)return "LANDED";
+            return null;
         }
-        return recoveryTicks >= 240 ? "LANDING_UNCONFIRMED" : null;
+        stableGround=0;
+        if(!actor.isFallFlying())actor.tryToStartFallFlying();
+        if(actor.isFallFlying())steer(FlightRockets.attachedTicks(actor),0);
+        return null;
     }
 
     private Vec3 horizontalHeading() {
@@ -354,6 +395,20 @@ final class ElytraPilot {
         return velocity.horizontalDistance() > .12 ? velocity.normalize() : actor.getLookAngle().multiply(1, 0, 1).normalize();
     }
 
+    private double margin(BlockPos feet){
+        var velocity=actor.getDeltaMovement();
+        var offset=Vec3.atBottomCenterOf(feet).subtract(actor.position());
+        var horizontal=offset.multiply(1,0,1);
+        double closing=velocity.dot(horizontal.normalize());
+        double usableHeight=-offset.y+Math.min(0,velocity.y)*3;
+        return Math.max(4,usableHeight*5.5+Math.max(0,closing)*8)-horizontal.length()-Math.max(0,-closing)*6;
+    }
+    private void divert(LandingApproach alternate){
+        landingApproach=alternate;
+        landing=alternateFeet=alternate.key().feet();
+        approachHeading=alternate.heading();
+        recordApproach(alternate,"divert");
+    }
     private LandingApproach chooseLanding(boolean local) {
         Vec3 position = actor.position();
         Vec3 ahead = position.add(horizontalHeading().scale(Math.min(7, actor.getDeltaMovement().horizontalDistance() * 8)));
@@ -372,8 +427,25 @@ final class ElytraPilot {
                     double drop = -delta.y;
                     if (drop < -.35 || distance > Math.max(4, drop * 5.5 + actor.getDeltaMovement().horizontalDistance() * 8)) continue;
                     double score = local ? spot.distanceToSqr(ahead) : candidate.distSqr(goal) * 3 + distance * .25;
-                    if (safe(candidate)) sites.add(new LandingSite(candidate,score));
+                    if ((!local||margin(candidate)>=0)&&safe(candidate)) sites.add(new LandingSite(candidate,score));
                 }
+            }
+        }
+        if(local){
+            // Sample loaded surface columns beyond the local downward scan. Avoid
+            // synchronous generation and reject sites behind an unaffordable turn.
+            var level=actor.level();
+            var heading=horizontalHeading();
+            for(int ring:new int[]{8,16,24,32,48,64})for(int i=0;i<16;i++){
+                double angle=i*Math.PI/8;
+                var column=BlockPos.containing(position.add(Math.cos(angle)*ring,0,Math.sin(angle)*ring));
+                var chunk=level.getChunkSource().getChunkNow(column.getX()>>4,column.getZ()>>4);
+                if(chunk==null)continue;
+                int y=chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,column.getX()&15,column.getZ()&15)+1;
+                var feet=new BlockPos(column.getX(),y,column.getZ());
+                if(y>position.y+.15||y<=level.getMinY()||margin(feet)<0||!safe(feet))continue;
+                double turn=1-heading.dot(Vec3.atBottomCenterOf(feet).subtract(position).multiply(1,0,1).normalize());
+                sites.add(new LandingSite(feet,ring*ring+turn*100+(position.y-y)*2));
             }
         }
         sites.sort(Comparator.comparingDouble(LandingSite::score));
@@ -454,6 +526,12 @@ final class ElytraPilot {
                 }
             }
         }
+        if (ticks%10==0 || !Double.isFinite(best)){
+            if(controls.size()>=24)controls.removeFirst();
+            controls.add(Map.of("tick",ticks,"phase",phase,"aim",List.of(aim.x,aim.y,aim.z),
+                    "velocity",List.of(velocity.x,velocity.y,velocity.z),"position",List.of(position.x,position.y,position.z),
+                    "score",Double.isFinite(best)?best:"NO_CLEAR_TRAJECTORY","boostTicks",rocketTicks));
+        }
         if (!Double.isFinite(best)) {
             missingCourse += 2;
             // Keep steering from the real momentum rather than turning toward the last blocked ray.
@@ -504,11 +582,11 @@ final class ElytraPilot {
         Vec3 error = aim.subtract(position);
         double score = destination == null || recovering()
                 ? error.horizontalDistance() + Math.abs(error.y) * 1.8
-                : approachError(position,velocity,destination);
+                : approachError(position,velocity,destination,approachHeading);
         return score + Math.abs(Mth.wrapDegrees(nextYaw-yaw)) * .016;
     }
 
-    private double approachError(Vec3 position,Vec3 velocity,Vec3 destination) {
+    static double approachError(Vec3 position,Vec3 velocity,Vec3 destination,Vec3 approachHeading) {
         var offset = destination.subtract(position);
         double along = offset.dot(approachHeading);
         double crossTrack = offset.multiply(1,0,1).subtract(approachHeading.scale(along)).length();
@@ -519,7 +597,8 @@ final class ElytraPilot {
         double speed = velocity.horizontalDistance();
         double desiredSpeed = Mth.clamp(.52 + along * .025, .52, 1.2);
         return crossTrack * 4 + Math.abs(position.y - desiredHeight) * 5 + late * 4 + overshoot*2
-                + Math.max(0,speed - desiredSpeed) * 5;
+                + Math.max(0,speed - desiredSpeed) * 5
+                + Math.max(0,-closing)*Math.min(8,Math.max(0,along));
     }
 
     private boolean canTouchDown(Vec3 touch,Vec3 destination,Vec3 velocity) {

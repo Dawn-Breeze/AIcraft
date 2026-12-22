@@ -23,6 +23,9 @@ import java.util.Map;
 import java.util.Set;
 
 final class Journal {
+    final Continuity continuity=new Continuity();
+    record Danger(String dimension,net.minecraft.core.BlockPos feet,long tick){}
+    final ArrayDeque<Danger> dangers=new ArrayDeque<>();
     final PlaceMemory places = new PlaceMemory();
     private final Path file;
     private final ArrayDeque<JsonObject> history = new ArrayDeque<>();
@@ -34,6 +37,21 @@ final class Journal {
     private final Map<String, JsonObject> goals = new LinkedHashMap<>();
     private long sequence;
     private JsonObject trackedTask;
+    private JsonObject lastDeclaration;
+    // Legacy declarations did not persist their scope. Only downgrade a declaration
+    // when its original decision is still attributable and did not specify final.
+    private final Map<String,JsonObject> implicitObjectives=new LinkedHashMap<>();
+    private JsonObject recentDecision;
+    boolean implicitObjective(String task,JsonObject spec){
+        return spec.equals(implicitObjectives.get(task));
+    }
+    private final Map<String,JsonObject> rejectedDeclarations=new LinkedHashMap<>();
+
+    // Older builds persisted a declaration before validating its first action.
+    // Only consider a consecutive, same-task rejection of that exact declaration.
+    boolean rejectedDeclaration(String task,JsonObject objective){
+        return objective!=null&&objective.equals(rejectedDeclarations.get(task));
+    }
 
     Journal(Path folder) {
         file = folder.resolve("events.jsonl");
@@ -166,8 +184,43 @@ final class Journal {
 
     private void remember(JsonObject row,long offset) {
         String kind = row.get("kind").getAsString();
+        var prior=lastDeclaration;
+        lastDeclaration=null;
+        if(row.has("task")){
+            String task=row.get("task").getAsString();
+            if(kind.equals("task/objective")||kind.equals("goal/supplemented")||kind.equals("task/objective_recovered"))
+                rejectedDeclarations.remove(task);
+            if(kind.equals("model/decision"))recentDecision=row;
+            if(kind.equals("goal/supplemented")||kind.equals("task/objective_recovered")){
+                implicitObjectives.remove(task);recentDecision=null;
+            }
+            if(kind.equals("task/objective")){
+                lastDeclaration=row;
+                implicitObjectives.remove(task);
+                if(recentDecision!=null&&row.get("task").equals(recentDecision.get("task"))
+                        &&row.get("seq").getAsLong()-recentDecision.get("seq").getAsLong()<=5
+                        &&recentDecision.get("data") instanceof JsonObject decisionData
+                        &&decisionData.get("decision") instanceof JsonObject reply&&!reply.has("objectiveScope")
+                        &&row.get("data") instanceof JsonObject declared&&declared.equals(reply.get("objective")))
+                    retain(implicitObjectives,task,declared,48);
+                recentDecision=null;
+            }
+            if(prior!=null&&kind.equals("model/rejected")&&row.get("task").equals(prior.get("task"))
+                    &&row.get("seq").getAsLong()==prior.get("seq").getAsLong()+1
+                    &&row.get("data") instanceof JsonObject rejection&&rejection.get("decision") instanceof JsonObject decision
+                    &&prior.get("data") instanceof JsonObject spec&&spec.equals(decision.get(TaskPlan.FIELD)))
+                retain(rejectedDeclarations,task,spec,48);
+        }
         if (!row.has("data") || !row.get("data").isJsonObject()) return;
         var data = row.getAsJsonObject("data");
+        if(kind.equals("body/death")&&Set.of("lava","inFire","onFire","fall").contains(Warehouse.get(data,"lastDamage",""))
+                &&data.has("dimension")&&data.has("tick")&&data.has("feet")){
+            for(String key:List.of("feet","hazardEntry"))if(data.has(key)){
+                dangers.addFirst(new Danger(data.get("dimension").getAsString(),Tools.position(data,key),data.get("tick").getAsLong()));
+                if(dangers.size()>16)dangers.removeLast();
+            }
+        }
+        continuity.observe(row,kind,data);
         if (kind.equals("world/placement")) places.placement(data);
         if (kind.equals("task/tracked")) {
             trackedTask = data;
@@ -289,7 +342,7 @@ final class Journal {
     static JsonObject compact(JsonObject data) {
         var receipt = data.getAsJsonObject("receipt");
         var summary = new JsonObject();
-        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision","returnFor")) {
+        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision","returnFor","produced")) {
             if (data.has(field)) summary.add(field, data.get(field));
         }
         if (receipt==null) {
@@ -311,7 +364,7 @@ final class Journal {
                     "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",
                     "unloadedChunks","lastPathIssue","groundResult","rejectedLegs","candidates","approach",
                     "nextCursor","scannedChunks","unavailableCursors","truncatedCursors","found","collected","requested","remaining","targetCount","excavated",
-                    "footingRecovery","batchCounts","deficits","missingMaterials","lastResult","obtained","emeraldsSpent","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
+                    "footingRecovery","produced","storage","stances","batchCounts","deficits","missingMaterials","lastResult","obtained","emeraldsSpent","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
                     "air","health","food","submerged","inWater","localSearch","mineEntrance","availableCount","portable")) {
                 if (source.has(key) && source.get(key).toString().length()<700) e.add(key,source.get(key));
             }

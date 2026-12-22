@@ -195,6 +195,9 @@ public final class PortableStorage {
         for(var kind:Pocket.values()){var c=view(actor,kind);if(c!=null)all.add(c);}
         return all;
     }
+    static String scope(Container c){
+        return c instanceof View v?v.pocket.id:c instanceof Inventory?"pack":"world";
+    }
     static java.util.List<Container> bags(ServerPlayer p){
         var list=new java.util.ArrayList<Container>();list.add(p.getInventory());
         var ext=of(p.getInventory());if(ext!=null)list.addAll(ext.pockets(p));return list;
@@ -252,6 +255,14 @@ public final class PortableStorage {
         return null;
     }
 
+    void addCarried(ServerPlayer actor,Map<String,Integer> counts,java.util.function.Predicate<ItemStack> usable){
+        var box=view(actor,Pocket.SHULKER);
+        if(box==null)return;
+        for(int i=0;i<POCKET_SIZE;i++){
+            var s=box.getItem(i);
+            if(accepts(Pocket.SHULKER,s)&&usable.test(s))counts.merge(WorldAccess.item(s),s.getCount(),Integer::sum);
+        }
+    }
     int countIn(ServerPlayer actor,Pocket pocket,java.util.function.Predicate<ItemStack> matches) {
         var view=view(actor,pocket);
         if (view==null) return 0;
@@ -323,15 +334,41 @@ public final class PortableStorage {
     }
 
     Work.Receipt move(ServerPlayer actor,Pocket pocket,boolean storing,int packSlot,int innerSlot,int amount) {
+        return move(actor,pocket,storing,packSlot,innerSlot,amount,i->false,null);
+    }
+    Work.Receipt move(ServerPlayer actor,Pocket pocket,boolean storing,int packSlot,int innerSlot,int amount,java.util.function.IntPredicate reservedSlot,String expected) {
         var view = view(actor,pocket);
         if (view == null) return Work.Receipt.blocked(enabled() ? "PORTABLE_"+binding(actor,pocket).status().toUpperCase(java.util.Locale.ROOT) : "PORTABLE_DISABLED");
-        var regular = new Slot(actor.getInventory(),packSlot,"pack");
+        var inv=actor.getInventory();
+        if(!storing&&innerSlot<0){
+            for(int i=0;i<POCKET_SIZE;i++){
+                var s=view.getItem(i);
+                if(accepts(pocket,s)&&CraftBatch.usable(s)&&WorldAccess.item(s).equals(expected)&&s.getCount()>=amount){
+                    innerSlot=i;break;
+                }
+            }
+            if(innerSlot<0)return Work.Receipt.blocked("NO_MATCHING_PORTABLE_STACK",Map.of("item",expected,"required",amount));
+        }
+        if(!storing&&packSlot<0){
+            var source=view.getItem(innerSlot);
+            if(source.isEmpty())return Work.Receipt.blocked("SOURCE_TOO_SMALL");
+            for(int i=0;i<36;i++){
+                var stack=inv.getItem(i);
+                if(reservedSlot.test(i)||reserved(stack)||!inv.canPlaceItem(i,source)||capacity(inv,stack,source)<amount)continue;
+                if(stack.isEmpty()){if(packSlot<0)packSlot=i;}
+                else if(ItemStack.isSameItemSameComponents(stack,source)){packSlot=i;break;}
+            }
+            if(packSlot<0)return Work.Receipt.blocked("DESTINATION_FULL");
+        }
+        if(reservedSlot.test(packSlot))return Work.Receipt.blocked("TRANSFER_CARGO_RESERVED");
+        var regular = new Slot(inv,packSlot,"pack");
         var portable = new Slot(view,innerSlot,pocket.id);
         var from = storing ? regular : portable;
         var to = storing ? portable : regular;
+        if(expected!=null&&!expected.equals(WorldAccess.item(from.stack())))return Work.Receipt.blocked("SOURCE_CHANGED");
         if (!accepts(pocket,from.stack())) return Work.Receipt.blocked(reserved(from.stack()) ? "PORTABLE_GEAR_PROTECTED" : "PORTABLE_ITEM_NOT_ALLOWED");
-        if (from.stack().getCount() < amount) return Work.Receipt.blocked("SOURCE_TOO_SMALL");
-        if (capacity(to.container(),to.stack(),from.stack()) < amount) return Work.Receipt.blocked("DESTINATION_FULL");
+        if (from.stack().getCount() < amount) return Work.Receipt.blocked("SOURCE_TOO_SMALL",Map.of("source",ItemFacts.stack(actor.level(),from.stack())));
+        if (capacity(to.container(),to.stack(),from.stack()) < amount) return Work.Receipt.blocked("DESTINATION_FULL",Map.of("destination",ItemFacts.stack(actor.level(),to.stack())));
         return ContainerWork.shift(actor,from,to,amount,new LinkedHashMap<>());
     }
 

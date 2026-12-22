@@ -38,6 +38,9 @@ final class LocalCycle implements Work {
                     if(s.isEmpty())slots++;
                     else if(CraftBatch.usable(s))missing.computeIfPresent(WorldAccess.item(s),(key,n)->n<=s.getCount()?null:n-s.getCount());
                 }
+                var ext=PortableStorage.of(p.getInventory());
+                if(ext!=null)missing.entrySet().removeIf(e->ext.countIn(p,PortableStorage.Pocket.SHULKER,
+                        s->CraftBatch.usable(s)&&WorldAccess.item(s).equals(e.getKey()))>=e.getValue());
                 if(slots<free||!missing.isEmpty())return false;
             }
             if(block==null&&properties.isEmpty())return true;

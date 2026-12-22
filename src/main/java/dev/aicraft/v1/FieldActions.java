@@ -27,6 +27,7 @@ final class FieldActions {
         if(actor.containerMenu!=actor.inventoryMenu||!actor.inventoryMenu.getCarried().isEmpty()||actor.isUsingItem())
             return Work.Receipt.blocked("背包正在使用");
         String id=ProjectDesk.itemId(Tools.string(args,"item",128));
+        if(body.operations!=null&&body.operations.cargo(id))return Work.Receipt.blocked("DELIVERY_CARGO_RESERVED");
         boolean all=args.has("all")&&Tools.bool(args,"all");
         if(all==args.has("amount"))throw new IllegalArgumentException("明确指定 amount 或 all=true");
         int requested=all?0:Tools.integer(args.get("amount"),"amount",1,3564);

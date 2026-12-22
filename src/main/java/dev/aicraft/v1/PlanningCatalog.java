@@ -18,9 +18,9 @@ final class PlanningCatalog {
     private record Ranked(Match match,int score) {}
 
     private static final Set<String> COMMON=Set.of(
-            "world.excavate","facility.recover","pack.clean","world.use_item","world.traverse","body.set_spawn","world.open_loot","combat.attack","combat.shoot",
+            "world.descend","world.excavate","facility.recover","pack.clean","world.use_item","world.traverse","body.set_spawn","world.open_loot","combat.attack","combat.shoot",
             "catalog.search","catalog.describe","detail.read",
-            "body.status","pack.count","pack.equip","pack.drop","pack.give","world.sweep","body.wait","companion.move","combat.engage","combat.clear","machine.assemble","machine.stock","machine.list","logistics.fetch","machine.withdraw","machine.deposit","machine.run","machine.feed","stock.query","pack.service",
+            "body.status","pack.portable_inventory","pack.portable_move","pack.count","pack.equip","pack.drop","pack.give","world.sweep","body.wait","companion.move","combat.engage","combat.clear","machine.assemble","machine.stock","machine.list","logistics.fetch","machine.withdraw","machine.deposit","machine.run","machine.feed","stock.query","pack.service",
             "world.block","world.find","world.entities","world.collect","world.goto","world.act","world.locate_biome",
             ResourceGoal.TOOL,"items.obtain","trade.buy","mine.prospect","route.go","route.list","travel.go","memory.recall",
             "inventory.inspect","inventory.take","inventory.put","inventory.move","inventory.transfer",
@@ -43,7 +43,7 @@ final class PlanningCatalog {
             Map.entry("skills.run",new ManagementTool("按指定版本执行存档技能或读取指南，执行步骤时传 inputs。已启用技能也可直接用 local.<id> 调用。",
                     List.of("id"),List.of("revision","inputs"))));
 
-    private static final Set<String> CORE=Set.of("world.excavate","world.traverse","world.interact","world.await","world.fish","world.act",
+    private static final Set<String> CORE=Set.of("world.descend","world.excavate","world.traverse","world.interact","world.await","world.fish","world.act",
             "world.use_item","world.find","world.goto","world.collect","world.sweep","route.go",
             "items.obtain",ResourceGoal.TOOL,"mine.prospect","craft.execute","pack.organize","pack.equip",
             "inventory.put","inventory.take","catalog.describe","catalog.search","detail.read");

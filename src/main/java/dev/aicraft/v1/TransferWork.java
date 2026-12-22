@@ -141,7 +141,9 @@ final class TransferWork implements Work {
         boolean canRelease(String reason) {
             return !spec.finishGoal() && carry==null && extraCargo.isEmpty() && pending==null
                     && requestedDestination==null && !destinationCheckRequired
-                    && Set.of("TRANSFER_DESTINATION_FULL","TRANSFER_SOURCE_EMPTY","TRANSFER_BACKPACK_FULL").contains(reason);
+                    && (Set.of("TRANSFER_DESTINATION_FULL","TRANSFER_SOURCE_EMPTY","TRANSFER_BACKPACK_FULL").contains(reason)
+                        || delivered==0 && writes==0 && sourceSlots.isEmpty() && destinationSlots.isEmpty()
+                        && previousDestinations.isEmpty() && Set.of("NOT_A_CONTAINER","TRANSFER_STORAGE_UNSUPPORTED").contains(reason));
         }
         int inTransit() { return carry == null ? 0 : carry.count()+extraCargo.values().stream().mapToInt(Image::count).sum(); }
 

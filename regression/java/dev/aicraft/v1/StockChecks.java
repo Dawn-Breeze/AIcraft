@@ -85,6 +85,32 @@ public final class StockChecks {
         expect(grouped.has("goals")&&!grouped.has("tool"),"grouped steps retain scheduling");
         var one=TaskPlan.decision("{stages:[{tool:'body.status'}]}");
         expect(one.has("args")&&!one.has("then"),"one action");
+        var paused=JsonParser.parseString("{state:'paused',pauseCode:'MODEL_BLOCKED'}").getAsJsonObject();
+        expect(GoalLedger.resumesOnSupplement(paused),"model pause accepts a revision");
+        for(String gate:List.of("action","manualPause","uncertainWrite","queuePaused","transfer","cancelRequested")){
+            paused.addProperty(gate,true);
+            expect(!GoalLedger.resumesOnSupplement(paused),"supplement preserves "+gate);
+            paused.remove(gate);
+        }
+        paused.addProperty("pauseCode","THREAT_PERSISTS");
+        expect(!GoalLedger.resumesOnSupplement(paused),"safety pause");
+        expect(MachineFeed.ordinaryRefill("补充机器耗材")&&!MachineFeed.ordinaryRefill("补充十二个")
+                &&!MachineFeed.ordinaryRefill("补至最低库存"),"target versus explicit quantity");
+        var emptyOrder=FetchOrder.parse("取12个空盒",s->s,s->s,s->1,new ArrayDeque<>(),"minecraft:overworld");
+        expect(emptyOrder!=null&&emptyOrder.get("item").getAsString().equals("minecraft:shulker_box")
+                &&emptyOrder.get("amount").getAsInt()==12,"empty boxes are pieces");
+        var batch=MachineDeposit.order(JsonParser.parseString("{items:{stone:2,stick:3}}").getAsJsonObject());
+        expect(batch.equals(Map.of("minecraft:stone",2,"minecraft:stick",3)),"batch normalization");
+        var demo=new AssemblyStation.Config();
+        demo.laneOrder="2 0 0;0 0 0;1 0 0;3 0 0;4 0 0;5 0 0;6 0 0;7 0 0;8 0 0";
+        demo.laneEnds=new ArrayList<>(List.of(demo.laneOrder.split(";")));demo.laneEnds.set(0,"2 0 1");
+        var saved=new Gson().fromJson(new Gson().toJson(demo),AssemblyStation.Config.class);
+        var lanes=saved.inputZones("minecraft:overworld");
+        expect(lanes.size()==9&&lanes.get(0).a.equals("2 0 0")&&lanes.get(0).b.equals("2 0 1")
+                &&lanes.get(1).a.equals("0 0 0"),"ordered lanes preserve the two halves of a double chest");
+        expect(AssemblyStation.Config.pose("pose 2.5 1.0 -0.5 90.0 30.0 false","2 1 -1").yaw()==90f,"recorded view");
+        var evidence=JsonParser.parseString("{evidence:'a,b'}").getAsJsonObject();
+        expect(Partner.completionJobs(evidence).equals(List.of("a","b")),"multiple receipts");
         var old=new Gson().fromJson("{}",ProjectDesk.Checkpoint.class);
         expect(old.shortfall.isEmpty()&&old.shipped.isEmpty(),"old checkpoint defaults");
         System.out.println("Passed "+checked+" offline checks");

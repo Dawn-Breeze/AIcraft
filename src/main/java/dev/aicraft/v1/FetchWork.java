@@ -135,6 +135,17 @@ final class FetchWork implements Work {
     }
     private void reuse(){
         checked=true;
+        if(!explicit&&delivery.equals("player")&&BoxedItems.empty(sample)&&!desk.logistics.protect.contains(item)){
+            // Only unmodified, unreserved empty boxes, never an occupied or bound box.
+            for(int i=0;i<36&&loaded<amount;i++){
+                var stack=inv().getItem(i);
+                if(!canPack(i)||!available(i)||!same(stack,sample))continue;
+                int n=Math.min(amount-loaded,stack.getCount());
+                claim(i,n,n);loaded+=n;reused+=n;
+            }
+            if(loaded>0)pack();
+            return;
+        }
         if(explicit||!boxable()||desk.logistics.protect.contains(item)||desk.plan!=null&&!desk.order.stage.equals("done")&&desk.plan.materials.containsKey(item))return;
         for(int i:new ArrayList<>(desk.spares.keySet())){
             var spare=desk.spares.get(i);
@@ -146,7 +157,7 @@ final class FetchWork implements Work {
         }
     }
     private Receipt acquire(){
-        if(!checked){reuse();if(loaded==amount)return null;}
+        if(!checked){reuse();if(prepared||loaded==amount)return null;}
         if(take!=null){
             var r=take.tick();if(r==null)return null;
             take.cancel();
@@ -304,6 +315,7 @@ final class FetchWork implements Work {
         return null;
     }
     public Receipt tick(){
+        if(!delivery.equals("keep")&&body.operations!=null&&body.operations.cargo(item))return stop("DELIVERY_CARGO_RESERVED");
         if(++age>72000)return stop("本次调取超时");
         if(body.player().containerMenu!=body.player().inventoryMenu)return stop("请先关闭容器");
         if(delivered==amount)return Receipt.verified(progress());

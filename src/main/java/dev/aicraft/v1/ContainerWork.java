@@ -70,7 +70,8 @@ final class ContainerWork implements Work {
     private final UUID entityId;
     private final Move move;
     private final SlotState slots;
-    private final Navigation navigation;
+    private Navigation navigation;
+    private List<BlockEntity> approached;
     static Work waitItem(RobotBody body, BlockPos position, UUID entity, JsonElement slot,
                          String item, JsonObject components, ObservationWait.Settings settings, int minCount) {
         return observeContainer(body,position,entity,settings,(world,target) -> {
@@ -162,7 +163,7 @@ final class ContainerWork implements Work {
         this.entityId = entityId;
         this.move = move;
         this.slots = slots;
-        this.navigation = position == null ? null : MachineAccess.approach(body,position);
+        this.navigation = position == null ? null : MachineAccess.approach(body,position).container(position);
     }
 
     static Work inspect(RobotBody body, BlockPos position, UUID entityId) {
@@ -192,9 +193,28 @@ final class ContainerWork implements Work {
         var world = actor.level();
         String mode=slots!=null?"configure":move==null?"read":move.fromPack()?(move.toPack()?"read":"put"):(move.toPack()?"take":"configure");
         if(position!=null&&!MachineAccess.permitted(world,position,mode))return Receipt.blocked("MACHINE_ZONE_FORBIDDEN");
+        if(position!=null&&world.isLoaded(position)){
+            var parts=SupplyScope.parts(world,position);
+            if(parts.stream().allMatch(world::isLoaded)){
+                var identities=parts.stream().map(world::getBlockEntity).toList();
+                if(approached!=null&&!approached.equals(identities))return Receipt.blocked("CONTAINER_CHANGED");
+                approached=identities;
+            }
+        }
         if (position != null && !MachineAccess.close(actor,position)) {
             var approach = navigation.tick();
             if (approach == null || !approach.state().equals("verified")) return approach;
+        }
+        if(entityId!=null){
+            var e=world.getEntityInAnyDimension(entityId);
+            if(e!=null&&e.level()==world&&e instanceof Container){
+                if(!MachineAccess.point(world,e.blockPosition(),mode))return Receipt.blocked("MACHINE_ZONE_FORBIDDEN");
+                if(!MachineAccess.accessible(actor,actor.blockPosition(),actor.getEyePosition(),e.blockPosition(),e)){
+                    if(navigation==null)navigation=new Navigation(body,e.blockPosition(),Navigation.Mode.TOUCH,null).entity(e);
+                    var r=navigation.tick();
+                    if(r==null||!r.state().equals("verified"))return r;
+                }
+            }
         }
         var target = resolve(world, actor,position,entityId,true);
         if (target.error != null) return Receipt.blocked(target.error, target.anchor == null ? Map.of() : Map.of("position", WorldAccess.coords(target.anchor)));
@@ -202,11 +222,32 @@ final class ContainerWork implements Work {
         if (hasUnopenedLoot(world,target))
             return Receipt.blocked("UNOPENED_LOOT", Map.of("position",WorldAccess.coords(target.anchor),
                     "dimension",WorldAccess.dimension(world),"kind",target.kind,"inventoryKnown",false));
+        if(body.operations!=null){
+            var denied=body.operations.container(world,position,mode,move==null?null:move.item());
+            if(denied!=null)return Receipt.blocked(denied);
+        }
         if (slots != null) return configure(world, target);
         if (move == null) return Receipt.verified(snapshot(world, target));
-        if(move.portable()&&move.from()==null&&move.to()==null&&move.amount()>1&&(move.item()!=null||move.components()!=null))
-            return batch(world,target,actor);
-        return transfer(world, target, actor);
+        if(body.operations!=null&&move.item()!=null){
+            int prior=0;
+            for(int i=0;i<target.container.getContainerSize();i++){
+                var stack=target.container.getItem(i);
+                if(move.item().equals(WorldAccess.item(stack)))prior+=stack.getCount();
+            }
+            var before=new LinkedHashMap<String,Object>();
+            before.put("item",move.item());before.put("amount",move.amount());
+            before.put("position",WorldAccess.coords(target.anchor));before.put("dimension",WorldAccess.dimension(world));
+            before.put("container",prior);before.put("held",DeliveryProof.held(actor,move.item()));
+            if(target.entity==null&&(mode.equals("put")||mode.equals("take"))){
+                var ids=DeliveryProof.identity(world,target.anchor,true);
+                if(ids!=null&&!ids.isEmpty())before.put("identity",ids);
+            }
+            body.operations.intent("inventory."+mode,before);
+        }
+        var result=move.portable()&&move.from()==null&&move.to()==null&&move.amount()>1&&(move.item()!=null||move.components()!=null)
+                ?batch(world,target,actor):transfer(world,target,actor);
+        if(body.operations!=null&&!result.code().equals("TRANSFER_NOT_VERIFIED"))body.operations.confirmed();
+        return result;
     }
 
     private static boolean hasUnopenedLoot(ServerLevel world, Target target) {
@@ -288,7 +329,7 @@ final class ContainerWork implements Work {
             if (found.level() != world) return Target.error("ENTITY_WRONG_DIMENSION");
             if(!MachineAccess.point(world,found.blockPosition(),"read"))return Target.error("MACHINE_ZONE_FORBIDDEN");
             if (!(found instanceof Container container)) return Target.error("NOT_A_CONTAINER");
-            if (requireReach && !actor.isWithinEntityInteractionRange(found, 0)) return Target.error("ENTITY_OUT_OF_RANGE");
+            if (requireReach && !MachineAccess.accessible(actor,actor.blockPosition(),actor.getEyePosition(),found.blockPosition(),found)) return Target.error("ENTITY_OUT_OF_RANGE");
             String kind = BuiltInRegistries.ENTITY_TYPE.getKey(found.getType()).toString();
             return new Target(container, kind, found.blockPosition(), entityId, false, null, null);
         }
@@ -408,9 +449,15 @@ final class ContainerWork implements Work {
                 if(!present.isEmpty()&&!ItemStack.isSameItemSameComponents(present,s)||!dst.canPlaceItem(j,s))continue;
                 int cnt=Math.min(move.amount()-n,Math.min(src.getItem(i).getCount(),PortableStorage.capacity(dst,present,s)));
                 if(cnt<1)continue;
-                var r=shift(actor,new PortableStorage.Slot(src,i,move.fromPack()?"pack":"world"),
-                    new PortableStorage.Slot(dst,j,move.toPack()?"pack":"world"),cnt,evidence);
-                if(!r.state().equals("verified"))return r;
+                var r=shift(actor,new PortableStorage.Slot(src,i,PortableStorage.scope(src)),
+                    new PortableStorage.Slot(dst,j,PortableStorage.scope(dst)),cnt,evidence);
+                if(body.operations!=null)body.operations.record("inventory.shift",r);
+                if(!r.state().equals("verified")){
+                    evidence.put("confirmedBeforeFailure",n);
+                    evidence.put("unconfirmed",cnt);
+                    return Receipt.partial(r.code(),evidence);
+                }
+                if(body.operations!=null&&move.toPack())body.operations.received(actor,dst,j,cnt);
                 n+=cnt;writes++;
             }
         }
@@ -493,7 +540,12 @@ final class ContainerWork implements Work {
             }
             evidence.put("itemCountBefore",existing);
         }
-        return shift(actor,sourceSlot,destinationSlot,move.amount(),evidence);
+        var result=shift(actor,sourceSlot,destinationSlot,move.amount(),evidence);
+        if(body.operations!=null){
+            body.operations.record("inventory.shift",result);
+            if(move.toPack()&&result.state().equals("verified"))body.operations.received(actor,destinationSlot.container(),destinationSlot.index(),move.amount());
+        }
+        return result;
     }
 
     static Receipt shift(ServerPlayer actor,PortableStorage.Slot from,PortableStorage.Slot to,int amount,Map<String,Object> evidence) {

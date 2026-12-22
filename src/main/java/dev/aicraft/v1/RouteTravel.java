@@ -43,6 +43,8 @@ final class RouteTravel implements Work {
     private boolean crossing, fired;
     private boolean settled;
     private boolean containerGoal;
+    private Warehouse.Bin routeBin;
+    private final List<Object> alternatives=new ArrayList<>();
     private RouteBook.Plan initialPlan;
 
     static RouteTravel toContainer(RouteBook book,RobotBody body,RouteBook.Point goal,RouteBook.Plan plan) {
@@ -96,6 +98,20 @@ final class RouteTravel implements Work {
     @Override public Receipt tick() {
         var actor=body.player();
         if (actor.containerMenu!=actor.inventoryMenu) return failed("MENU_BUSY");
+        if(goal.id().equals("@destination")&&goal.dimension().equals(WorldAccess.dimension(actor.level()))
+                &&actor.level().isLoaded(goal.pos())&&edge==null&&!containerGoal){
+            routeBin=MachineAccess.routeBin(actor.level(),goal.pos());
+            if(routeBin!=null)containerGoal=true;
+        }
+        if(routeBin!=null&&goal.dimension().equals(WorldAccess.dimension(actor.level()))&&actor.level().isLoaded(goal.pos())
+                &&routeBin.c() instanceof net.minecraft.world.entity.Entity e&&(!e.isAlive()||!e.blockPosition().equals(goal.pos())))
+            return failed("MACHINE_CONTAINER_CHANGED");
+        // Zone minima are chunk hints, not necessarily a container or a standable cell.
+        if(zoneProbe()&&actor.level().isLoaded(goal.pos())&&goal.dimension().equals(WorldAccess.dimension(actor.level()))
+                &&actor.onGround()&&actor.blockPosition().distSqr(goal.pos())<=128*128){
+            settled=true;
+            return Receipt.verified(progress());
+        }
         if (!precisionTried && edge==null && !containerGoal && goal.dimension().equals(WorldAccess.dimension(actor.level()))) {
             var landing=walkingGoal(goal);
             // Compare longer indoor flights against the door network before committing to takeoff.
@@ -153,6 +169,19 @@ final class RouteTravel implements Work {
             edge=plan.edges().getFirst();
             legStart=RouteBook.location(actor);
             var end=edge.to().equals(goal.id())?goal:point(edge.to());
+            if(!edge.mode().equals("walk")&&!containerGoal&&goal.dimension().equals(WorldAccess.dimension(actor.level()))
+                    &&goal.portal()==null){
+                if(actor.level().isLoaded(goal.pos())){
+                    var last=walkingGoal(goal);
+                    if(!MachineAccess.path(actor.level(),last)||!PortalCrossing.safe(actor,last))return failed("UNSAFE_FINAL_STANCE");
+                }else if(!rejected.isEmpty()&&!edge.verified()&&!edge.mode().equals("elytra"))
+                    return rejectLeg("FINAL_STANCE_UNOBSERVED",Map.of("target",goal.feet()));
+                if(!rejected.isEmpty()){
+                    if(alternatives.size()>=8)alternatives.removeFirst();
+                    alternatives.add(Map.of("mode",edge.mode(),"from",edge.from(),"to",edge.to(),
+                            "after",rejected.getLast(),"remainingRockets",rockets,"routeTicks",plan.ticks()));
+                }
+            }
             if (edge.mode().equals("walk")) {
                 if(!startWalk(end)) return rejectLeg("NO_LOADED_WALK_PREFIX",Map.of("target",end.feet()));
             } else if (edge.mode().equals("elytra")) {
@@ -333,14 +362,14 @@ final class RouteTravel implements Work {
             if (approach!=null) return approach;
         } else if (portal==null && (end.landmark()==null || end.landmark().support()==null)
                 && WorldAccess.state(actor.level(),end.pos())!=null
-                && !WorldAccess.standable(actor.level(),actor,end.pos())) {
-            for (int dy:new int[]{-1,1,-2,2}) if (PortalCrossing.safe(actor,end.pos().above(dy))) return end.pos().above(dy);
+                && !PortalCrossing.safe(actor,end.pos())) {
+            for (int dy:new int[]{-1,1,-2,2}) if (MachineAccess.path(actor.level(),end.pos().above(dy))&&PortalCrossing.safe(actor,end.pos().above(dy))) return end.pos().above(dy);
             if (!end.id().equals("@destination")) return end.pos();
             BlockPos best=null;
             double cost=Double.POSITIVE_INFINITY;
             for (var pos:BlockPos.betweenClosed(end.pos().offset(-2,-2,-2),end.pos().offset(2,2,2))) {
                 double distance=pos.distSqr(end.pos());
-                if (distance>4 || !PortalCrossing.safe(actor,pos)) continue;
+                if (distance>4 || !MachineAccess.path(actor.level(),pos) || !PortalCrossing.safe(actor,pos)) continue;
                 double score=distance*8+Math.min(8,Math.sqrt(actor.blockPosition().distSqr(pos)));
                 if (score<cost) { best=pos.immutable(); cost=score; }
             }
@@ -353,10 +382,12 @@ final class RouteTravel implements Work {
                 : book.plan(body,goal,pearls,excluded,arrived,false,discovery,rockets);
     }
     private boolean touch(RouteBook.Point point) { return containerGoal && point.id().equals(goal.id()); }
+    private boolean zoneProbe(){return containerGoal&&Set.of("@supply","@deposit","@feed").contains(goal.id());}
     private boolean registeredBin(){
         return Set.of("@delivery","@supply","@deposit","@feed").contains(goal.id());
     }
     private boolean reachedDestination(net.minecraft.server.level.ServerPlayer actor) {
+        if(routeBin!=null)return MachineAccess.close(actor,routeBin);
         if(containerGoal&&registeredBin()&&actor.level().isLoaded(goal.pos()))return MachineAccess.close(actor,goal.pos());
         return containerGoal ? actor.isWithinBlockInteractionRange(goal.pos(),0) : actor.blockPosition().equals(walkingGoal(goal));
     }
@@ -365,23 +396,37 @@ final class RouteTravel implements Work {
         var actor=body.player();
         var current=actor.blockPosition();
         if(current.distSqr(goalPos)<=224*224) {
+            if(touch(point)&&routeBin!=null){
+                navigation=MachineAccess.approach(body,routeBin).exploreFrontier().traversalOnly();
+                return true;
+            }
             var mode=touch(point) ? Navigation.Mode.TOUCH : Navigation.Mode.FEET;
             navigation=new Navigation(body,goalPos,mode,null).exploreFrontier().traversalOnly();
             if(touch(point)&&registeredBin())navigation.container(goalPos);
             return true;
         }
         var delta=Vec3.atBottomCenterOf(goalPos).subtract(actor.position()).normalize();
+        var candidates=new LinkedHashSet<BlockPos>();
         for(int step:new int[]{56,40,24,12}) {
-            var center=BlockPos.containing(actor.position().add(delta.scale(step)));
-            for(int dy:new int[]{0,1,-1,2,-2}) {
-                var next=center.offset(0,dy,0);
-                if(next.distSqr(goalPos)<current.distSqr(goalPos) && WorldAccess.standable(actor.level(),actor,next)) {
-                    navigation=new Navigation(body,next,Navigation.Mode.FEET,null).traversalOnly();
-                    return true;
+            for(double angle:new double[]{0,Math.PI/6,-Math.PI/6,Math.PI/3,-Math.PI/3}){
+                var direction=new Vec3(delta.x*Math.cos(angle)-delta.z*Math.sin(angle),delta.y,
+                        delta.x*Math.sin(angle)+delta.z*Math.cos(angle));
+                var center=BlockPos.containing(actor.position().add(direction.scale(step)));
+                for(int dy:new int[]{0,1,-1,2,-2,4,-4}) {
+                    var next=center.offset(0,dy,0);
+                    if(next.distSqr(goalPos)<current.distSqr(goalPos) && MachineAccess.path(actor.level(),next)
+                            && PortalCrossing.safe(actor,next)){
+                        candidates.add(next);break;
+                    }
                 }
             }
         }
-        return false;
+        if(candidates.isEmpty())return false;
+        var targets=candidates.stream().map(dev.aicraft.baritone.api.pathing.goals.GoalBlock::new)
+                .toArray(dev.aicraft.baritone.api.pathing.goals.Goal[]::new);
+        navigation=new Navigation(body,candidates.getFirst(),Navigation.Mode.FEET,null)
+                .goal(new dev.aicraft.baritone.api.pathing.goals.GoalComposite(targets)).traversalOnly();
+        return true;
     }
     private boolean throwPearl(BlockPos gate) {
         var actor=body.player();
@@ -410,6 +455,10 @@ final class RouteTravel implements Work {
     }
     private Receipt finishLeg() {
         var completed=edge.to().equals(goal.id())?goal:point(edge.to());
+        var actual=RouteBook.location(body.player());
+        if(completed.id().equals(goal.id()) && edge.mode().equals("walk") && legStart.equals(actual)
+                && (!reachedDestination(body.player()) || !PortalCrossing.safe(body.player(),body.player().blockPosition())))
+            return failed("UNSAFE_FINAL_STANCE");
         book.verifiedLegacyFeet(completed,body.player());
         book.traversed(edge,elapsed);
         checkpoints.add(edge.to());
@@ -427,6 +476,9 @@ final class RouteTravel implements Work {
         }
         if (rejected.size()>=8) rejected.removeFirst();
         rejected.add(Map.of("from",edge.from(),"to",edge.to(),"mode",edge.mode(),"code",code,"evidence",detail));
+        if(edge.to().equals(goal.id())&&Set.of("NO_INTERACTION_STANCE","INTERACTION_SCAN_INCOMPLETE",
+                "TARGET_OUTSIDE_WORLD","TARGET_HAS_NO_SUPPORT","TARGET_IS_AIR","MACHINE_ZONE_FORBIDDEN").contains(code))
+            return failed(code);
         excluded.add(edge);
         resetLeg();
         return null;
@@ -477,6 +529,7 @@ final class RouteTravel implements Work {
             "checkpoints",List.copyOf(checkpoints),"next",edge==null?"":edge.to(),"pearlsRemaining",pearls,"crossing",crossing,
                 "rejectedLegs",List.copyOf(rejected)));
         int remaining=remainingRockets();
+        if(!alternatives.isEmpty())result.put("alternatives",List.copyOf(alternatives));
         result.put("rocketsRemaining",remaining);
         FlightRockets.report(result,actor,rocketBudget,remaining);
         result.put("legs",List.copyOf(legs));

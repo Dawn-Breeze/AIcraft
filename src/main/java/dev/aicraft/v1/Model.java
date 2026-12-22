@@ -121,6 +121,12 @@ final class Model {
         catch (java.io.IOException e) { throw new IllegalStateException("MODEL_KEY_UNREADABLE", e); }
     }
 
+    static final class Incomplete extends IllegalStateException {
+        final Map<String,Object> usage;
+        Incomplete(String reason,Map<String,Object> usage){
+            super("MODEL_INCOMPLETE_"+reason);this.usage=usage;
+        }
+    }
     record Reply(String content,Map<String,Object> usage) {}
     record Request(CompletableFuture<Reply> result,Map<String,Object> metadata) {}
     interface Planner {
@@ -161,7 +167,7 @@ final class Model {
         var builder=HttpRequest.newBuilder(URI.create(cfg.go ?
                     "https://opencode.ai/inference/go/openai/v1/chat/completions":"https://api.deepseek.com/chat/completions"))
                 .timeout(Duration.ofSeconds(timeout)).header("Authorization","Bearer "+key(cfg))
-                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.2.2");
+                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.3.2");
         if(cfg.go) builder.header("x-opencode-session",session);
         var request=builder.POST(HttpRequest.BodyPublishers.ofString(AICraft.JSON.toJson(payload))).build();
         var result=HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
@@ -169,7 +175,8 @@ final class Model {
             var document = JsonParser.parseString(response.body()).getAsJsonObject();
             var choice = document.getAsJsonArray("choices").get(0).getAsJsonObject();
             if (!"stop".equals(choice.get("finish_reason").getAsString()))
-                throw new IllegalStateException("MODEL_INCOMPLETE_"+choice.get("finish_reason").getAsString());
+                throw new Incomplete(choice.get("finish_reason").getAsString(),
+                        usage(document,choice.get("message") instanceof JsonObject partial?partial:new JsonObject()));
             var message = choice.getAsJsonObject("message");
             String content=Tools.string(message, "content", 30_000);
             if(content.startsWith("```json") && content.endsWith("```")) content=content.substring(7,content.length()-3).strip();

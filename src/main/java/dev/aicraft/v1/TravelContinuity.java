@@ -12,7 +12,18 @@ final class TravelContinuity {
     private String dimension="";
     private BlockPos previous;
     private Set<UUID> group=Set.of();
+    private final Set<UUID> screened=new HashSet<>();
+    final Set<BlockPos> rejected=new LinkedHashSet<>();
+    private RobotBody screenBody;
+    private int screenGeneration=-1;
+    private long edits;
     private double priorRange;
+    Set<UUID> screened(RobotBody body){
+        if(screenBody!=body||screenGeneration!=body.generation()){
+            screened.clear();rejected.clear();rounds=0;screenBody=body;screenGeneration=body.generation();
+        }
+        return screened;
+    }
     void clearPassing(){passStart=-1;}
     boolean passing(ServerPlayer p,List<Mob> nearby,int now){
         if(!p.onGround()||p.isOnFire()||p.getHealth()<14||p.hurtTime>0||nearby.size()>2)return false;
@@ -29,14 +40,17 @@ final class TravelContinuity {
         var ids=new HashSet<UUID>();
         for(var e:nearby)ids.add(e.getUUID());
         if(generation!=body.generation()||!dimension.equals(WorldAccess.dimension(p.level()))||
-                tick-lastTick>320||Collections.disjoint(group,ids)||previous==null||previous.distSqr(p.blockPosition())>9)rounds=0;
+                tick-lastTick>600||Collections.disjoint(group,ids)||previous==null||previous.distSqr(p.blockPosition())>144){
+            rounds=0;rejected.clear();
+        }
+        if(edits!=body.blockBreaks()){rejected.clear();edits=body.blockBreaks();}
         group=ids;dimension=WorldAccess.dimension(p.level());generation=body.generation();
         previous=p.blockPosition();lastTick=tick;
         return rounds;
     }
     void finish(RobotBody b,Work.Receipt result){
         if(!"THREAT_PERSISTS".equals(result.code())||b==null||!b.online()||previous==null||
-                previous.distSqr(b.player().blockPosition())>9)rounds=0;
+                previous.distSqr(b.player().blockPosition())>144){rounds=0;rejected.clear();}
         else rounds=Math.min(8,rounds+1);
     }
 }

@@ -34,6 +34,14 @@ final class GoalLedger {
             if(args!=null)for(String k:List.of("item","id","amount","pos","zone","dimension","delivery","boxes","source","destination","units"))
                 if(args.has(k)&&args.get(k).toString().length()<100)row.add(k,args.get(k).deepCopy());
         }
+        if(goal.has("produced")){
+            var made=goal.getAsJsonObject("produced");
+            var spec=goal.getAsJsonObject(TaskPlan.FIELD);
+            var actual=new JsonObject();
+            if(spec!=null)row.add("planned",spec.get("items").deepCopy());
+            for(var e:made.entrySet())if(spec==null||spec.getAsJsonObject("items").has(e.getKey()))actual.add(e.getKey(),e.getValue());
+            row.add("produced",actual);
+        }
         var delivery=goal.getAsJsonObject(DeliveryProof.FIELD);
         if(delivery!=null&&delivery.has("verifiedBy")){
             row.add("deliveredTo",delivery.get("pos"));row.add("dimension",delivery.get("dimension"));
@@ -95,7 +103,7 @@ final class GoalLedger {
     }
     private boolean reserved(JsonObject task,String id,Knowledge knowledge){
         for(String field:List.of(TaskPlan.FIELD,DeliveryProof.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING,GoalScheduler.ACTIVE,ProspectBatch.FIELD,ProspectBatch.REMAINING,
-                Prospecting.DEFERRED,"stage","checkpoint","transfer","uncertainWrite"))
+                Prospecting.DEFERRED,"stage","stageObjective","checkpoint","transfer","uncertainWrite"))
             if(task.has(field)&&task.get(field).toString().contains(id))return true;
         if(mentions(task.get("instruction").getAsString(),id,knowledge))return true;
         for(var update:task.getAsJsonArray("updates"))if(mentions(Warehouse.get(update.getAsJsonObject(),"text",""),id,knowledge))return true;
@@ -117,10 +125,15 @@ final class GoalLedger {
         goal = create(text,anchor,owner,learning,updates);
         save();
     }
-    private static JsonObject create(String text,JsonObject anchor,String owner,boolean learning,JsonArray updates) {
+    private JsonObject create(String text,JsonObject anchor,String owner,boolean learning,JsonArray updates) {
         var task = new JsonObject();
         task.addProperty("id",UUID.randomUUID().toString());
         task.addProperty("instruction",text);
+        // Resolve an unqualified reference once, before later goals can change history.
+        if(text.matches("(?s).*(把|将)(刚才|刚刚|上次|上一批|之前)?(做的|制作的|合成的|的)?(全部|所有)?(成品|产物)(都|全部)?(交付|存|放|送|投入).*")){
+            var prior=history.stream().filter(row->row.has("produced")&&!row.getAsJsonObject("produced").isEmpty()).findFirst();
+            prior.ifPresent(row->task.add("referencedProducts",row.get("produced").deepCopy()));
+        }
         task.addProperty("owner",owner);
         task.addProperty("learning",learning);
         task.add("messageScene",anchor);
@@ -171,6 +184,7 @@ final class GoalLedger {
     }
 
     private static void migrate(JsonObject t){
+        t.remove("conditionSince");t.remove("conditionTick");
         if(!t.has("pauseCode") && !t.has("manualPause") && "paused".equals(Warehouse.get(t,"state",""))
                 && "附近威胁尚未解除，任务进度已保存。".equals(Warehouse.get(t,"reason",""))){
             t.addProperty("pauseCode","THREAT_PERSISTS");
@@ -226,6 +240,12 @@ final class GoalLedger {
         save();
     }
 
+    static boolean resumesOnSupplement(JsonObject task) {
+        return "paused".equals(Warehouse.get(task,"state",""))
+            && List.of("MODEL_BLOCKED","INVALID_DECISIONS","MODEL_UNAVAILABLE","MODEL_CONNECTION","FETCH_BLOCKED","NO_PROGRESS").contains(Warehouse.get(task,"pauseCode",""))
+            && List.of("manualPause","queuePaused","action","uncertainWrite","transfer","cancelRequested","resumeOnThreatClear").stream().noneMatch(task::has);
+    }
+
     String supplement(String id, String owner, String text, JsonObject scene) {
         boolean current = currentVisible() && id.equals(id());
         var task = current ? goal : queued(id);
@@ -237,6 +257,9 @@ final class GoalLedger {
         if (task.has("question")) update.add("answerTo", task.remove("question"));
         var updates = task.getAsJsonArray("updates");
         updates.add(update);
+        ProjectPlan.invalidate(task);
+        PlanningWatch.reset(task);
+        task.remove("needsFinalScope");task.remove("projectCorrection");task.remove("completionBlock");
         var checkpoint=task.remove("checkpoint");
         if (checkpoint!=null) {
             var previous=new JsonObject();
@@ -247,12 +270,19 @@ final class GoalLedger {
         // A revision invalidates pending intent, but previously delivered items are still in the world.
         var proof=task.getAsJsonObject(DeliveryProof.FIELD);
         if(proof!=null&&!proof.getAsJsonArray("writes").isEmpty()){
-            var previous=new JsonObject();
-            for(String key:List.of("dimension","pos","deposited","verifiedBy"))if(proof.has(key))previous.add(key,proof.get(key).deepCopy());
+            var previous=proof.deepCopy();
+            for(String key:List.of("pendingPut","approachJob","outOfRangeJob","inspect"))previous.remove(key);
             previous.addProperty("revision",updates.size()-1);
             task.add("previousDelivery",previous);
         }
-        task.remove(TaskPlan.FIELD);
+        if(task.has(TaskPlan.FIELD)){
+            task.add("previousObjective",task.remove(TaskPlan.FIELD));
+            if(task.has("machineReceived")){
+                task.add("previousMachineReceived",task.get("machineReceived").deepCopy());
+                task.add("previousMachineRevision",task.get("machineRevision"));
+            }
+        }
+        for(String key:List.of("conditionSince","conditionTick","machineReceived","machineRevision","unmetStages"))task.remove(key);
         task.remove(TaskPlan.QUEUE);
         for(String key:List.of(GoalScheduler.ACTIVE,GoalScheduler.PENDING,GoalScheduler.RESULTS,"materialBlocks","recentQuestions"))task.remove(key);
         task.remove("deliveryBlocked");
@@ -264,8 +294,10 @@ final class GoalLedger {
         task.remove("failedApproaches");
         task.addProperty("lastRootRequest",GoalScheduler.metric(task,"requests"));
         for(String field:List.of("decisionBaseline","decisionCooldown","recoveryCycles","bestRemaining","activityLog","stage","stageHistory","completionReview","idleRounds","replan","stalled"))task.remove(field);
-        if (task.get("state").getAsString().equals("waiting_input"))
+        if (!queuePaused() && (resumesOnSupplement(task) || "waiting_input".equals(Warehouse.get(task,"state","")) && !task.has("manualPause"))) {
+            clearPause(task);
             task.addProperty("state", current ? "active" : task.has("priority") ? "urgent" : "queued");
+        }
         task.addProperty("unreadUpdate", true);
         task.remove("deferredWait");
         save();
@@ -292,6 +324,7 @@ final class GoalLedger {
             backlog.add(0,goal);
         }
         goal=next;
+        if("NO_PROGRESS".equals(Warehouse.get(goal,"pauseCode","")))PlanningWatch.resume(goal);
         clearPause(goal);
         goal.remove("manualPause");goal.remove("nonPreempting");
         goal.addProperty("state","active");
@@ -430,7 +463,14 @@ final class GoalLedger {
         var rows=new ArrayList<SessionFeed.Task>();
         if (currentVisible()) rows.add(feedTask(goal,true));
         orderedBacklog().forEach(task->rows.add(feedTask(task,false)));
-        SessionFeed.goal(rows,progress());
+        SessionFeed.Detail detail=null;
+        if(currentVisible()){
+            String stage=goal.get(ProjectPlan.FIELD) instanceof JsonObject plan?ProjectPlan.summary(plan):Warehouse.get(goal,"stage","");
+            String tool=goal.get("action") instanceof JsonObject a?Warehouse.get(a,"tool",""):"";
+            detail=new SessionFeed.Detail(stage,tool,GoalScheduler.metric(goal,"requests"),GoalScheduler.metric(goal,"inputTokens"),
+                    GoalScheduler.metric(goal,"outputTokens"),GoalScheduler.metric(goal,"cacheMeasuredInput"),GoalScheduler.metric(goal,"cacheMeasuredHits"));
+        }
+        SessionFeed.goal(rows,progress(),detail);
     }
     String progress(){
         if(!currentVisible())return "";
@@ -441,6 +481,8 @@ final class GoalLedger {
             if(tr.has("extraCargo"))for(var e:tr.getAsJsonObject("extraCargo").entrySet())count+=e.getValue().getAsJsonObject().get("count").getAsInt();
             return "已交付 "+tr.get("delivered")+" / "+tr.get("amount")+"   ·   在途 "+count;
         }
+        if(!goal.has("action")&&state().equals("active")&&goal.get(ProjectPlan.FIELD) instanceof JsonObject plan)
+            return clip(ProjectPlan.summary(plan),80);
         if(!goal.has("action"))return state().equals("active")?"正在规划或等待调度":"";
         var a=goal.getAsJsonObject("action");String tool=Warehouse.get(a,"tool","");
         var label=switch(tool){

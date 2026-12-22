@@ -71,6 +71,7 @@ final class BlockWork implements Work {
         actor = body.player(); world = actor.level();
         clicked = operation == Operation.PLACE ? target.relative(face.getOpposite()) : target;
         navigate = new Navigation(body, clicked, Navigation.Mode.TOUCH, supportBlock, face);
+        navigate.operationTarget(target);
         if (operation == Operation.PLACE && net.minecraft.core.registries.BuiltInRegistries.ITEM
                 .getValue(net.minecraft.resources.Identifier.parse(item)) instanceof BlockItem block
                 && !block.getBlock().defaultBlockState().getCollisionShape(world, target).isEmpty())
@@ -90,6 +91,7 @@ final class BlockWork implements Work {
         if (state != before || expected != null && !expected.equals(WorldAccess.id(state))) return Receipt.blocked("TARGET_CHANGED", evidence(state));
         if (operation == Operation.PLACE && !state.canBeReplaced()) return Receipt.blocked("PLACE_TARGET_NOT_REPLACEABLE", evidence(state));
         if (actor.containerMenu != actor.inventoryMenu) return Receipt.blocked("MENU_BUSY");
+        GuideFeed.route(WorldAccess.dimension(world),java.util.List.of(),target,null,null);
         var arrived = navigate.tick();
         if (arrived == null || !arrived.state().equals("verified")) return arrived;
         if (!world.mayInteract(actor, clicked) || !world.mayInteract(actor, target)) return Receipt.blocked("ACTION_DENIED", evidence(state));
@@ -111,6 +113,7 @@ final class BlockWork implements Work {
         var hit = navigate.contact();
         var held = actor.getItemInHand(hand);
         if(hand==InteractionHand.MAIN_HAND && body.cargoSlot().test(actor.getInventory().getSelectedSlot()))return Receipt.blocked("CARGO_PROTECTED");
+        if(body.operations!=null&&body.operations.cargo(WorldAccess.item(held)))return Receipt.blocked("DELIVERY_CARGO_RESERVED");
         if (PortableStorage.reserved(held)) return Receipt.blocked("PORTABLE_GEAR_PROTECTED",evidence(state));
         int restocked = 0;
         if (operation == Operation.PLACE && held.getMaxStackSize() > 1 && held.getCount() == 1) {

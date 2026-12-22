@@ -13,13 +13,39 @@ final class MachineFeed implements Work {
     final Zone zone;
     final String machine,id;
     final ItemStack item;
-    final int revision,requested;
+    final int revision,requested,target;
+    int observed=-1;
     final boolean boxes,automatic;
     Work fetching;
     int delivered,goal=-1;
     final Set<String> rejected=new HashSet<>();
     String destination;
+    BinBinding approaching;
+    Receipt failure;
+    private boolean available(net.minecraft.world.Container bag,int slot){
+        if(bag==body.player().getInventory()&&body.cargoSlot().test(slot))return false;
+        var stack=bag.getItem(slot);
+        return !PortableStorage.reserved(stack)&&(boxes?AssemblyStation.full(stack,id):same(stack,item));
+    }
+    private Receipt fail(Receipt cause){
+        failure=cause;
+        return delivered>0||cause.state().equals("partial")?Receipt.partial(cause.code(),progress()):Receipt.blocked(cause.code(),progress());
+    }
     Work walk;
+    static boolean ordinaryRefill(String order){
+        String text=order.replace("一下","").replace("一遍","").strip();
+        return text.matches("(?s).*(补充|补货|补给|补足|补满).*")
+            && !text.matches("(?s).*[0-9０-９一二两三四五六七八九十百千万半几少些点].*")
+            && !text.matches("(?s).*(最低|阈值|下限|不要|别|停止|只需|足够|如果|先看|查看|查询|是否|够用|[？?]).*");
+    }
+    static JsonObject resolveRefill(JsonObject goal,MachineRuntime machines,JsonObject args){
+        if(!args.has("amount")&&!args.has("target")||goal.has(TaskPlan.FIELD)||!ordinaryRefill(Kit.playerText(goal)))return args;
+        var id=machines.resolveId(Tools.string(args,"id",80));
+        for(var z:machines.zones(id))if(z.role.equals("运行补充")&&z.target>0&&z.name.equals(Tools.string(args,"zone",128))){
+            var resolved=args.deepCopy();resolved.remove("amount");resolved.remove("target");return resolved;
+        }
+        return args;
+    }
     MachineFeed(ProjectDesk d,RobotBody b,JsonObject args){
         desk=d;body=b;machine=d.machines.resolveId(Tools.string(args,"id",80));automatic=args.has("automatic");
         id=ProjectDesk.itemId(Tools.string(args,"item",128));item=AssemblyStation.stack(id);
@@ -31,7 +57,9 @@ final class MachineFeed implements Work {
         if(!Set.of("投料","运行补充").contains(zone.role)||!zone.supports(id))throw new IllegalArgumentException("区域用途或物品不匹配");
         boxes=zone.mode.equals("满盒");
         requested=args.has("amount")?Tools.integer(args.get("amount"),"amount",1,65536):0;
-        if(requested==0&&(zone.role.equals("投料")||zone.target<=0))throw new IllegalArgumentException("请指定数量或在运行补充区配置补至数量");
+        if(args.has("target")&&requested>0)throw new IllegalArgumentException("amount 和 target 只能选一项");
+        target=args.has("target")?Tools.integer(args.get("target"),"target",1,65536):zone.target;
+        if(requested==0&&(zone.role.equals("投料")||target<=0))throw new IllegalArgumentException("请指定数量或在运行补充区配置补至数量");
         revision=d.machines.projectMachines().get(machine).get("revision").getAsInt();
     }
     static int stock(List<Bin> bins,ItemStack item,boolean boxes){
@@ -40,18 +68,22 @@ final class MachineFeed implements Work {
         return stock;
     }
     @Override public Receipt tick(){
+        if(body.operations!=null&&!body.operations.machineAllowed(machine,zone.name,id,boxes,"machine.feed"))
+            return Receipt.blocked("DELIVERY_DESTINATION_OR_UNIT_CHANGED",progress());
         if(revision!=desk.machines.revision(machine))return Receipt.partial("机器档案已变化",progress());
         if(fetching!=null){
             var r=fetching.tick();if(r==null)return null;
             fetching.cancel();fetching=null;
-            if(!r.state().equals("verified")&&!r.code().equals("本趟背包已满")&&!r.code().equals("仅取到部分库存"))return r;
+            if(!r.state().equals("verified")&&!r.code().equals("本趟背包已满")&&!r.code().equals("仅取到部分库存"))return fail(r);
         }
         var actor=body.player();
         if(walk!=null){
             var r=walk.tick();if(r==null)return null;
             cancel();
             if(!r.state().equals("verified")){
-                if(destination==null)return Receipt.partial("补充区无法抵达",progress());
+                if(destination==null||r.code().startsWith("ENTITY_"))return fail(r);
+                failure=r;
+                approaching=null;
                 rejected.add(destination);
             }
             return null;
@@ -63,38 +95,40 @@ final class MachineFeed implements Work {
             walk=RouteTravel.toContainer(desk.routes,body,new RouteBook.Point("@feed",zone.dimension,WorldAccess.coords(zone.min()),null,""),null);
             return null;
         }
+        if(!fullyLoaded(world,zone))return fail(Receipt.blocked("MACHINE_ZONE_UNLOADED"));
         var bins=scan(world,zone,true);
+        if(approaching!=null&&!approaching.present(world,bins))return fail(Receipt.blocked("MACHINE_CONTAINER_CHANGED"));
+        approaching=null;
         bins.sort(java.util.Comparator.comparingDouble(bin->actor.distanceToSqr(net.minecraft.world.phys.Vec3.atCenterOf(bin.p()))));
-        int stock=0;
-        for(var b:bins){var n=count(b.c(),item);stock+=boxes?n.full():n.loose();}
+        int stock=observed=stock(bins,item,boxes);
         if(goal<0&&automatic&&stock>=zone.minimum)return Receipt.verified(progress());
-        if(goal<0)goal=requested>0?requested:Math.max(0,zone.target-stock);
-        if(delivered>=goal||requested==0&&stock>=zone.target)return Receipt.verified(progress());
+        if(goal<0)goal=requested>0?requested:Math.max(0,target-stock);
+        if(requested>0?delivered>=goal:stock>=target)return Receipt.verified(progress());
+        if(delivered>=goal)return fail(Receipt.blocked("STOCK_CHANGED_DURING_REFILL"));
         int left=goal-delivered;
-        if(requested==0)left=Math.min(left,zone.target-stock);
+        if(requested==0)left=Math.min(left,target-stock);
         for(var bag:PortableStorage.bags(actor))for(int i=0;i<limit(bag);i++){
-            if(bag==actor.getInventory()&&body.cargoSlot().test(i))continue;
+            if(!available(bag,i))continue;
             var s=bag.getItem(i);
-            if(!(boxes?AssemblyStation.full(s,id):same(s,item)))continue;
             for(var bin:bins){
                 if(rejected.contains(bin.key()))continue;
                 int to=spaceSlot(bin.c(),s);if(to<0)continue;
-                if(!close(actor,bin.p())){
+                if(!MachineAccess.close(actor,bin)){
                     destination=bin.key();
-                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p()).container(bin.p());
+                    approaching=BinBinding.capture(world,bin);
+                    walk=MachineAccess.approach(body,bin);
                     return null;
                 }
-                int n=move(bag,i,bin.c(),to,left);
+                int n=OperationLog.move(body,"machine.feed",bin.key(),bag,i,bin.c(),to,left);
                 if(n>0){delivered+=n;desk.log("machine.feed",progress());return null;}
             }
         }
-        int held=0;
-        for(var bag:PortableStorage.bags(actor)){var c=count(bag,item);held+=boxes?c.full():c.loose();}
-        if(held>0)return Receipt.partial("补充区容量不足或操作站位不可用",progress());
+        for(var bag:PortableStorage.bags(actor))for(int i=0;i<limit(bag);i++)
+            if(available(bag,i))return fail(failure!=null?failure:Receipt.blocked(bins.isEmpty()?"NO_REGISTERED_INPUT":"INPUT_CAPACITY_EXHAUSTED"));
         fetching=new MachineWithdraw(desk,body,zone.sources,id,boxes,left);
         return null;
     }
     public void cancel(){if(fetching!=null)fetching.cancel();if(walk!=null){walk.cancel();walk=null;}}
     public boolean allowsTransit(String dim){return fetching!=null&&fetching.allowsTransit(dim)||walk!=null&&walk.allowsTransit(dim);}
-    public Object progress(){return Map.of("machine",machine,"zone",zone.name,"item",id,"unit",boxes?"盒":"件","goal",goal,"delivered",delivered);}
+    public Object progress(){return Map.of("machine",machine,"zone",zone.name,"item",id,"unit",boxes?"盒":"件","stockCheck",Map.of("observed",observed,"minimum",zone.minimum,"target",requested==0?target:0,"shortfall",observed<0||requested>0?0:Math.max(0,target-observed)),"goal",goal,"delivered",delivered,"revision",revision,"rejected",Set.copyOf(rejected),"cause",failure==null?Map.of():failure);}
 }

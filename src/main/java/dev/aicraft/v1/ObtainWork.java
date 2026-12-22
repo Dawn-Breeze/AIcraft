@@ -60,12 +60,7 @@ final class ObtainWork implements Work {
     }
     private Map<String,Integer> deficits(){
         var missing=new LinkedHashMap<>(targets);
-        var inv=body.player().getInventory();
-        for(int i=0;i<36;i++){
-            var stack=inv.getItem(i);
-            if(!body.cargoSlot().test(i)&&CraftBatch.usable(stack))
-                missing.computeIfPresent(WorldAccess.item(stack),(k,n)->n<=stack.getCount()?null:n-stack.getCount());
-        }
+        CraftBatch.stock(body,true).forEach((id,n)->missing.computeIfPresent(id,(k,left)->left<=n?null:left-n));
         return missing;
     }
     @Override public Object progress(){

@@ -47,8 +47,9 @@ final class PlanningBudget {
         // A long job by itself is not a reason to switch inference profiles.
         // Review once per distinct stall. Movement and inventory churn do not renew this credit.
         String stall=revision+"/"+progress+"/"+Warehouse.get(goal,"replan","");
-        if(!first && (idle>=6||goal.has("replan")) && !stall.equals(Warehouse.get(state,"reviewedStall",""))
-                && (goal.has("replan") || turns-previousReview>=6)){
+        if(!first && !goal.has("lastError")&&!goal.has("planningWarning")
+                && (idle>=6||goal.has("replan")) && !stall.equals(Warehouse.get(state,"reviewedStall",""))
+                && turns-previousReview>=20){
             state.addProperty("reviewedStall",stall);
             state.addProperty("strategyReview",turns);
             return new Turn("reassess_goals",state);

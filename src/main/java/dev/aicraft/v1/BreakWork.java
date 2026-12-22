@@ -53,6 +53,11 @@ final class BreakWork implements Work {
     private float progress;
     private Predicate<BlockPos> guard;
     private boolean trackDropIds, wading;
+    private ControlledDescent descent;
+    BreakWork descending(ControlledDescent owner){
+        descent=java.util.Objects.requireNonNull(owner);
+        return stationaryWithGuard(owner::mayOpen);
+    }
     private final Map<UUID,String> observedDrops=new HashMap<>();
 
     BreakWork(RobotBody body, List<BlockPos> targets, String tool, String expected, HandInventory.Mining miningMode) {
@@ -83,12 +88,13 @@ final class BreakWork implements Work {
         while (cursor < targets.size()) {
             if (target == null && !begin(actor, world)) continue;
             var now = WorldAccess.state(world, target);
-            if(actor.onGround()&&(target.equals(actor.getOnPos())||target.equals(actor.blockPosition().below()))){
-                fail(actor,"STANDING_ON_TARGET",Map.of("alternative","world.excavate"));continue;
+            if(descent==null&&actor.onGround()&&(target.equals(actor.getOnPos())||target.equals(actor.blockPosition().below()))){
+                fail(actor,"STANDING_ON_TARGET",Map.of("alternative","world.descend"));continue;
             }
             if (now == null) { fail(actor, "TARGET_UNLOADED", null); continue; }
             if (now != before) { fail(actor, "TARGET_CHANGED", Map.of("now", now.toString())); continue; }
             if (guard!=null && !guard.test(target)) { fail(actor, "UNSAFE_EXCAVATION", null); continue; }
+            GuideFeed.mining(WorldAccess.dimension(world),target);
             if (navigate != null) {
                 var arrived = navigate.tick();
                 if (arrived == null) return null;

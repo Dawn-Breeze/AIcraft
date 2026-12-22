@@ -220,7 +220,7 @@ public final class RegressionMod implements ModInitializer {
                 if (!transferFixture && planning==null && live==null && !partner.taskSuggestions(false).isEmpty())
                     throw new IllegalStateException("UNEXPECTED_QUEUED_TASK");
                 if (actor == null) {
-                    if (naturalFixture && time() - started < 100 && WorldAccess.spawnPosition(owner) == null) return false;
+                    if (naturalFixture && time() - started < 100 && WorldAccess.spawnPosition(owner.level(),owner,owner.blockPosition(),true) == null) return false;
                     if (resumed) spawnActor();
                     else setup();
                     stepStarted = time();
@@ -292,7 +292,7 @@ public final class RegressionMod implements ModInitializer {
                         throw new IllegalStateException("REFERENCE_SPAWN_NOT_STANDABLE");
                     move(owner,Vec3.atBottomCenterOf(feet));
                 }
-                if (WorldAccess.spawnPosition(owner) == null) {
+                if (WorldAccess.spawnPosition(owner.level(),owner,owner.blockPosition(),true) == null) {
                     if (scene.has("naturalObserver")) throw new IllegalStateException("REFERENCE_SPAWN_NO_ROBOT_STANCE");
                     var surface = FreshWorldFixture.nearbySurface(owner);
                     if (surface == null) throw new IllegalStateException("NO_SAFE_NATURAL_SURFACE_NEAR_SPAWN");

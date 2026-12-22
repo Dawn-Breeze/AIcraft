@@ -16,6 +16,7 @@ final class GoalScheduler {
         g.addProperty("lastRootRequest",metric(g,"requests"));
         TaskPlan.count(g,"milestones",1);
         g.remove("recoveryCycles");
+        g.remove("completionBlock");
     }
     static long drift(JsonObject g){
         long at=g.has("lastRootRequest")?g.get("lastRootRequest").getAsLong():metric(g,"requests");
@@ -32,14 +33,15 @@ final class GoalScheduler {
     static void schedule(JsonObject goal,JsonObject reply,Tools tools){
         if(goal.has("action")||goal.has("uncertainWrite")||goal.has("transfer")||goal.has(TaskPlan.QUEUE)
                 ||goal.has(PENDING)||goal.has(ACTIVE)||goal.get("learning").getAsBoolean()
-                ||!Set.of("goals","planSummary","checkpoint").containsAll(reply.keySet()))
+                ||!Set.of("goals","planSummary","checkpoint","objective").containsAll(reply.keySet()))
             throw new IllegalArgumentException("FINISH_OR_RECONCILE_CURRENT_GOAL");
         var input=reply.getAsJsonArray("goals");
         if(input.isEmpty()||input.size()>8)throw new IllegalArgumentException("EXPECTED_1_TO_8_GOALS");
+        var names=new HashSet<String>();
         var sorted=new ArrayList<JsonObject>();
         for(var row:input){
             var spec=row.getAsJsonObject().deepCopy();
-            Tools.string(spec,"name",120);
+            if(!names.add(Tools.string(spec,"name",120)))throw new IllegalArgumentException("DUPLICATE_STAGE_NAME");
             if(!Set.of("name","priority","steps","until","fallback").containsAll(spec.keySet()))throw new IllegalArgumentException("GOAL_EXPECTS_NAME_PRIORITY_STEPS");
             String priority=Warehouse.get(spec,"priority","required");
             if(!PRIORITIES.contains(priority))throw new IllegalArgumentException("INVALID_GOAL_PRIORITY");
@@ -66,9 +68,34 @@ final class GoalScheduler {
         sorted.sort(Comparator.comparingInt(s->PRIORITIES.indexOf(s.get("priority").getAsString())));
         var pending=new JsonArray();sorted.forEach(pending::add);
         if(reply.has("checkpoint"))goal.addProperty("checkpoint",Tools.string(reply,"checkpoint",2000));
+        var unmet=goal.getAsJsonObject("unmetStages");
+        if(unmet==null)goal.add("unmetStages",unmet=new JsonObject());
+        for(var stage:sorted)if("required".equals(Warehouse.get(stage,"priority",""))){
+            var evidence=new JsonObject();
+            if(stage.has("until"))evidence.add("until",stage.get("until").deepCopy());
+            else DeliveryStage.describe(stage.getAsJsonArray("steps"),evidence);
+            String name=stage.get("name").getAsString();
+            // Never overwrite an existing condition or partially credited delivery by title.
+            if(unmet.has(name)&&!unmet.getAsJsonObject(name).isEmpty()){
+                if(!unmet.get(name).equals(evidence))stage.addProperty("preservePrior",true);
+            }else unmet.add(name,evidence);
+        }
         goal.add(PENDING,pending);
         goal.remove("unreadUpdate");goal.remove("lastError");
         TaskPlan.count(goal,"goalsAccepted",pending.size());
+    }
+    // Empty entries have no transferable proof. Once the plan is closed they
+    // cannot constrain a replacement plan in a long project. Keep all real claims.
+    static int retireClosedSteps(JsonObject goal){
+        if(open(goal)||goal.has(TaskPlan.QUEUE)||goal.has("action")||goal.has("uncertainWrite")
+                ||goal.has("transfer")||goal.has(DeliveryProof.FIELD)||!goal.has(ProjectPlan.FIELD)
+                ||!(goal.get("unmetStages") instanceof JsonObject stages))return 0;
+        int before=stages.size();
+        stages.entrySet().removeIf(e->e.getValue() instanceof JsonObject proof&&proof.isEmpty());
+        if(before>stages.size()&&!goal.has(TaskPlan.FIELD)&&goal.has("stageObjective"))
+            goal.addProperty("needsFinalScope",true);
+        if(stages.isEmpty())goal.remove("unmetStages");
+        return before-stages.size();
     }
     static boolean open(JsonObject goal){return goal.has(PENDING)||goal.has(ACTIVE);}
     private static boolean met(JsonObject stage,net.minecraft.server.level.ServerPlayer p){
@@ -139,6 +166,9 @@ final class GoalScheduler {
         entry.addProperty("state",state);entry.addProperty("code",code);
         if(!goal.has(TaskPlan.FIELD)&&state.equals("verified")&&"required".equals(Warehouse.get(entry,"priority",""))
                 &&entry.has("initialEffects")&&metric(goal,"effects")>entry.get("initialEffects").getAsLong())advanceRoot(goal);
+        if(state.equals("verified")&&!entry.has("preservePrior")&&"required".equals(Warehouse.get(entry,"priority",""))&&goal.has("unmetStages"))
+            goal.getAsJsonObject("unmetStages").remove(entry.get("name").getAsString());
+        if(goal.get("unmetStages") instanceof JsonObject remaining&&remaining.isEmpty())goal.remove("unmetStages");
         var outcomes=goal.getAsJsonArray(RESULTS);
         if(outcomes==null)goal.add(RESULTS,outcomes=new JsonArray());
         outcomes.add(entry);

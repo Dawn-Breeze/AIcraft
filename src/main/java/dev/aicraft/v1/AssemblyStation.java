@@ -20,9 +20,49 @@ final class AssemblyStation implements Work {
         String a="",b="",axis="X",direction="正序",stand="",table="",packStand="",box="",packing="机器人装盒";
         int slots=27,timeout=30;
         List<String> layout=new ArrayList<>();
-        List<Bin> lanes(ServerLevel w){
+        String laneOrder="",tablePose="",tableHit="",boxPose="",boxHit="",outputA="",outputB="";
+        List<String> laneEnds=new ArrayList<>();
+        List<Zone> inputZones(String dim){
+            var zones=new ArrayList<Zone>();
+            String[] keys=laneOrder.isEmpty()?new String[]{a}:laneOrder.split(";");
+            if(!laneOrder.isEmpty()&&(keys.length!=9||laneEnds.size()!=9))throw new IllegalArgumentException("九路档案不完整");
+            for(int i=0;i<keys.length;i++){
+                var z=new Zone();z.role="投料";z.name="合成站输入 "+(i+1);z.dimension=dim;z.a=keys[i];z.b=laneOrder.isEmpty()?b:laneEnds.get(i);zones.add(z);
+            }
+            return zones;
+        }
+        Zone outlet(String dim){
+            var z=new Zone();z.name="合成站示范出口";z.dimension=dim;z.a=outputA;z.b=outputB;z.role="装盒输出";z.mode="满盒";return z;
+        }
+        List<Bin> lanes(ServerLevel w){return lanes(w,false);}
+        List<Bin> lanes(ServerLevel w,boolean draft){
+            if(!laneOrder.isEmpty()){
+                var keys=laneOrder.split(";");
+                if(keys.length!=9)throw new IllegalArgumentException("示范必须有九路输入");
+                if(draft){
+                    laneEnds.clear();var seen=new HashSet<BlockPos>();
+                    for(var key:keys){
+                        var p=pos(key);if(!w.isLoaded(p))throw new IllegalArgumentException("输入未加载 "+key);
+                        var parts=SupplyScope.parts(w,p);
+                        if(!Collections.min(parts).equals(p)||!seen.add(p))throw new IllegalArgumentException("重复输入或双箱已变化 "+key);
+                        laneEnds.add(xyz(Collections.max(parts)));
+                    }
+                    var cells=new ArrayList<>(seen);laneEnds.forEach(v->cells.add(pos(v)));
+                    a=xyz(cells.stream().reduce(BlockPos::min).orElseThrow());b=xyz(cells.stream().reduce(BlockPos::max).orElseThrow());
+                }
+                var lanes=new ArrayList<Bin>();
+                for(var area:inputZones(WorldAccess.dimension(w))){
+                    area.validate(w.getServer());
+                    var bins=draft?stationDraft(w,area):scan(w,area,true);
+                    if(bins.size()!=1||!bins.getFirst().key().equals(area.a)
+                            ||!Collections.max(SupplyScope.parts(w,bins.getFirst().p())).equals(pos(area.b)))
+                        throw new IllegalArgumentException("输入结构已变化 "+area.a);
+                    lanes.add(bins.getFirst());
+                }
+                return lanes;
+            }
             var z=new Zone();z.name="合成站输入";z.a=a;z.b=b;z.dimension=WorldAccess.dimension(w);z.validate(w.getServer());
-            var list=scan(w,z,true);
+            var list=draft?stationDraft(w,z):scan(w,z,true);
             if(list.size()!=9)throw new IllegalArgumentException("需要恰好九个独立输入容器，识别到 "+list.size());
             var first=w.getBlockState(list.getFirst().p()).getBlock();
             for(var lane:list)if(lane.c() instanceof net.minecraft.world.entity.Entity||w.getBlockState(lane.p()).getBlock()!=first
@@ -31,8 +71,25 @@ final class AssemblyStation implements Work {
             if(direction.equals("逆序"))Collections.reverse(list);
             return list;
         }
+        static MachineRuntime.Pose pose(String encoded,String feet){
+            if(encoded.isBlank())throw new IllegalArgumentException("缺少精确交互姿态，请重新示范");
+            var pose=MachineRuntime.step(encoded+" | button 0 0 0").pose();
+            if(pose==null||!BlockPos.containing(pose.feet()).equals(pos(feet)))throw new IllegalArgumentException("站位与示范不符，请重新录制");
+            return pose;
+        }
         void validate(ServerLevel w){
-            layout=lanes(w).stream().map(b->b.key()+" / "+b.c().getContainerSize()).toList();
+            if(a.isBlank()||b.isBlank())throw new IllegalArgumentException("请先完成九路示范或填写两个输入角");
+            var selected=lanes(w,true);
+            if(!laneOrder.isEmpty()){
+                if(outputA.isBlank()||outputB.isBlank())throw new IllegalArgumentException("缺少成品出口");
+                var out=outlet(WorldAccess.dimension(w));out.validate(w.getServer());
+                var bins=stationDraft(w,out);
+                if(bins.size()!=1||selected.stream().anyMatch(v->v.p().equals(bins.getFirst().p()))
+                        ||!bins.getFirst().p().equals(out.min())||!Collections.max(SupplyScope.parts(w,bins.getFirst().p())).equals(out.max()))
+                    throw new IllegalArgumentException("请输入独立的一个成品出口，双箱请包含两半");
+                pose(tablePose,stand);if(packing.equals("机器人装盒"))pose(boxPose,packStand);
+            }
+            layout=selected.stream().map(b->b.key()+" / "+b.c().getContainerSize()).toList();
             if(slots<9||slots>36||timeout<1||timeout>3600)throw new IllegalArgumentException("需 9 至 36 个空槽，超时 1 至 3600 秒");
             pos(stand);pos(table);
             if(!w.getBlockState(pos(table)).is(Blocks.CRAFTING_TABLE))throw new IllegalArgumentException("工作台坐标无效");
@@ -118,6 +175,14 @@ final class AssemblyStation implements Work {
         sub=new Navigation(body,p,feet?Navigation.Mode.FEET:Navigation.Mode.TOUCH,null).traversalOnly();return false;
     }
     int output(){
+        if(!cfg.laneOrder.isEmpty()){
+            var outlet=cfg.outlet(WorldAccess.dimension(level));
+            var bins=scan(level,outlet,true);
+            if(bins.size()!=1||!bins.getFirst().p().equals(outlet.min())
+                    ||!Collections.max(SupplyScope.parts(level,bins.getFirst().p())).equals(outlet.max()))
+                throw new IllegalArgumentException("合成站出口已变化");
+            return count(bins.getFirst().c(),stack(job.output)).full();
+        }
         int n=0;var seen=new HashSet<String>();
         for(var z:areas)if(z.role.equals("装盒输出"))for(var b:scan(MachineFiles.level(d.server,z.dimension),z,true))
             if(seen.add(z.dimension+b.key()))n+=count(b.c(),stack(job.output)).full();
@@ -213,6 +278,19 @@ final class AssemblyStation implements Work {
         }
         throw new IllegalArgumentException("缺标准满盒 "+key+"，已投原料保留在原位");
     }
+    int aligning;
+    boolean position(String feet,String encoded,BlockPos target){
+        if(!near(pos(feet),true))return false;
+        if(encoded.isBlank()){face(target);return true;}
+        var pose=Config.pose(encoded,feet);
+        if(++aligning>100)throw new IllegalStateException("无法对齐示范站位 "+feet);
+        if(!pose.align(body))return false;
+        aligning=0;pose.aim(actor());
+        if(!(actor().pick(actor().blockInteractionRange(),1,false) instanceof BlockHitResult hit)
+                ||hit.getType()!=HitResult.Type.BLOCK||!hit.getBlockPos().equals(target))
+            throw new IllegalStateException("示范视线未命中目标 "+xyz(target));
+        return true;
+    }
     void face(BlockPos p){
         var v=Vec3.atCenterOf(p).subtract(actor().getEyePosition());
         actor().setYRot((float)Math.toDegrees(Math.atan2(-v.x,v.z)));
@@ -240,23 +318,29 @@ final class AssemblyStation implements Work {
                 }
                 case 1->{if(load())change(2);}
                 case 2->{
-                    if(!near(pos(cfg.stand),true))return null;
-                    if(!PortableStorage.tidy(actor(),cfg.slots,v->false))return stop("扩容后空槽不足 "+cfg.slots);
-                    var table=pos(cfg.table);face(table);
+                    if(!cfg.laneOrder.isEmpty()&&!started){
+                        if(!PortableStorage.tidy(actor(),cfg.slots,v->false))return stop("扩容后空槽不足 "+cfg.slots);
+                        preflight();if(!load()){change(1);return null;}
+                        for(String key:job.inputs)if(loose(actor().getInventory(),stack(key))>0)return stop("请先移走背包内同类散装原料 "+key);
+                        sub=d.machines.operation(id,"start",task,false,plan);started=true;return null;
+                    }
+                    if(!position(cfg.stand,cfg.tablePose,pos(cfg.table)))return null;
+                    if(!started&&!PortableStorage.tidy(actor(),cfg.slots,v->false))return stop("扩容后空槽不足 "+cfg.slots);
+                    var table=pos(cfg.table);
                     if(!close(actor(),table)||!level.getBlockState(table).is(Blocks.CRAFTING_TABLE))return stop("站位无法使用工作台");
-                    preflight();if(!load()){change(1);return null;}
-                    for(String key:job.inputs)if(loose(actor().getInventory(),stack(key))>0)return stop("请先移走背包内同类散装原料 "+key);
+                    if(!started){preflight();if(!load()){change(1);return null;}}
+                    if(!started)for(String key:job.inputs)if(loose(actor().getInventory(),stack(key))>0)return stop("请先移走背包内同类散装原料 "+key);
                     var a=new JsonObject();a.addProperty("output",job.output);a.addProperty("recipe",job.recipe);
                     a.addProperty("delivery","drop");a.addProperty("pickup",true);a.addProperty("amount",job.units);
                     a.add("pos",AICraft.JSON.toJsonTree(WorldAccess.coords(table)));
                     craft=new CraftWork(body,a).station(job.inputs);
                     var open=craft.tick();if(open!=null)return stop(open.code());
-                    sub=d.machines.operation(id,"start",task,false,plan);started=true;change(3);
+                    if(!started){sub=d.machines.operation(id,"start",task,false,plan);started=true;}change(3);
                 }
                 case 3->{
                     if(!d.machines.ownsRun(id,task))return stop("合成站运行状态已变化");
                     if(!actor().blockPosition().equals(pos(cfg.stand)))return stop("偏离喷射站位");
-                    face(pos(cfg.table));
+                    if(cfg.tablePose.isEmpty())face(pos(cfg.table));else Config.pose(cfg.tablePose,cfg.stand).aim(actor());
                     var r=craft.tick();if(r==null)return null;
                     craft.cancel();
                     if(!r.state().equals("verified"))failure="断料或合成中断 "+r.code();
@@ -265,10 +349,11 @@ final class AssemblyStation implements Work {
                 case 4->{started=false;if(!failure.isEmpty())return stop(failure);change(cfg.packing.equals("机器人装盒")?5:6);}
                 case 5->{
                     if(!near(pos(cfg.packStand),true)){deadline=time()+cfg.timeout*20;return null;}
-                    var item=stack(job.output);var box=pos(cfg.box);face(box);
+                    var item=stack(job.output);var box=pos(cfg.box);
                     if(!close(actor(),box))return stop("装盒位置超出交互距离");
                     for(var e:level.getEntitiesOfClass(ItemEntity.class,actor().getBoundingBox().inflate(1,.6,1),e->!Discard.marked(e)&&same(e.getItem(),item)&&!e.hasPickUpDelay()))e.playerTouch(actor());
                     if(level.getBlockState(box).getBlock() instanceof ShulkerBoxBlock){
+                        if(!position(cfg.packStand,cfg.boxPose,box))return null;
                         var c=at(level,box);
                         if(c==null||!safe(c))return stop("装盒目标不可用");
                         for(int i=0;i<c.getContainerSize();i++)if(!c.getItem(i).isEmpty()&&!same(c.getItem(i),item))return stop("装盒位混入异物");
@@ -292,5 +377,6 @@ final class AssemblyStation implements Work {
         if(sub!=null){sub.cancel();sub=null;}
         if(craft!=null){craft.cancel();craft=null;}
         if(started){d.machines.cancelTask(task);started=false;}
+        if(body.online())actor().setShiftKeyDown(false);
     }
 }

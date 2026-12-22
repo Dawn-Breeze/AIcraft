@@ -134,10 +134,27 @@ final class Warehouse {
             &&!(be instanceof net.minecraft.world.entity.vehicle.ContainerEntity v&&v.getContainerLootTable()!=null);
     }
     record Bin(BlockPos p,Container c,String key){}
+    // CompoundContainer wrappers are rebuilt on every scan. Pin the actual halves.
+    record BinBinding(String key,BlockPos pos,List<?> parts){
+        static BinBinding capture(ServerLevel world,Bin bin){
+            return new BinBinding(bin.key(),bin.p(),bin.c() instanceof Entity entity?List.of(entity)
+                    :SupplyScope.parts(world,bin.p()).stream().map(world::getBlockEntity).toList());
+        }
+        boolean present(ServerLevel world,List<Bin> bins){
+            return bins.stream().anyMatch(bin->key.equals(bin.key())&&equals(capture(world,bin)));
+        }
+    }
+    static boolean fullyLoaded(ServerLevel world,Zone zone){
+        var a=zone.min();var b=zone.max();
+        for(int x=a.getX()>>4;x<=b.getX()>>4;x++)for(int z=a.getZ()>>4;z<=b.getZ()>>4;z++)
+            if(world.getChunkSource().getChunkNow(x,z)==null)return false;
+        return true;
+    }
     static List<Bin> scan(ServerLevel level,Zone z,boolean require){
         return scan(level,z,require,false);
     }
     // Only the owner's explicit classification request can read a draft. Never publish draft access.
+    static List<Bin> stationDraft(ServerLevel level,Zone z){return scan(level,z,true,true);}
     private static List<Bin> scan(ServerLevel level,Zone z,boolean require,boolean draft){
         var out=new ArrayList<Bin>();var seen=new HashSet<BlockPos>();var a=z.min();var b=z.max();
         if(level==null)throw new IllegalArgumentException("维度不可用");

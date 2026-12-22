@@ -19,7 +19,7 @@ abstract class RecordedInteractions {
     @Inject(method="useItemOn",at=@At("RETURN"))
     private void aicraft$used(ServerPlayer actor,Level world,ItemStack held,InteractionHand hand,
             BlockHitResult hit,CallbackInfoReturnable<InteractionResult> cir){
-        if(cir.getReturnValue().consumesAction())MachineRecording.used(actor,hit.getBlockPos(),hit.getDirection());
+        if(cir.getReturnValue().consumesAction())MachineRecording.used(actor,hit);
     }
 
     @Inject(method="handleBlockBreakAction",at=@At("HEAD"),cancellable=true)

@@ -142,6 +142,13 @@ final class PlayerUse implements Work {
             return Receipt.blocked("UNSAFE_FLUID_DISTANCE",facts);
         if(!take&&w.getBlockState(clicked).getBlock() instanceof LiquidBlockContainer)
             return Receipt.blocked("AMBIGUOUS_FLUID_DESTINATION",facts);
+        if(!take&&item.equals("minecraft:water_bucket")&&w.environmentAttributes().getValue(
+                net.minecraft.world.attribute.EnvironmentAttributes.WATER_EVAPORATES,changed)){
+            facts.put("dimension",WorldAccess.dimension(w));
+            facts.put("consumed",false);
+            facts.put("constraint","此处放水会蒸发，改换环境或方案，禁止反复补桶重试。");
+            return Receipt.blocked("WATER_EVAPORATES",facts);
+        }
         var before=Progress.inventory(actor);
         int slot=usedHand==InteractionHand.MAIN_HAND?HandInventory.find(actor,body.cargoSlot(),
                 s->CraftBatch.usable(s)&&item.equals(WorldAccess.item(s))):-1;
@@ -160,6 +167,8 @@ final class PlayerUse implements Work {
             if(!used.consumesAction()&&delta.isEmpty())return Receipt.blocked("ITEM_USE_REFUSED",facts);
             boolean result=take?delta.values().stream().anyMatch(n->n>0):delta.getOrDefault("minecraft:bucket",0)>0;
             if(result&&delta.getOrDefault(item,0)<0&&(take||!w.getFluidState(changed).isEmpty()))return Receipt.verified(facts);
+            facts.put("consumed",delta.getOrDefault(item,0)<0);
+            facts.put("review","先核对受影响位置和库存，可能已发生转换，禁止直接重发。");
             return Receipt.partial("EFFECT_UNCONFIRMED",facts);
         }
     }

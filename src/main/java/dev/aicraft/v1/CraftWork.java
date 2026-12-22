@@ -38,7 +38,18 @@ public final class CraftWork implements Work {
     CraftWork exactInputs(List<String> items) { exactInputs=List.copyOf(items); return this; }
     private AbstractCraftingMenu menu;
     private ItemEntity accepting;
-    private int waiting, crafted, kept, dropped, pickedUp;
+    private int waiting, crafted, kept, dropped, pickedUp, inPack, inPocket;
+    private final Map<Integer,Integer> inputSlots=new LinkedHashMap<>();
+    int stored(){return kept;}
+    int crafted(){return crafted;}
+    private Map<String,Integer> locations(ItemStack outputStack){
+        var slots=new LinkedHashMap<String,Integer>();
+        for(var bag:PortableStorage.bags(actor))for(int i=0;i<ProjectStock.limit(bag);i++){
+            var s=bag.getItem(i);
+            if(ItemStack.isSameItemSameComponents(outputStack,s))slots.put(PortableStorage.scope(bag)+"/"+i,s.getCount());
+        }
+        return slots;
+    }
     private boolean ownsMenu;
     private boolean ownsGrid;
 
@@ -205,6 +216,7 @@ public final class CraftWork implements Work {
                 if (!stock.canCraft(choice.recipe,null)) return station?stationIdle<300?null:stop("MATERIAL_FEED_EXHAUSTED"):waiting++<waitLimit ? null : stop("MATERIAL_FEED_EXHAUSTED");
             }
             waiting=0;
+            inputSlots.clear();
             if (exactInputs==null) menu.handlePlacement(false,false,choice.holder,world,actor.getInventory());
             else if (!placeExact()) return stop("BATCH_INGREDIENT_CHANGED");
             var result=menu.getResultSlot();
@@ -216,23 +228,59 @@ public final class CraftWork implements Work {
             if (!choice.recipe.matches(input,world) || !ItemStack.matches(choice.recipe.assemble(input),stack))
                 return stop("RECIPE_CHANGED");
             if (!roomFor(stack,choice.recipe.getRemainingItems(input))) return stop("INVENTORY_FULL");
+            var ingredients=grid.stream().map(s->ItemFacts.stack(world,s)).toList();
+            if(body.operations!=null&&(!station||crafted==0))body.operations.intent(station?"craft.station":"craft",Map.of(
+                    "item",output,"count",stack.getCount(),"ingredients",ingredients,"delivery",delivery,
+                    "held",locations(stack)));
             menu.clicked(result.index,0,ContainerInput.PICKUP,actor);
             var cursor=menu.getCarried();
-            if (!ItemStack.matches(stack,cursor)) return stop("RESULT_TAKE_UNCONFIRMED");
+            if (!ItemStack.matches(stack,cursor)) return stop("EFFECT_UNCONFIRMED");
             crafted+=cursor.getCount();
+            var detail=new LinkedHashMap<String,Object>();
+            detail.put("stack",ItemFacts.stack(world,stack));
+            detail.put("ingredients",ingredients);
+            detail.put("sourceSlots",inputSlots);
+            detail.put("recipe",choice.holder.id().identifier().toString());
+            detail.put("delivery",delivery);
             if (delivery.equals("drop")) {
                 var emitted=actor.drop(cursor.copy(),false,Prediction.SERVER_ONLY);
-                if (emitted==null) return stop("DROP_FAILED");
+                if (emitted==null) {
+                    detail.put("unconfirmed",stack.getCount());
+                    if(body.operations!=null)body.operations.crafted(output,stack.getCount(),detail);
+                    return stop("DROP_FAILED");
+                }
+                detail.put("entity",emitted.getStringUUID());
+                if(body.operations!=null){
+                    if(station)body.operations.stationDrop(choice.holder.id().identifier().toString(),output,stack.getCount(),
+                            inputSlots,ingredients,emitted.getStringUUID());
+                    else body.operations.crafted(output,stack.getCount(),detail);
+                }
                 dropped+=cursor.getCount();
                 menu.setCarried(ItemStack.EMPTY);
             } else {
                 int n=cursor.getCount();
+                var before=locations(stack);
                 actor.getInventory().add(cursor);
                 if (!cursor.isEmpty()) {
                     var portable=PortableStorage.of(actor.getInventory());
                     if (portable!=null) portable.storeOverflow(actor,cursor);
                 }
-                kept+=n-cursor.getCount();
+                var delta=locations(stack);
+                before.forEach((slot,count)->delta.merge(slot,-count,Integer::sum));
+                delta.values().removeIf(v->v==0);
+                int confirmed=delta.values().stream().mapToInt(Integer::intValue).sum();
+                detail.put("destinationSlots",delta);
+                detail.put("stored",confirmed);
+                detail.put("unconfirmed",Math.max(0,n-confirmed));
+                if(confirmed!=n-cursor.getCount()||delta.values().stream().anyMatch(v->v<0)){
+                    if(body.operations!=null)body.operations.record("craft.unconfirmed",detail);
+                    return stop("EFFECT_UNCONFIRMED");
+                }
+                if(body.operations!=null)body.operations.crafted(output,n,detail);
+                kept+=confirmed;
+                int main=delta.entrySet().stream().filter(e->e.getKey().startsWith("pack/")).mapToInt(Map.Entry::getValue).sum();
+                inPack+=main;
+                inPocket+=confirmed-main;
                 if (!cursor.isEmpty()) return stop("INVENTORY_FULL");
                 menu.setCarried(ItemStack.EMPTY);
             }
@@ -258,9 +306,10 @@ public final class CraftWork implements Work {
             String item=exactInputs.get(index);
             var dest=grid.get(i/width*menu.getGridWidth()+i%width);
             var source=menu.slots.stream().filter(s->s.container==actor.getInventory() && s.getContainerSlot()<36
-                    && CraftBatch.usable(s.getItem()) && item.equals(WorldAccess.item(s.getItem()))
+                    && !body.cargoSlot().test(s.getContainerSlot()) && CraftBatch.usable(s.getItem()) && item.equals(WorldAccess.item(s.getItem()))
                     && placement.ingredients().get(index).test(s.getItem()) && s.mayPickup(actor)).findFirst().orElse(null);
             if (source==null || !dest.mayPlace(source.getItem())) return false;
+            inputSlots.merge(source.getContainerSlot(),1,Integer::sum);
             menu.clicked(source.index,0,ContainerInput.PICKUP,actor);
             menu.clicked(dest.index,1,ContainerInput.PICKUP,actor);
             if (!menu.getCarried().isEmpty()) menu.clicked(source.index,0,ContainerInput.PICKUP,actor);
@@ -274,7 +323,7 @@ public final class CraftWork implements Work {
     }
     @Override public Object progress() {
         return Map.of("output",output,"requested",amount,"recipe",choice==null?"":choice.holder.id().identifier().toString(),
-                "crafted",crafted,"stored",kept,"ejected",dropped,"pickedUpIngredients",pickedUp,"idleTicks",waiting,"delivery",delivery);
+                "crafted",crafted,"stored",kept,"ejected",dropped,"pickedUpIngredients",pickedUp,"idleTicks",waiting,"delivery",delivery,"storage",Map.of("pack",inPack,"portable",inPocket,"unconfirmed",crafted-kept-dropped));
     }
     @Override public void cancel() {
         collectors.remove(actor,this);

@@ -222,6 +222,15 @@ final class LocalSurvival {
         return best;
     }
 
+    static int foodNutrition(ServerPlayer actor,java.util.function.IntPredicate cargo){
+        int total=0;
+        for(int slot=0;slot<36;slot++){
+            var stack=actor.getInventory().getItem(slot);
+            if(!cargo.test(slot)&&edible(stack))total+=stack.getCount()*stack.get(net.minecraft.core.component.DataComponents.FOOD).nutrition();
+        }
+        return total;
+    }
+
     private static int uses(ServerPlayer actor,net.minecraft.world.item.Item item) {
         return actor.getStats().getValue(Stats.ITEM_USED.get(item));
     }

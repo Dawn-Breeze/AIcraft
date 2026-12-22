@@ -26,7 +26,7 @@ final class TaskActivity {
     static int idle(JsonObject g){return g.has("idleRounds")?g.get("idleRounds").getAsInt():0;}
     static int backoff(JsonObject g){
         int idle=idle(g);
-        return idle<5 || g.has("unreadUpdate") || g.has("action") || g.has("uncertainWrite") ? 0 :
+        return idle<5 || g.has("unreadUpdate") ? 0 :
                 Math.min(600,20 << Math.min(5,(idle-5)/3));
     }
     static String key(String tool,JsonObject args){
@@ -34,6 +34,8 @@ final class TaskActivity {
         args.entrySet().forEach(e->sorted.put(e.getKey(),e.getValue()));
         if(tool.equals("resource.gather")){
             sorted.keySet().retainAll(Set.of("item","minY","maxY","chunkRadius","maxDig"));
+        }else if(tool.equals("world.fish")){
+            sorted.clear();
         }
         return tool+"/"+Integer.toHexString(sorted.hashCode());
     }
@@ -49,7 +51,8 @@ final class TaskActivity {
             if(age<0||age>(area?6000:360))continue;
             if(area){
                 if(!WorldAccess.dimension(actor.level()).equals(row.get("dimension").getAsString()) ||
-                        (args.has("center")?Tools.position(args,"center"):actor.blockPosition()).distSqr(Tools.position(row,row.has("center")?"center":"feet"))>16*16)continue;
+                        (args.has("center")?Tools.position(args,"center"):args.has("pos")?Tools.position(args,"pos"):actor.blockPosition())
+                        .distSqr(Tools.position(row,row.has("center")?"center":"feet"))>16*16)continue;
             }else if(row.get("state").getAsInt()!=state)continue;
             if(!row.get("effect").getAsBoolean())n++;
         }
@@ -71,8 +74,10 @@ final class TaskActivity {
         String k=key(name,args);
         blocks.remove(k);
         if(!Set.of("BATCH_PLAN_INCOMPLETE","SOURCE_UNAVAILABLE").contains(code))return;
-        if(!ev.has("shortages") && ev.get("lastResult") instanceof JsonObject last)ev=last;
-        if(!(ev.get("shortages") instanceof JsonObject missing)||missing.isEmpty())return;
+        if(!ev.has("shortages")&&!ev.has("deficits")&&ev.get("lastResult") instanceof JsonObject last)ev=last;
+        var missing=ev.get("shortages") instanceof JsonObject shortages?shortages:
+                ev.get("deficits") instanceof JsonObject deficits?deficits:null;
+        if(missing==null||missing.isEmpty())return;
         var row=new JsonObject();
         row.add("targets",args.get("targets").deepCopy());
         row.add("shortages",missing.deepCopy());
@@ -89,7 +94,7 @@ final class TaskActivity {
         if(goal.has("transfer")||goal.has("unreadUpdate")||goal.has("uncertainWrite")||
                 (goal.has(DeliveryProof.FIELD)&&tool.equals("inventory.inspect")))return;
         if(goal.get("lastUncertainWrite") instanceof JsonObject checked&&checked.has("checkedAt")
-                &&checked.has("localInspection")&&tool.equals(Warehouse.get(checked,"tool",""))
+                &&checked.has("localInspection")&&!checked.has("inventoryReview")&&tool.equals(Warehouse.get(checked,"tool",""))
                 &&WorldAccess.dimension(actor.level()).equals(Warehouse.get(checked,"dimension",""))
                 &&checked.get("args") instanceof JsonObject prior){
             long age=actor.level().getGameTime()-checked.get("checkedAt").getAsLong();
@@ -109,7 +114,7 @@ final class TaskActivity {
                 throw new IllegalArgumentException("MATERIALS_UNCHANGED "+shortage+" 先解决缺口、使用其他来源或切换阶段");
             blocks.remove(key(tool,args));
         }
-        boolean area=tool.equals("resource.gather");
+        boolean area=Set.of("resource.gather","world.fish").contains(tool);
         if((NEARBY.contains(tool)||area||craft(tool)||tool.equals("world.interact")||tool.equals("world.use_item")||tool.equals("world.fish")) &&
                 hits(goal,key(tool,args),actor,area,args)>=2)
             throw new IllegalArgumentException("UNCHANGED_CONTEXT "+tool+" 条件未变化，改用其他资源点、目标或方法。");
@@ -126,7 +131,7 @@ final class TaskActivity {
         var ev=source instanceof JsonObject e?e:new JsonObject();
         materialResult(g,name,call.getAsJsonObject("args"),ev,result.code(),p);
         boolean moved=!call.get("feetBefore").equals(call.get("feetAfter"));
-        boolean arrival=moved&&result.state().equals("verified")&&Set.of("world.goto","route.go","travel.go","route.back").contains(name);
+        boolean arrival=moved&&result.state().equals("verified")&&Set.of(RespawnDescent.TOOL,"world.descend","world.goto","route.go","travel.go","route.back").contains(name);
         boolean effect=arrival || explored || positive(ev,"excavated") || new JsonPrimitive(true).equals(ev.get("interactionConfirmed")) || positive(ev,"catchCount") || positive(ev,"collected") || positive(ev,"completedSteps") ||
                 positive(ev,"moved") || positive(ev,"delivered") ||
                 new JsonPrimitive(true).equals(ev.get("changed")) ||
@@ -154,11 +159,12 @@ final class TaskActivity {
         arr.add(AICraft.JSON.toJsonTree(Map.of("key",key(name,call.getAsJsonObject("args")),"tool",name,
                 "tick",p.level().getGameTime(),"state",state,"effect",effect,"code",result.code(),
                 "dimension",WorldAccess.dimension(p.level()),"feet",WorldAccess.coords(p.blockPosition()))));
-        if(name.equals("resource.gather")){
+        if(Set.of("resource.gather","world.fish").contains(name)){
             var args=call.getAsJsonObject("args");
-            arr.get(arr.size()-1).getAsJsonObject().add("center",args.has("center")?args.get("center"):AICraft.JSON.toJsonTree(WorldAccess.coords(p.blockPosition())));
+            arr.get(arr.size()-1).getAsJsonObject().add("center",args.has("center")?args.get("center"):
+                    name.equals("world.fish")&&args.has("pos")?args.get("pos"):AICraft.JSON.toJsonTree(WorldAccess.coords(p.blockPosition())));
         }
-        while(arr.size()>24)arr.remove(0);
+        while(arr.size()>64)arr.remove(0);
         TaskPlan.count(g,effect?"effects":"withoutEffect",1);
         if(effect){g.remove("idleRounds");g.remove("stalled");}
         else inactive(g);

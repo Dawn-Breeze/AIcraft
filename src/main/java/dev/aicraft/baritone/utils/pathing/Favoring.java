@@ -37,6 +37,16 @@ public final class Favoring {
         }
     }
 
+    public Favoring() {
+        favorings=new Long2DoubleOpenHashMap();
+        favorings.defaultReturnValue(1.0D);
+    }
+
+    public void penalize(int x,int y,int z,double multiplier) {
+        long hash=BetterBlockPos.longHash(x,y,z);
+        favorings.put(hash,Math.max(favorings.get(hash),multiplier));
+    }
+
     public boolean isEmpty() {
         return favorings.isEmpty();
     }

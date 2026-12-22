@@ -57,6 +57,15 @@ final class ProjectDesk {
         if(!pending.isEmpty())return "approval";
         return order.stage;
     }
+    boolean awaitingOwner(JsonObject last){
+        if(!pending.isEmpty()||running!=null&&running.supply.waiting)return true;
+        if(last==null||plan==null)return false;
+        var receipt=last.has("receipt")?last.getAsJsonObject("receipt"):last;
+        if("OWNER_CONFIRM_IN_MENU".equals(Warehouse.get(receipt,"code","")))return true;
+        // A previously loaded blueprint alone does not make a different task wait for approval.
+        return "materials".equals(stage())&&"supply.plan".equals(Warehouse.get(last,"tool",""))
+                &&last.get("args") instanceof JsonObject args&&args.has("operation");
+    }
     boolean valid(){return guard!=null&&guard.valid();}
     boolean protectedKey(String k){return PROTECTED.contains(shortId(k.split("#",2)[0]));}
     String buildMode(String key){
@@ -115,13 +124,13 @@ final class ProjectDesk {
         logistics=new RobotSupplies(root,this);
         tools.register("stock.query","按物品 ID 查询登记库存，区分实时出口和库存总量。含快照、待刷新或未读时需现场核实。","item","offset",
                 (robot,args)->Work.immediate(()->stock.query(itemId(Tools.string(args,"item",128)),args.has("offset")?Tools.integer(args.get("offset"),"offset",0,100):0)));
-        tools.register("machine.deposit","向指定机器的存入入口交付背包物品，按入口配置操作容器、矿车、按钮或投递。form=full_box 时 item 是盒内物品 ID，amount 按盒。","id zone item amount","form",
+        tools.register("machine.deposit","向指定机器的存入入口交付背包物品，按入口配置操作容器、矿车、按钮或投递。form=full_box 时 item 是盒内物品 ID，amount 按盒。普通物品可改传 items={物品ID:数量} 一次交付多种，统一触发。","id zone","item amount form items",
             (robot,args)->new MachineDeposit(this,robot,args));
         tools.register(FetchWork.TOOL,"本地取货并交付。amount 为总件数，boxes 是其中要求保持标准满盒的盒数。source 指定机器，否则存储优先。delivery=player 默认交入背包，keep 留在机器人，container 需 pos，machine 需 destination 机器和可选 zone，toss 仅限明确要求扔给玩家。loose=true 散装。","item amount","source prefer boxes loose delivery destination zone dimension pos",
             (robot,args)->new FetchWork(this,robot,args,tools.knowledge));
         tools.register("machine.withdraw","优先用此工具从登记的机器出口批量取货，禁止自行搜索内部容器。id 为机器名称或 ID，form=full_box 表示标准满盒，默认散货，amount 为盒数或件数。","id item amount","form",
             (robot,args)->new MachineWithdraw(this,robot,Tools.string(args,"id",80),tools.knowledge.itemId(Tools.string(args,"item",128)),"full_box".equals(Warehouse.get(args,"form","")),Tools.integer(args.get("amount"),"amount",1,100000)));
-        tools.register("machine.feed","优先使用背包，缺料时按配置顺序从登记出口取货，向指定机器区域投料或运行补充，zone 为区域名，按包装用件或满盒计，amount 省略时运行补充按目标值。","id zone item","amount",
+        tools.register("machine.feed","优先使用背包，缺料时按配置顺序从登记出口取货，向指定机器区域投料或运行补充，zone 为区域名，按包装用件或满盒计，amount 为明确追加量，target 为补至库存，普通补充二者均省略，自动补至登记目标。","id zone item","amount target",
                 (robot,args)->new MachineFeed(this,robot,args));
         tools.register("pack.unbundle","从机器人堆叠空盒拆出一只，需一个空槽。","","",(robot,args)->Work.immediate(()->
                 RobotSupplies.splitOne(robot.player())?Work.Receipt.verified("已拆出一个空盒"):Work.Receipt.blocked("没有堆叠空盒或背包已满")));
@@ -135,7 +144,7 @@ final class ProjectDesk {
                 (body,args)->Work.immediate(()->Work.Receipt.verified(summary(args))));
         tools.register("supply.status","查看当前工程进度、已交付和损耗。","","offset",
                 (body,args)->Work.immediate(()->Work.Receipt.verified(summary(args))));
-        tools.register("supply.plan","当前工程备货，或传 items 物品ID到数量映射建独立单。operation=prepare|print 时提交清单，等待玩家 F8 确认后规划。","","items offset operation",
+        tools.register("supply.plan","当前工程备货，或传 items 物品ID到数量映射建独立单。operation=prepare|print 时提交清单，等待玩家 T+C 确认后规划。","","items offset operation",
                 (body,args)->Work.immediate(()->{
                     if(args.has("items"))manual(args.getAsJsonObject("items"),body.player().level());
                     if(args.has("operation")){
@@ -146,13 +155,13 @@ final class ProjectDesk {
                         order.construct=operation.equals("print");order.stage="materials";save();
                         status="请打开工程确认备货清单";
                         alert("待确认");
-                        return Work.Receipt.partial("等待 F8 → 工程确认清单，本轮请结束规划",summary(args));
+                        return Work.Receipt.partial("等待 T+C → 工程确认清单，本轮请结束规划",summary(args));
                     }
                     return Work.Receipt.verified(summary(args));
                 }));
         for(String op:List.of("supply.prepare","schematic.print","schematic.verify")){
             String label=switch(op){case "supply.prepare"->"按已批准的清单独立备货";case "schematic.print"->"逐层精准打印已批准的投影";default->"只读复核当前投影与填充物";};
-            tools.register(op,label+"。执行和开机范围由玩家在 F8 工程界面一次确认。","","",(body,args)->create(body,op));
+            tools.register(op,label+"。执行和开机范围由玩家在 T+C 工程界面一次确认。","","",(body,args)->create(body,op));
         }
     }
     private Map<String,Object> summary(JsonObject args){
@@ -643,9 +652,9 @@ final class ProjectDesk {
         },server);
     }
     Work create(RobotBody body,String op){
-        if(plan==null||loading||analyzing||surveyAt>=0)throw new IllegalArgumentException("请在 F8 界面导入原理图或物料单");
+        if(plan==null||loading||analyzing||surveyAt>=0)throw new IllegalArgumentException("请在 T+C 界面导入原理图或物料单");
         if(!op.equals("schematic.verify")&&!permission.equals(op))
-            return Work.immediate(()->Work.Receipt.blocked("OWNER_CONFIRM_IN_F8",summary(new JsonObject())));
+            return Work.immediate(()->Work.Receipt.blocked("OWNER_CONFIRM_IN_MENU",summary(new JsonObject())));
         if(running!=null||!pending.isEmpty()&&op.equals("schematic.verify"))throw new IllegalArgumentException("已有工程正在运行或待确认");
         running=new ProjectWork(this,body,op);
         return running;

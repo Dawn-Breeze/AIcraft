@@ -60,6 +60,8 @@ final class RouteBook {
     private final ArrayList<Passage> passages=new ArrayList<>();
     private final Map<String,List<List<Integer>>> portalStands=new LinkedHashMap<>();
     private final List<MineEntrance> mineEntrances=new ArrayList<>();
+    private boolean dirty;
+    private int saveFailures,retryTicks;
 
     RouteBook(Path dir) {
         file=dir.resolve("routes-v1.json");
@@ -748,11 +750,30 @@ final class RouteBook {
             choices.add(new Edge(from,target.id(),"elytra",120+(int)(distance/1.25),false));
     }
     private void save() {
+        dirty=true;
+        if(retryTicks==0) writeSnapshot();
+    }
+
+    void retrySave() {
+        if(dirty && (retryTicks==0 || --retryTicks==0)) writeSnapshot();
+    }
+
+    void flushSave() {
+        if(dirty) writeSnapshot();
+    }
+
+    private void writeSnapshot() {
+        Path temp=null;
         try {
-            var temp=file.resolveSibling("routes-v1.pending");
+            temp=Files.createTempFile(file.getParent(),"routes-v1-",".pending");
             Files.writeString(temp,AICraft.JSON.toJson(new Saved(points,edges,lastTrip,trips,passages,portalStands,mineEntrances)));
             try { Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING); }
-        } catch(IOException e) { throw new IllegalStateException("ROUTE_SAVE_FAILED",e); }
+            dirty=false;saveFailures=retryTicks=0;
+        } catch(IOException e) {
+            if(temp!=null)try{Files.deleteIfExists(temp);}catch(IOException cleanup){e.addSuppressed(cleanup);}
+            retryTicks=Math.min(200,5 << Math.min(saveFailures++,6));
+            AICraft.LOG.warn("event=route_save_failed file={} retryTicks={}",file,retryTicks,e);
+        }
     }
 }

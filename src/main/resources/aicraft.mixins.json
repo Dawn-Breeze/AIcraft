@@ -1,6 +1,6 @@
 {
   "required": true,
   "package": "dev.aicraft.v1.mixin",
-  "mixins": ["BlockItemPlacement","PlayerPlacement","CraftingPickup","PortalArrival","StorageIdentity","WarehouseChange","PortableInventory","PortablePickup","HookState","FlightRocketState","FlightGravity","GatewayExit","GatewayPearlLanding","RecordedCommands","RecordedInteractions","FacilityTargets","FacilityHeads","OfferView","SampleDrop","SampleEntity","SampleTransfer"],
-  "client": ["CompanionSkin","CompanionName"]
+  "mixins": ["BlockItemPlacement","PlayerPlacement","CraftingPickup","PortalArrival","StorageIdentity","WarehouseChange","PortableInventory","PortablePickup","HookState","FlightRocketState","FlightGravity","GatewayExit","GatewayPearlLanding","RecordedCommands","RecordedInteractions","FacilityTargets","FacilityHeads","OfferView","SampleDrop","SampleEntity","SampleTransfer","StationCraft"],
+  "client": ["CompanionSkin","CompanionName","CompanionGuide","MenuInput"]
 }

@@ -1,6 +1,7 @@
 package dev.aicraft.v1;
 
 import com.google.gson.*;
+import dev.aicraft.v1.client.PanelTabs;
 import java.util.*;
 import java.util.function.*;
 import net.fabricmc.api.*;
@@ -18,9 +19,9 @@ import static dev.aicraft.v1.ProjectDesk.*;
 
 /** The active order drives the screen. All writes are validated by the integrated server. */
 @Environment(EnvType.CLIENT)
-public final class ProjectScreen extends Screen {
-    static final int BG=0xff0e1d26,CARD=0xff192e39,ALT=0xff152933,EDGE=0xff314955,WHITE=0xffeef7fb,
-            SUB=0xffa1b8c3,MINT=0xff89e7ca,AMBER=0xffffca79,RED=0xffffa991;
+public final class ProjectScreen extends Screen implements PanelSession.Panel {
+    static final int WHITE=0xffeeeeee,
+            SUB=0xffbbbbbb,MINT=0xffaaffaa,AMBER=0xffffff55,RED=0xffff7777;
     private record Label(int x,int y,int width,String text,int color){}
     private final List<Label> labels=new ArrayList<>();
     private final Screen parent;
@@ -30,9 +31,11 @@ public final class ProjectScreen extends Screen {
     private List<LivePlacements.Row> placements=List.of();
     private final Map<String,Integer> manual=new LinkedHashMap<>();
     private final List<Item> items=new ArrayList<>();
-    private String pane,selected="",search="",note="",amount="",error="",ask="",key="",previous="flow",stock="stock",reserve="0",batch="0",wait="120";
-    private int x,y,w,h,l,r,a,b,cw,page,pages,ticks,filter,sort,scroll;
+    private String pane,selected="",search="",note="",amount="",error="",key="",previous="flow",stock="stock",reserve="0",batch="0",wait="120";
+    private int l,r,a,b,cw,page,pages,ticks,filter,sort,scroll,capacity;
+    private boolean dragging;
     private boolean sending,edited;
+    private String preferencesBack;
     private String scopeBack="prefs",corners="",radius="";
     private BlockPos focus;
     private ProjectScreen(Screen parent,String pane){
@@ -46,11 +49,14 @@ public final class ProjectScreen extends Screen {
         mc.execute(()->{
             if(mc.player==null||mc.getSingleplayerServer()==null||mc.getSingleplayerServer().isPublished())return;
             var ui=new ProjectScreen(parent,start);
-            if(mc.hitResult instanceof BlockHitResult hit&&hit.getType()==HitResult.Type.BLOCK)ui.focus=hit.getBlockPos().immutable();
+            ui.updateFocus(mc);
             mc.gui.setScreen(ui);ui.send("refresh","",start);
         });
     }
     @Override public boolean isPauseScreen(){return false;}
+    void updateFocus(Minecraft mc){
+        focus=mc.hitResult instanceof BlockHitResult hit&&hit.getType()==HitResult.Type.BLOCK?hit.getBlockPos().immutable():null;
+    }
     @Override public void onClose(){back();}
     @Override public void tick(){
         super.tick();
@@ -60,7 +66,7 @@ public final class ProjectScreen extends Screen {
         if(sending)return;
         switch(pane){
             case "auto","home"->minecraft.gui.setScreen(parent);
-            case "prefs"->{if(parent instanceof ControlScreen&&view!=null&&view.hash().isEmpty())minecraft.gui.setScreen(parent);else show("home");}
+            case "prefs"->{if(preferencesBack==null)minecraft.gui.setScreen(parent);else show(preferencesBack);}
             case "starts","detail","notes","destination","log","build","progress"->show("flow");
             case "scope"->show(scopeBack);
             case "ports","defaults"->show("prefs");
@@ -71,7 +77,7 @@ public final class ProjectScreen extends Screen {
     }
     private void show(String next){
         if(pane.equals("flow")&&!next.equals("flow"))scroll=page;
-        pane=next;error="";ask="";page=next.equals("flow")?scroll:0;
+        pane=next;error="";page=next.equals("flow")?scroll:0;
         if(next.equals("choose"))listPlacements();
         if(next.equals("manual")||next.equals("defaults"))search="";
         rebuildWidgets();
@@ -108,7 +114,7 @@ public final class ProjectScreen extends Screen {
                 else desk.act(partner,player,op,value);
                 var result=desk.view(player);
                 mc.execute(()->{
-                    sending=false;if(mc.gui.screen()!=this)return;
+                    sending=false;if(mc.gui.screen()!=this&&!PanelSession.suspended(this))return;
                     boolean changed=view==null||!result.hash().equals(view.hash())||op.equals("reset")||op.equals("select")||op.equals("history")||op.equals("manual");
                     boolean stage=view==null||!view.stage().equals(result.stage());
                     view=result;order=AICraft.JSON.fromJson(result.order(),ProjectOrder.class);
@@ -116,7 +122,7 @@ public final class ProjectScreen extends Screen {
                     if(changed){search="";filter=sort=scroll=page=0;edited=false;}
                     if(op.equals("prepare")||op.equals("edit")&&value.contains("\"memo\""))edited=false;
                     if(!edited)note=order.memo;
-                    error="";ask="";
+                    error="";
                     String target=next.equals("auto")?(view.stage().equals("home")?"home":"flow"):next;
                     if(target.equals("flow")&&view.stage().equals("home"))target="home";
                     if(!pane.equals(target)){show(target);}
@@ -135,40 +141,18 @@ public final class ProjectScreen extends Screen {
     }
     private void edit(String op,String key,String value,String target){send("edit",editData(op,key,value),target);}
     private void confirm(String message,Runnable fn){
-        if(ask.equals(message)){ask="";fn.run();}else{ask=message;error=message+" · 再点一次确认";}
+        PanelSession.confirm(this,message,()->run(fn));
     }
     private void run(Runnable fn){
         if(sending)return;
         try{fn.run();}catch(RuntimeException e){error=e instanceof NumberFormatException?"请输入有效整数":String.valueOf(e.getMessage());}
     }
-    private final class Tile extends Button {
-        final String label;final int style;final ItemStack icon;
-        Tile(int x,int y,int width,String text,int style,ItemStack icon,Runnable fn){
-            super(x,y,width,18,Component.literal(text),button->run(fn),DEFAULT_NARRATION);
-            this.label=text;this.style=style;this.icon=icon;
-            if(font.width(text)>width-(icon==null?8:28))setTooltip(Tooltip.create(Component.literal(text)));
-        }
-        @Override protected void extractContents(GuiGraphicsExtractor g,int mx,int my,float dt){
-            int x=getX(),t=getY(),width=getWidth();
-            int ink=switch(style){case 1,5->MINT;case 2->RED;case 4->AMBER;case 6->SUB;default->WHITE;};
-            int bg=switch(style){case 1,5->0xff22554f;case 2->0xff492e35;case 4->0xff443929;case 3,6->ALT;default->CARD;};
-            boolean over=isHoveredOrFocused();
-            g.fill(x,t,x+width,t+18,over?0xff365562:bg);
-            if(style==5)g.fill(x,t,x+2,t+18,MINT);
-            if(style<3)g.fill(x,t+17,x+width,t+18,over?MINT:EDGE);
-            int pad=icon==null?4:24;
-            if(icon!=null)g.item(icon,x+4,t+1);
-            String line=font.plainSubstrByWidth(label,Math.max(1,width-pad-4));
-            int dx=style==3||style==5||icon!=null?pad:(width-font.width(line))/2;
-            g.text(font,line,x+dx,t+5,ink,false);
-        }
-    }
-    private void btn(int x,int y,int width,String text,int style,Runnable fn){
-        addRenderableWidget(new Tile(x,y,width,text,style,null,fn));
+    private PanelButton btn(int x,int y,int width,String text,int style,Runnable fn){
+        return addRenderableWidget(new PanelButton(x,y,width,18,text,style,null,()->run(fn)));
     }
     private void item(int top,int width,String id,String label,Runnable fn){
         var stack=BuiltInRegistries.ITEM.getValue(Identifier.parse(id)).getDefaultInstance();
-        addRenderableWidget(new Tile(l,top,width,label,3,stack,fn));
+        addRenderableWidget(new PanelButton(l,top,width,18,label,3,stack,()->run(fn)));
     }
     private void text(int x,int y,int width,String s,int c){labels.add(new Label(x,y,Math.max(1,width),s,c));}
     private void row(int top,String[] values,int hot,IntConsumer fn){
@@ -180,11 +164,11 @@ public final class ProjectScreen extends Screen {
     private void field(int x,int y,int width,String hint,String value,Consumer<String> update){
         var box=addRenderableWidget(new EditBox(font,x,y,width,17,Component.literal(hint)));
         box.setMaxLength(2000);box.setHint(Component.literal(hint));box.setValue(value);
-        box.setResponder(s->{ask="";error="";update.accept(s);});
+        box.setResponder(s->{error="";update.accept(s);});
     }
     private void page(int amount){page=Math.clamp(page+amount,0,pages-1);rebuildWidgets();}
     private void list(int start,int bottom,int count,BiConsumer<Integer,Integer> draw){
-        int size=Math.max(1,(bottom-start)/20);
+        int size=Math.max(1,(bottom-start)/20);capacity=size;
         pages=Math.max(1,count-size+1);page=Math.clamp(page,0,pages-1);
         for(int i=0;i<size&&page+i<count;i++)draw.accept(page+i,start+20*i);
     }
@@ -217,12 +201,13 @@ public final class ProjectScreen extends Screen {
     }
     @Override protected void init(){
         labels.clear();pages=1;
-        w=Math.min(642,width-12);h=Math.min(409,height-10);x=(width-w)/2;y=(height-h)/2;
-        l=x+9;r=x+w-9;cw=r-l;a=y+33;b=y+h-25;
-        btn(r-44,y+6,44,"返回",0,this::back);
+        l=12;cw=Math.min(520,width-36);r=l+cw;b=height-26;
+        a=34;
+        btn(width-54,5,44,"返回",0,this::back);
         if(view==null){banner("读取存档…");return;}
-        if(pane.equals("flow")||pane.equals("home"))btn(r-93,y+6,45,"偏好",0,()->{
+        if(pane.equals("flow")||pane.equals("home"))btn(width-103,5,45,"偏好",0,()->{
             if(view.busy()){error="暂停后可修改偏好";return;}
+            preferencesBack=pane;
             if(edited)send("edit",editData("memo","",note),"prefs");else show("prefs");
         });
         switch(pane){
@@ -248,28 +233,46 @@ public final class ProjectScreen extends Screen {
             case "history"->history();
             default->home();
         }
-        if(pages>1){
-            btn(l,b,24,"‹",0,()->page(-1));btn(l+66,b,24,"›",0,()->page(1));
-            text(l+26,b+5,40,(page+1)+" / "+pages,SUB);
+    }
+    private int thumb(){
+        return Math.max(12,(b-a)*capacity/Math.max(1,capacity+pages-1));
+    }
+    private void dragPage(double my){
+        int index=Math.clamp((int)Math.round((my-a-thumb()/2.0)*(pages-1)/Math.max(1,b-a-thumb())),0,pages-1);
+        if(index!=page)page(index-page);
+    }
+    @Override public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent e,boolean dbl){
+        if(e.button()==0&&pages>1&&e.x()>=width-20&&e.x()<width-10&&e.y()>=a&&e.y()<b){
+            dragging=true;dragPage(e.y());return true;
         }
+        return super.mouseClicked(e,dbl);
+    }
+    @Override public boolean mouseDragged(net.minecraft.client.input.MouseButtonEvent e,double dx,double dy){
+        if(dragging){dragPage(e.y());return true;}
+        return super.mouseDragged(e,dx,dy);
+    }
+    @Override public boolean mouseReleased(net.minecraft.client.input.MouseButtonEvent e){
+        dragging=false;return super.mouseReleased(e);
     }
     @Override public boolean mouseScrolled(double mx,double my,double hor,double amount){
         if(super.mouseScrolled(mx,my,hor,amount))return true;
-        if(amount==0||pages==1||mx<l||mx>r||my<a||my>b)return false;page(amount<0?1:-1);return true;
+        if(amount==0||pages==1||mx<l||mx>width-10||my<a||my>b)return false;
+        page(amount<0?1:-1);return true;
     }
     @Override public void extractBackground(GuiGraphicsExtractor g,int mx,int my,float dt){
-        g.fill(0,0,width,height,0xa0070e15);
-        g.fill(x+3,y+3,x+w+3,y+h+3,0x99000000);
-        g.fill(x,y,x+w,y+h,EDGE);g.fill(x+1,y+1,x+w-1,y+h-1,BG);
-        g.fill(x+1,y+1,x+w-1,y+29,CARD);g.fill(x,y,x+2,y+29,MINT);
-        g.fill(l,b-21,r,b-20,EDGE);
+        g.fill(0,0,width,height,0xb0000000);
     }
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float dt){
         super.extractRenderState(g,mx,my,dt);
-        g.text(font,"AICRAFT",l,y+11,MINT,false);
-        g.text(font,font.plainSubstrByWidth(title(),cw-151),l+51,y+11,WHITE,false);
+        String header=parent instanceof ControlScreen console?console.panelTitle():PanelTabs.MANAGEMENT;
+        g.text(font,font.plainSubstrByWidth(header+"  >  工程管理"+(pane.equals("home")||pane.equals("auto")?"":"  >  "+title()),width-130),20,10,0xffffffff,true);
+        if(pages>1){
+            int top=a+(b-a-thumb())*page/(pages-1);
+            g.fill(width-19,a,width-11,b,0x60aaaaaa);
+            g.fill(width-18,top,width-12,top+thumb(),0xffffffff);
+        }
         for(var line:labels)if(line.y()!=b-15||error.isEmpty())
-            g.text(font,font.plainSubstrByWidth(line.text(),line.width()),line.x(),line.y(),line.color(),false);
+            g.text(font,font.plainSubstrByWidth(line.text(),line.width()),line.x(),line.y(),line.color(),true);
         if(!error.isEmpty())g.text(font,font.plainSubstrByWidth(error,cw),l,b-15,AMBER,false);
     }
 
@@ -311,7 +314,7 @@ public final class ProjectScreen extends Screen {
     private void flow(){
         switch(view.stage()){
             case "loading","survey","planning"->{
-                banner(view.status());info(List.of("完成后会自动更新。可以关闭窗口，在右上角查看进度。"),a+26,b-22);
+                banner(view.status());info(List.of("完成后会自动更新。可在信息行中开启工程进度"),a+26,b-22);
                 if(view.stage().equals("planning"))main("取消规划",()->send("pause","","flow"));
             }
             case "materials"->materials();
@@ -504,7 +507,7 @@ public final class ProjectScreen extends Screen {
                     if(n<=0||n>100000000)throw new IllegalArgumentException("请输入 1 到 1 亿的数量");
                     manual.put(key,n);show("manual");
                 });
-                secondary("移除",()->{manual.remove(key);show("manual");});
+                secondary("移除",()->confirm("移除 "+key,()->{manual.remove(key);show("manual");}));
             }else{
                 text(l,a+30,86,"货源最低保留",SUB);field(l+91,a+25,cw-91,"件数",reserve,s->reserve=s);
                 text(l,a+52,86,"生产批量",SUB);field(l+91,a+47,cw-91,"件数",batch,s->batch=s);
@@ -562,7 +565,7 @@ public final class ProjectScreen extends Screen {
         row(a+83,new String[]{"投影选区加为允许区","投影选区加为禁用区"},-1,i->importAreas(i==0?"allow":"deny"));
         list(a+105,b-22,rules.areas.size(),(i,t)->{
             text(l,t+5,cw-50,rules.areas.get(i).label(),WHITE);
-            btn(r-46,t,46,"移除",2,()->confirm("移除此区域",()->send("scope","remove "+i,"scope")));
+            btn(r-46,t,46,"移除",2,()->confirm("移除此区域 · "+rules.areas.get(i).label(),()->send("scope","remove "+i,"scope")));
         });
         status(rules.mode.equals("areas")&&rules.areas.stream().noneMatch(z->!z.deny())?
                 "尚无允许区，所有外部货源均已禁用":"存档生效 · 禁用区优先 · 工地交付箱单独设置");
@@ -583,7 +586,7 @@ public final class ProjectScreen extends Screen {
             btn(l+cw/2,a+45,cw/2,"批量登记投影选区",0,this::importPorts);
             list(a+68,b-22,view.ports().size(),(i,t)->{
                 text(l,t+5,cw-50,view.ports().get(i),WHITE);
-                btn(r-46,t,46,"移除",2,()->confirm("移除此位置",()->send("remove",""+i,"ports")));
+                btn(r-46,t,46,"移除",2,()->confirm("移除此位置 · "+view.ports().get(i),()->send("remove",""+i,"ports")));
             });
             status("满盒口按盒保留，其他货源按件保留。工地箱用于交付。");
             return;

@@ -24,6 +24,8 @@ final class MachineWithdraw implements Work {
     private final Set<String> unreachable=new HashSet<>();
     private String walkingTo="";
     Work walk;
+    BinBinding approaching,refillTarget;
+    Receipt failure;
     interface Collector { void receive(int slot,int count); }
     Collector collector;
     boolean immediate;
@@ -49,7 +51,7 @@ final class MachineWithdraw implements Work {
                 sources.add(new Source(key,z,d.machines.revision(key)));
         }
     }
-    void next(){at++;waitTicks=0;unreachable.clear();walkingTo="";}
+    void next(){approaching=refillTarget=null;at++;waitTicks=0;unreachable.clear();walkingTo="";}
     public Receipt tick(){
         if(at<sources.size()&&desk.machines.revision(sources.get(at).machine)!=sources.get(at).revision){
             cancel();return Receipt.blocked("货源已删除或更新",progress());
@@ -57,14 +59,16 @@ final class MachineWithdraw implements Work {
         if(refillRun!=null){
             var r=refillRun.tick();if(r==null)return null;
             refillRun.cancel();refillRun=null;
-            if(!r.state().equals("verified")){lastFailure=r.code();refillKey=null;next();return null;}
+            if(!r.state().equals("verified")){failure=r;lastFailure=r.code();refillKey=null;next();return null;}
             if(refillSlot<0)return Receipt.partial("未找到待拆满盒，请核查背包",progress());
         }
         if(taken>=amount)return Receipt.verified(progress());
         if(walk!=null){
             var r=walk.tick();if(r==null)return null;cancel();
             if(!r.state().equals("verified")){
-                lastFailure=r.code();desk.machines.trace("withdraw.unreachable",Map.of("result",r,"progress",progress()));
+                approaching=null;failure=r;lastFailure=r.code();
+                if(lastFailure.startsWith("ENTITY_"))return taken>0?Receipt.partial(lastFailure,progress()):Receipt.blocked(lastFailure,progress());
+                desk.machines.trace("withdraw.unreachable",Map.of("result",r,"progress",progress()));
                 if(refillKey!=null)return Receipt.partial("待拆满盒保留在背包，无法抵达指定散货位",progress());
                 if(walkingTo.isEmpty())next();else unreachable.add(walkingTo);
             }
@@ -81,13 +85,17 @@ final class MachineWithdraw implements Work {
             return null;
         }
         if(waitTicks>0&&++waitTicks%20!=0)return null;
+        if(!fullyLoaded(world,z))lastFailure="MACHINE_ZONE_UNLOADED";
         var bins=scan(world,z,false);
+        if(approaching!=null&&!approaching.present(world,bins))
+            return taken>0?Receipt.partial("MACHINE_CONTAINER_CHANGED",progress()):Receipt.blocked("MACHINE_CONTAINER_CHANGED",progress());
+        approaching=null;
         bins.sort(Comparator.comparingDouble(bin->bin.p().distSqr(actor.blockPosition())));
         // Prefer standing still even when a different bin has a nearer centre.
-        bins.sort(Comparator.comparing(bin->bin.p().distSqr(actor.blockPosition())>64||!close(actor,bin.p())));
+        bins.sort(Comparator.comparing(bin->bin.p().distSqr(actor.blockPosition())>64||!MachineAccess.close(actor,bin)));
         if(refillKey!=null){
             var selected=bins.stream().filter(bin->bin.key().equals(refillKey)&&id.equals(z.mapping.get(bin.key()))).findFirst().orElse(null);
-            if(selected==null||!selected.c().isEmpty()||actor.getInventory().getItem(refillSlot)!=refillBox||body.cargoSlot().test(refillSlot))return Receipt.partial("散货位已变化，保留满盒",progress());
+            if(selected==null||!refillTarget.present(world,bins)||!selected.c().isEmpty()||actor.getInventory().getItem(refillSlot)!=refillBox||body.cargoSlot().test(refillSlot))return Receipt.partial("散货位已变化，保留满盒",progress());
             if(!close(actor,selected.p())){walk=MachineAccess.approach(body,selected.p()).container(selected.p());return null;}
             if(!ProjectStock.refill(actor.getInventory(),refillSlot,selected.c(),item))return Receipt.partial("散货区无法整盒补充，保留满盒",progress());
             desk.log("bulk.refill",Map.of("item",id,"destination",refillKey));refillKey=null;refillSlot=-1;refillBox=null;return null;
@@ -106,24 +114,24 @@ final class MachineWithdraw implements Work {
                 var s=c.getItem(i);
                 boolean plainEmpty=BoxedItems.shulker(item)&&s.is(item.getItem())&&RobotSupplies.empty(s)&&!PortableStorage.reserved(s);
                 if(!(boxes?AssemblyStation.full(s,id):same(s,item)||plainEmpty)||!z.accepts(s))continue;
-                if(bin.c() instanceof net.minecraft.world.entity.Entity entity
-                    ? !actor.isWithinEntityInteractionRange(entity,0)||!MachineAccess.stance(world,actor.blockPosition(),bin.p())
-                    : !close(actor,bin.p())){
+                if(!MachineAccess.close(actor,bin)){
                     walkingTo=bin.key();
-                    walk=bin.c() instanceof net.minecraft.world.entity.Entity?new Navigation(body,bin.p(),Navigation.Mode.NEAR,null).traversalOnly():MachineAccess.approach(body,bin.p()).container(bin.p());
+                    approaching=BinBinding.capture(world,bin);
+                    walk=MachineAccess.approach(body,bin);
                     return null;
                 }
                 for(var bag:PortableStorage.bags(actor)){
                     if(collector!=null&&bag!=actor.getInventory())continue;
                     int slot=destination(bag,s);
                     if(slot<0||bag==actor.getInventory()&&body.cargoSlot().test(slot))continue;
-                    int n=move(c,i,bag,slot,amount-taken);
+                    int n=OperationLog.move(body,"machine.withdraw",bin.key(),c,i,bag,slot,amount-taken);
                     if(n>0){actualSource=src.machine;if(collector!=null)collector.receive(slot,n);taken+=n;waitTicks=0;desk.log("machine.withdraw",progress());return null;}
                 }
                 return taken>0?Receipt.partial("本趟背包已满",progress()):Receipt.blocked("没有空余背包空间",progress());
             }
         }
         if(empty!=null&&actor.getInventory().getFreeSlot()>=0&&attempted.add(src.machine+"/"+empty.key()+"/"+taken)){
+            refillTarget=BinBinding.capture(world,empty);
             refillKey=empty.key();refillRun=new MachineWithdraw(desk,body,src.machine,id,true,1);
             refillRun.collector=(slot,n)->{refillSlot=slot;refillBox=body.player().getInventory().getItem(slot);};
             refillRun.immediate=immediate;return null;
@@ -131,7 +139,7 @@ final class MachineWithdraw implements Work {
         if(unreachable.isEmpty()&&(!immediate||taken>0||z.mapping.containsValue(id))&&(!boxes&&z.role.equals("自动换盒")&&z.mapping.containsValue(id)||z.bulk())&&waitTicks<z.wait*20){if(waitTicks==0){desk.machines.trace("withdraw.wait",progress());waitTicks=1;}return null;}
         next();return null;
     }
-    public Object progress(){return Map.of("item",id,"unit",boxes?"盒":"件","target",amount,"taken",taken,"source",at<sources.size()?sources.get(at).z.name:"");}
+    public Object progress(){return Map.of("item",id,"unit",boxes?"盒":"件","target",amount,"taken",taken,"cause",failure==null?Map.of():failure,"source",at<sources.size()?sources.get(at).z.name:"");}
     public void cancel(){if(refillRun!=null)refillRun.cancel();if(walk!=null){walk.cancel();walk=null;}}
     public boolean allowsTransit(String dim){return refillRun!=null&&refillRun.allowsTransit(dim)||walk!=null&&walk.allowsTransit(dim);}
 }

@@ -350,6 +350,7 @@ final class PrecisionElytra implements Work {
 
     @Override public void cancel() {
         if (groundApproach!=null) groundApproach.cancel();
+        if (flightGear && body.player()==actor) body.handoff(null,"PRECISION_INTERRUPTED");
         if (chunks!=null) chunks.release();
         releaseGear();
         body.stop();

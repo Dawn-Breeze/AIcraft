@@ -28,7 +28,7 @@ final class CraftBatch implements Work {
     CraftBatch(RobotBody body,BatchRecipes.Step step,int keepTables){
         this.body=body;actor=body.player();world=actor.level();
         table=nearbyTable(actor);fixed=step;reservedTables=keepTables;
-        targets.put(step.output(),stock().getOrDefault(step.output(),0)+step.count());
+        targets.put(step.output(),held().getOrDefault(step.output(),0)+step.count());
     }
     private BlockPos table, pad;
     private boolean placeTable, started, changed;
@@ -68,12 +68,24 @@ final class CraftBatch implements Work {
                 && ItemStack.isSameItemSameComponents(stack,stack.getItem().getDefaultInstance());
     }
 
-    private Map<String,Integer> stock() {
+    private final Map<String,Integer> produced=new LinkedHashMap<>();
+    private final List<Object> children=new ArrayList<>();
+    // Only the pack supplies the live crafting grid. Bound shulkers also satisfy final holdings.
+    static Map<String,Integer> stock(RobotBody body,boolean portable){
+        var actor=body.player();
         var result=new HashMap<String,Integer>();
-        for (var stack:actor.getInventory().getNonEquipmentItems())
-            if (usable(stack)) result.merge(WorldAccess.item(stack),stack.getCount(),Integer::sum);
+        var inv=actor.getInventory();
+        for(int i=0;i<36;i++){
+            var s=inv.getItem(i);
+            if(!body.cargoSlot().test(i)&&usable(s))result.merge(WorldAccess.item(s),s.getCount(),Integer::sum);
+        }
+        var ext=PortableStorage.of(inv);
+        if(portable&&ext!=null)ext.addCarried(actor,result,CraftBatch::usable);
         return result;
     }
+    private Map<String,Integer> stock(){return stock(body,false);}
+    private boolean packOnly;
+    private Map<String,Integer> held(){return stock(body,!packOnly);}
 
     static BlockPos nearbyTable(ServerPlayer actor) {
         var world=actor.level();
@@ -104,8 +116,15 @@ final class CraftBatch implements Work {
 
     private Receipt prepare() {
         started=true;
-        var initial=stock();if(initialCounts==null)initialCounts=Map.copyOf(initial);
-        if (deficits(initial).isEmpty()) return Receipt.verified(progress());
+        var initial=stock();
+        var carried=held();
+        if(initialCounts==null)initialCounts=Map.copyOf(carried);
+        if (deficits(carried).isEmpty()) return Receipt.verified(progress());
+        var packTargets=new LinkedHashMap<String,Integer>();
+        targets.forEach((id,n)->{
+            int inBox=carried.getOrDefault(id,0)-initial.getOrDefault(id,0);
+            if(n>inBox)packTargets.put(id,n-inBox);
+        });
         if(fixed!=null){
             if(fixed.table()&&table==null){
                 if(initial.getOrDefault(TABLE,0)<=reservedTables+Collections.frequency(fixed.inputs(),TABLE)*fixed.runs())
@@ -120,7 +139,7 @@ final class CraftBatch implements Work {
             return null;
         }
         var planner=new BatchRecipes(actor);
-        var plan=planner.plan(initial,targets);
+        var plan=planner.plan(initial,packTargets);
         if (planner.missing()!=null) { missing=planner.missing(); shortages=planner.shortages; return stop("BATCH_PLAN_INCOMPLETE"); }
         if (plan.stream().anyMatch(BatchRecipes.Step::table)) {
             if (table==null) {
@@ -129,7 +148,7 @@ final class CraftBatch implements Work {
                     if (emptyPad()==null) return stop("NO_SAFE_TABLE_SPACE");
                     var all=new LinkedHashMap<String,Integer>();
                     all.put(TABLE,1);
-                    targets.forEach((k,n)->all.merge(k,n,Integer::sum));
+                    packTargets.forEach((k,n)->all.merge(k,n,Integer::sum));
                     var combined=planner.plan(initial,all);
                     if (planner.missing()!=null || !fitsPlan(initial,combined)) return stop("CRAFTING_TABLE_REQUIRED");
                     var prefix=planner.plan(initial,Map.of(TABLE,1));
@@ -137,11 +156,14 @@ final class CraftBatch implements Work {
                     var args=new JsonObject();
                     args.add("targets",AICraft.JSON.toJsonTree(Map.of(TABLE,1)));
                     phase=Phase.MAKE_TABLE;
-                    current=new CraftBatch(body,args);
+                    // This table must be ready for placement, not stored in a pocket.
+                    var tableBatch=new CraftBatch(body,args);
+                    tableBatch.packOnly=true;
+                    current=tableBatch;
                     return null;
                 }
                 initial.merge(TABLE,-1,Integer::sum);
-                plan=planner.plan(initial,targets);
+                plan=planner.plan(initial,packTargets);
                 if (planner.missing()!=null) { missing=planner.missing(); shortages=planner.shortages; return stop("BATCH_PLAN_INCOMPLETE"); }
                 table=emptyPad();
                 if (table==null) return stop("NO_SAFE_TABLE_SPACE");
@@ -162,9 +184,9 @@ final class CraftBatch implements Work {
             pad=emptyPad();
             if (pad==null) return stop("NO_SAFE_STRIPPING_SPACE");
         }
-        int required=targets.entrySet().stream().mapToInt(e->Math.ceilDiv(e.getValue(),
+        int required=packTargets.entrySet().stream().mapToInt(e->Math.ceilDiv(e.getValue(),
                 BuiltInRegistries.ITEM.getValue(Identifier.parse(e.getKey())).getDefaultInstance().getMaxStackSize())).sum();
-        if (required>36) return stop("BATCH_TARGETS_EXCEED_INVENTORY");
+        if (required>36&&PortableStorage.of(actor.getInventory())==null) return stop("BATCH_TARGETS_EXCEED_INVENTORY");
         if (!fitsPlan(initial,plan)) return stop("BATCH_NEEDS_INVENTORY_SPACE");
         steps.addAll(plan);
         return null;
@@ -176,6 +198,10 @@ final class CraftBatch implements Work {
         int capacity=36;
         for (var s:actor.getInventory().getNonEquipmentItems())
             if (!s.isEmpty() && !usable(s)) capacity--;
+        var storage=PortableStorage.of(actor.getInventory());
+        var overflow=new ArrayList<ItemStack>();
+        for(var bag:PortableStorage.bags(actor))if("shulker".equals(PortableStorage.scope(bag)))
+            for(int i=0;i<bag.getContainerSize();i++)overflow.add(bag.getItem(i).copy());
         var counts=new HashMap<>(initial);
         var sizes=new HashMap<String,Integer>();
         for (var step:plan) {
@@ -188,7 +214,15 @@ final class CraftBatch implements Work {
                             BuiltInRegistries.ITEM.getValue(Identifier.parse(key)).getDefaultInstance().getMaxStackSize());
                     slots+=Math.ceilDiv(e.getValue(),size);
                 }
-                if (slots>capacity) return false;
+                // Never plan a pocket stack as input for a later step.
+                if (slots>capacity) {
+                    var output=step.output();
+                    if(packOnly||storage==null||!targets.containsKey(output)||plan.stream().anyMatch(later->later.inputs().contains(output)))return false;
+                    int n=step.count()/step.runs();
+                    var stack=BuiltInRegistries.ITEM.getValue(Identifier.parse(output)).getDefaultInstance();
+                    if(!storage.fits(actor,stack,n)||ProjectManifest.reserve(overflow,stack,n)<n)return false;
+                    counts.merge(output,-n,Integer::sum);
+                }
             }
         }
         return true;
@@ -207,6 +241,12 @@ final class CraftBatch implements Work {
             var result=current.tick();
             if (result==null) return null;
             var finished=current;
+            if(finished instanceof CraftWork craft&&craft.crafted()>0){
+                produced.merge(steps.getFirst().output(),craft.crafted(),Integer::sum);
+                changed=true;
+            }
+            if(phase==Phase.GRID||phase==Phase.MAKE_TABLE||!result.state().equals("verified"))
+                children.add(Map.of("phase",phase.name(),"receipt",result));
             current.cancel();
             current=null;
             if (!result.state().equals("verified")) {
@@ -223,7 +263,8 @@ final class CraftBatch implements Work {
             var step=steps.getFirst();
             switch (phase) {
                 case GRID -> {
-                    if (stock().getOrDefault(step.output(),0)<before+step.count()) return stop("BATCH_OUTPUT_NOT_IN_PACK");
+                    var grid=(CraftWork)finished;
+                    if(grid.crafted()<step.count()||grid.stored()!=grid.crafted())return stop("EFFECT_UNCONFIRMED");
                     steps.removeFirst();
                     completed++;
                 }
@@ -256,7 +297,7 @@ final class CraftBatch implements Work {
             phase=Phase.TABLE;
             current=place(table,TABLE);
         } else if (steps.isEmpty()) {
-            return deficits(stock()).isEmpty()?Receipt.verified(progress()):stop("BATCH_INVENTORY_CHANGED");
+            return deficits(held()).isEmpty()?Receipt.verified(progress()):stop("BATCH_INVENTORY_CHANGED");
         } else {
             var step=steps.getFirst();
             before=stock().getOrDefault(step.output(),0);
@@ -305,7 +346,7 @@ final class CraftBatch implements Work {
         return out;
     }
     @Override public Object progress() {
-        var now=stock();
+        var now=held();
         var counts=new LinkedHashMap<String,Integer>();
         targets.keySet().forEach(id->counts.put(id,now.getOrDefault(id,0)));
         var result=new LinkedHashMap<String,Object>();
@@ -313,6 +354,8 @@ final class CraftBatch implements Work {
         var gained=new LinkedHashMap<String,Integer>();
         counts.forEach((id,n)->gained.put(id,initialCounts!=null?n-initialCounts.getOrDefault(id,0):0));
         result.put("netChange",gained);
+        result.put("produced",Map.copyOf(produced));
+        result.put("operations",List.copyOf(children));
         if(!shortages.isEmpty())result.put("shortages",shortages);
         result.put("deficits",deficits(now));
         result.put("completedSteps",completed);

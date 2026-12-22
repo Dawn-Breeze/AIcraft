@@ -22,9 +22,11 @@ final class Progress {
         if(!s.isEmpty())counts.merge(WorldAccess.item(s),s.getCount(),Integer::sum);
     }
     static void bodyLost(JsonObject t,JsonObject death){
+        TaskPlan.count(t,"deaths",1);
         t.add("lastDeath",death.deepCopy());
         replan(t,"BODY_CHANGED");
-        t.remove("verifiedJob");t.remove("recoveryScene");t.remove("failedApproaches");
+        t.remove("verifiedJob");t.remove("recoveryScene");
+        // Geometry- and time-checked failures remain relevant after respawn.
         var delivery=t.getAsJsonObject(DeliveryProof.FIELD);
         if(delivery!=null){delivery.remove("approachJob");delivery.remove("outOfRangeJob");}
     }
@@ -87,7 +89,7 @@ final class Progress {
         }
         if(!ok && args.has("pos"))row.add("failed",AICraft.JSON.toJsonTree(Map.of("target",args.get("pos"),"code",result.code())));
         if(ok && tool.equals("route.mark"))row.add("mark",args.deepCopy());
-        history.add(key,row);if(history.size()>24)history.remove(history.keySet().iterator().next());
+        history.add(key,row);if(history.size()>64)history.remove(history.keySet().iterator().next());
         TaskActivity.observe(g,call,result,p,fresh && moved);
     }
 }

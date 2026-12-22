@@ -57,8 +57,11 @@ final class ThreatMonitor {
         boolean visible=actor.hasLineOfSight(mob);
         // Ground connectivity is not evidence about projectiles, explosions, teleporting
         // or special navigation. Those threats remain actionable even with no ground path.
+        boolean meleePiglin=mob instanceof net.minecraft.world.entity.monster.piglin.Piglin
+                && !mob.getMainHandItem().is(net.minecraft.world.item.Items.CROSSBOW)
+                && !mob.getOffhandItem().is(net.minecraft.world.item.Items.CROSSBOW);
         boolean ordinaryGround=mob.getNavigation().getClass()==GroundPathNavigation.class
-                && !(mob instanceof RangedAttackMob) && !(mob instanceof Creeper) && !(mob instanceof Enderman);
+                && (!(mob instanceof RangedAttackMob)||meleePiglin) && !(mob instanceof Creeper) && !(mob instanceof Enderman);
         boolean recentlyHurt=actor.getLastHurtByMob()==mob && now-actor.getLastHurtByMobTimestamp()<=80;
         if (!ordinaryGround || recentlyHurt || actor.hurtTime>0 || visible && actor.distanceToSqr(mob)<=16
                 || actor.isWithinEntityInteractionRange(mob,0) && visible) {

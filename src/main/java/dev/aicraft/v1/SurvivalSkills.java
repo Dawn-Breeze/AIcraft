@@ -25,7 +25,7 @@ final class SurvivalSkills {
                     return Work.immediate(()->equip(body.player(),id,filter));
                 });
         tools.register("pack.count", "统计普通背包中的物品，开启随身扩容时另列 shulker、ender 和可用总数 availableCount。", "item", "components",
-                (body, args) -> Work.immediate(() -> count(body.player(), args)));
+                (body, args) -> Work.immediate(() -> count(body, args)));
         tools.register("pack.restock_slot", "从自身背包补快捷栏。slot=0..8，item，target=1..64，支持 components。保留不同物品，按实际缺口补。", "item slot target", "components",
                 (body, args) -> Work.immediate(() -> restockSlot(body.player(), args)));
         tools.register("pack.select_tool", "针对已加载的 pos 方块从背包选择合适工具并手持。minDurability 默认1。world.act 挖掘会自动选工具。", "pos", "minDurability",
@@ -71,7 +71,8 @@ final class SurvivalSkills {
         return id;
     }
 
-    private static Work.Receipt count(ServerPlayer actor, JsonObject args) {
+    private static Work.Receipt count(RobotBody body, JsonObject args) {
+        var actor=body.player();int giveable=0,empty=0,full=0;
         String id = item(args);
         var components = Tools.components(args);
         int total = 0;
@@ -81,11 +82,16 @@ final class SurvivalSkills {
             if (PortableStorage.reserved(stack) || !id.equals(WorldAccess.item(stack)) || !ItemFacts.matches(actor.level(), stack, components)) continue;
             slots.put(i, stack.getCount());
             total += stack.getCount();
+            if(!body.cargoSlot().test(i)){
+                if(components!=null&&!components.isEmpty()||CraftBatch.usable(stack))giveable+=stack.getCount();
+                if(BoxedItems.empty(stack))empty+=stack.getCount();
+                if(BoxedItems.standard(stack))full+=stack.getCount();
+            }
         }
         var portable = PortableStorage.of(actor.getInventory());
-        if (portable==null || !portable.configured()) return Work.Receipt.verified(Map.of("item",id,"count",total,"slots",slots));
-        var carried = portable.count(actor,id,components);
+        var carried = portable==null||!portable.configured()?Map.<String,Integer>of():portable.count(actor,id,components);
         return Work.Receipt.verified(Map.of("item",id,"count",total,"slots",slots,"portable",carried,
+                "giveableCount",giveable,"emptyBoxes",empty,"standardFullBoxes",full,
                 "availableCount",total+carried.values().stream().mapToInt(Integer::intValue).sum()));
     }
 

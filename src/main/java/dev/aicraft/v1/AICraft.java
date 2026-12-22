@@ -12,6 +12,7 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -72,6 +73,12 @@ public final class AICraft implements ModInitializer {
             MachineRecording.clear();
             var partner = partners.remove(server);
             if (partner != null) partner.close();
+        });
+        ServerLivingEntityEvents.AFTER_DEATH.register((victim,source)->{
+            if(source.getEntity() instanceof ServerPlayer actor){
+                var owner=partner(actor);
+                if(owner!=null&&owner.owns(actor))owner.recordDefeat(actor,victim);
+            }
         });
         PlayerBlockBreakEvents.BEFORE.register((level,player,pos,state,entity)->{
             if(!(player instanceof ServerPlayer actor))return true;

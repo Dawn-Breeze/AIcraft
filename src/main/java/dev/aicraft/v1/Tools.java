@@ -85,6 +85,7 @@ final class Tools {
                 "item", "count radius", GroundCollection::new);
         register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）默认0，默认按需使用随身烟花，可用 maxRockets 或 allowElytra 限制。near 可用 radius 1..4、vertical 0..3。",
                 "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
+        register("world.descend","从高处下降到已验证的较低落点。优先步行。allowBreak 允许受控开挖一格天然支撑，maxDamage 为可接受伤害上限0..10，默认0。每次落地后复评。","","allowBreak maxDamage",ControlledDescent::new);
         register("world.excavate","按安全楼梯连续掘进至指定高度。pos 为目标脚位，radius 为允许的水平偏差 0–48，默认 16，maxDig 默认 384。仅在允许采挖天然地形时使用。",
                 "pos","radius maxDig",SafeExcavation::tunnel);
         register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
@@ -97,15 +98,15 @@ final class Tools {
                 });
         register("pack.portable_inventory", "查看常驻潜影盒和机器人自己的末影库存，分开列出背包绑定位置、内部槽位和物品。", "", "",
                 (body,args) -> Work.immediate(() -> Work.Receipt.verified(PortableStorage.of(body.player().getInventory()).status(body.player(),true))));
-        register("pack.portable_move", "在普通背包和本人的扩容库存之间按槽位移动。storage=shulker|ender，direction=store|withdraw，packSlot=0..35，slot=扩容槽 0..26，amount=1..64。",
-                "storage direction packSlot slot amount", "", (body,args) -> {
+        register("pack.portable_move", "在普通背包和本人的扩容库存之间按槽位移动。storage=shulker|ender，direction=store|withdraw，取出时可省略 packSlot 自动选空位或同组件堆。指定 item 可省略 slot 自动匹配单堆普通物品。packSlot=0..35，slot=扩容槽 0..26，amount=1..64。",
+                "storage direction amount", "packSlot slot item", (body,args) -> {
                     var pocket = PortableStorage.Pocket.parse(string(args,"storage",16));
                     var direction = string(args,"direction",16);
                     if (!Set.of("store","withdraw").contains(direction)) throw new IllegalArgumentException("EXPECTED_STORE_OR_WITHDRAW");
-                    int packSlot = integer(args.get("packSlot"),"packSlot",0,35);
-                    int slot = integer(args.get("slot"),"slot",0,26);
+                    int packSlot = direction.equals("withdraw")&&!args.has("packSlot")?-1:integer(args.get("packSlot"),"packSlot",0,35);
+                    int slot = direction.equals("withdraw")&&args.has("item")&&!args.has("slot")?-1:integer(args.get("slot"),"slot",0,26);
                     int amount = integer(args.get("amount"),"amount",1,64);
-                    return Work.immediate(() -> PortableStorage.of(body.player().getInventory()).move(body.player(),pocket,direction.equals("store"),packSlot,slot,amount));
+                    return Work.immediate(() -> PortableStorage.of(body.player().getInventory()).move(body.player(),pocket,direction.equals("store"),packSlot,slot,amount,body.cargoSlot(),args.has("item")?ProjectDesk.itemId(string(args,"item",128)):null));
                 });
         register(TransferWork.TOOL, "在普通箱子、陷阱箱或木桶间定量搬运。from、to 为 [x,y,z]，可分别加 fromDimension、toDimension，缺省为机器人当前维度。主世界和下界可用已知门往返，末地支持同维度搬运。amount 为总数量（1..100000）。指定 item 或 components；作业核对交付，支持暂停和恢复。只有该搬运就是完整委托才传 finishGoal=true。",
                 "from to amount", "fromDimension toDimension item components finishGoal", (body,args) -> { throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK"); });

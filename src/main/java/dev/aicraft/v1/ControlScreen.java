@@ -1,6 +1,8 @@
 package dev.aicraft.v1;
 
 import com.google.gson.*;
+import dev.aicraft.v1.client.PanelTabs;
+import dev.aicraft.v1.client.SettingsScreen;
 import java.util.*;
 import java.util.function.*;
 import net.fabricmc.api.*;
@@ -16,13 +18,18 @@ import net.minecraft.world.phys.BlockHitResult;
 
 /** Owner's settings console. Edits stay client-side until submitted. Never transmit the model credential. */
 @Environment(EnvType.CLIENT)
-public final class ControlScreen extends Screen {
-    private static final String[] SECTIONS={"home","tasks","model","skills","machines","inventory","checks","projects","routes","body","tools","display"};
-    private static final String[] LABELS={"总览","任务","模型","本地技能","机器","库存","检查点","工程","路线地标","机器人背包","工具","显示"};
-    private static final Item[] ICONS={Items.COMPASS,Items.WRITABLE_BOOK,Items.AMETHYST_SHARD,Items.KNOWLEDGE_BOOK,
-            Items.PISTON,Items.BARREL,Items.COMPARATOR,Items.SCAFFOLDING,Items.MAP,Items.CHEST,Items.IRON_PICKAXE,Items.SPYGLASS};
-    private static final int MINT=0xff83e3cb,INK=0xffeff6fa,SUB=0xffa3b9c7,EDGE=0xff314953,
-            DARK=0xff102029,GOLD=0xffffcb7b,RED=0xffffa992;
+public final class ControlScreen extends Screen implements PanelSession.Panel {
+    private record Group(List<String> tabs) {}
+    private static final List<Group> GROUPS=List.of(
+            new Group(List.of("body","routes")),new Group(List.of("skills","tools")),
+            new Group(List.of("machines","inventory","checks")),new Group(List.of("tasks","events")));
+    private static final Map<String,String> LABELS=Map.ofEntries(
+            Map.entry("home","主菜单"),Map.entry("tasks","任务管理"),Map.entry("events","执行记录"),Map.entry("model","模型设置"),
+            Map.entry("skills","本地技能"),Map.entry("tools","工具"),Map.entry("machines","机器"),
+            Map.entry("inventory","库存"),Map.entry("checks","检查点"),Map.entry("body","伙伴背包"),
+            Map.entry("routes","路线地标"),Map.entry("projects","工程"));
+    private static final int MINT=0xffaaffaa,INK=0xffeeeeee,SUB=0xffbbbbbb,EDGE=0xff666666,
+            GOLD=0xffffff55,RED=0xffff7777;
     private static final Gson PRETTY=new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private record Line(int height, IntConsumer draw){}
     private record Text(int x,int y,String value,int color,int width){}
@@ -34,11 +41,11 @@ public final class ControlScreen extends Screen {
     private ControlService.Pack pack;
     private int selectedSlot=-1;
     private ItemStack chosenStack=ItemStack.EMPTY;
-    private String section="home",page="",id="",titleText="",notice="",confirm="",search="",secret="";
+    private String section="home",page="",id="",titleText="",notice="",search="",secret="";
     private String report="",returnPage="";
-    private int x,y,w,h,side,cx,cw,space,at,revision,watch;
+    private int cx,cw,space,at,revision,watch;
     private boolean busy,dirty,content,drag;
-    private int viewTop,viewBottom,scrollMax,fixed;
+    private int viewTop,viewBottom,scrollMax,fixed,rail,scrollRight;
     private String dropdown="";
     private final Map<AbstractWidget,Integer> scrolling=new LinkedHashMap<>();
     private final List<Text> pinned=new ArrayList<>();
@@ -47,12 +54,10 @@ public final class ControlScreen extends Screen {
         scrolling.put(w,w.getY());return addWidget(w);
     }
     private Model.Config model;
-    private Runnable accept;
     private Screen parent;
     private int stepIndex;
     private boolean editingStep;
     private String previousSearch="";
-    private String acceptLabel;
     private static ControlScreen recording;
     private String recordingKey="",flowKey="",flowReturn="",flowOld="";
     private int flowIndex;
@@ -98,8 +103,10 @@ public final class ControlScreen extends Screen {
             mc.execute(()->{
                 if(mc.getSingleplayerServer()!=server||mc.player==null)return;
                 if(!station.isEmpty()){
+                    for(String key:List.of("tablePose","tableHit","boxPose","boxHit","outputA","outputB","table","stand","box","packStand"))
+                        edits.remove(key);
                     station.forEach(this::change);
-                    notice="已识别九路顺序与工作台，请复核装盒方式后保存";
+                    notice=val("demoError").isEmpty()?"示范已识别，请核对开关、九路和成品出口后保存":"示范未完成 · "+val("demoError");
                 }else if(inlet!=null){
                     change("method",inlet.method());change("entityType",inlet.entityType());
                     change("a",inlet.pos());change("b",inlet.pos());change("stand",inlet.stand());change("look",inlet.look());
@@ -163,7 +170,7 @@ public final class ControlScreen extends Screen {
             row(action("上移",()->{if(flowIndex>0){Collections.swap(steps,flowIndex,flowIndex-1);change(flowKey,String.join("\n",steps));closeFlow();}}),
                 action("下移",()->{if(flowIndex+1<steps.size()){Collections.swap(steps,flowIndex,flowIndex+1);change(flowKey,String.join("\n",steps));closeFlow();}}),
                 action("复制",()->{if(steps.size()>=24)throw new IllegalArgumentException("每个流程最多 24 步");steps.add(flowIndex,flowOld);change(flowKey,String.join("\n",steps));closeFlow();}),
-                action("删除",()->{steps.remove(flowIndex);change(flowKey,String.join("\n",steps));closeFlow();}));
+                danger("删除",()->{steps.remove(flowIndex);change(flowKey,String.join("\n",steps));closeFlow();}));
         }
         submit("应用到流程",()->{
             String raw=val("$edit");
@@ -207,14 +214,42 @@ public final class ControlScreen extends Screen {
     private void optionalField(String k,String label,String value){
         if(advanced)field(k,label,value);else edits.putIfAbsent(k,value);
     }
-    private ControlScreen(){super(Component.literal("AICraft · 管理中心"));}
-    public static void open(){if(recording!=null)recording.stopRecording();else open("home");}
+    private ControlScreen(){super(Component.translatable("aicraft.menu"));}
+    public static void open(){if(recording!=null)recording.stopRecording();else {var mc=Minecraft.getInstance();mc.execute(()->{if(!PanelSession.restore(mc))open("home");});}}
     static void open(String tab){open(tab,null);}
-    static void open(String tab,Screen parent){
+    public static boolean shortcut(String tab){
+        var mc=Minecraft.getInstance();
+        if(mc.gui.screen()!=null||mc.player==null||!mc.hasSingleplayerServer()||mc.getSingleplayerServer().isPublished()||recording!=null)return false;
+        open(tab);
+        return true;
+    }
+    public static boolean toggleTask(){
+        var mc=Minecraft.getInstance();
+        var server=mc.getSingleplayerServer();
+        if(mc.gui.screen()!=null||mc.player==null||server==null||server.isPublished()||recording!=null)return false;
+        var uuid=mc.player.getUUID();
+        server.execute(()->{
+            var p=server.getPlayerList().getPlayer(uuid);
+            if(p==null||server.isPublished())return;
+            try{
+                var api=AICraft.instance.localPartner(p).console();
+                switch(api.ledger().state()){
+                    case "active"->api.partner().stop(p);
+                    case "paused"->api.partner().resume(p,api.ledger().id());
+                    default->AICraft.reply(p,"当前没有可暂停或恢复的任务");
+                }
+            }catch(Exception ex){AICraft.reply(p,ex.getMessage());}
+        });
+        return true;
+    }
+    public static void open(String tab,Screen parent){
         var mc=Minecraft.getInstance();
         mc.execute(()->{
             if(!mc.hasSingleplayerServer()||mc.player==null||mc.getSingleplayerServer().isPublished())return;
-            var ui=new ControlScreen();ui.section=tab;ui.parent=parent;
+            var ui=new ControlScreen();
+            if(tab.equals("compose")){ui.section="tasks";ui.page="compose";}
+            else ui.section=tab;
+            ui.parent=parent;
             mc.gui.setScreen(ui);ui.load();
         });
     }
@@ -238,7 +273,7 @@ public final class ControlScreen extends Screen {
                 var snapshot=AICraft.instance.localPartner(p).console().snapshot(p,group);
                 mc.execute(()->{
                     busy=false;
-                    if(mc.gui.screen()!=this||!section.equals(group))return;
+                    if((mc.gui.screen()!=this&&!PanelSession.suspended(this))||!section.equals(group))return;
                     boolean preview=action.equals("platformPreview")||action.equals("stationPreview")||action.equals("describe")||action.equals("skillCheck");
                     if(!preview&&(!dirty||!action.equals("stop"))){
                         data=snapshot;pack=view;
@@ -267,29 +302,36 @@ public final class ControlScreen extends Screen {
         try{fn.run();}catch(RuntimeException e){fail(e);}
     }
     private void ask(String what,Runnable action){
-        if(confirm.equals(what)){confirm="";action.run();return;}
-        confirm=what;notice="再点一次确认 · "+what;
+        PanelSession.confirm(this,what,()->run(action));
     }
     private void leave(Runnable action){
         if(busy)return;
         if(dirty||editingStep)ask("放弃本页未保存的编辑",action);else action.run();
     }
     private void reset(){
-        advanced=false;dropdown="";edits.clear();editingStep=false;secret="";model=null;dirty=false;confirm="";accept=null;
+        advanced=false;dropdown="";edits.clear();editingStep=false;secret="";model=null;dirty=false;
+    }
+    private boolean directTask;
+    private void openFromHome(String target,String task){
+        navigate("tasks");
+        directTask=true;
+        go(target,task);
     }
     private void navigate(String group){
         leave(()->{
             if(group.equals("projects")){if(dirty||editingStep){reset();page="";id="";}ProjectScreen.open(this);return;}
-            reset();section=group;page="";id="";search="";revision=0;notice="";data=null;
+            directTask=false;reset();section=group;page="";id="";search="";revision=0;notice="";data=null;
             rebuildWidgets();load();
         });
     }
     private void go(String target,String selected){
+        if(target.isEmpty())directTask=false;
         reset();page=target;id=selected;notice="";revision=0;if(!target.isEmpty())pages.remove(key());rebuildWidgets();
     }
     private void closePanel(){minecraft.gui.setScreen(parent);}
     private void back(){
         if(busy)return;
+        if(!dropdown.isEmpty()){dropdown="";rebuildWidgets();return;}
         if(page.equals("report")){page=returnPage;notice="";rebuildWidgets();}
         else if(page.equals("flow"))closeFlow();
         else if(page.equals("chooseTool")){search=previousSearch;page="step";rebuildWidgets();}
@@ -299,56 +341,58 @@ public final class ControlScreen extends Screen {
         else if(page.equals("stepList")){page="edit";rebuildWidgets();}
         else if((page.equals("zones")||page.equals("plans")||page.equals("platforms"))&&entryIndex>=0)leave(()->goEntry(-1));
         else if(section.equals("machines")&&!id.isEmpty()&&!page.equals("machine"))leave(()->go("machine",id));
+        else if(directTask&&(page.equals("compose")||page.equals("task")))navigate("home");
         else if(!page.isEmpty())leave(()->go("",""));
         else if(parent!=null)leave(this::closePanel);
         else if(!section.equals("home"))navigate("home");
         else leave(this::closePanel);
     }
     @Override public void onClose(){back();}
-    @Override public void removed(){secret="";super.removed();}
+    @Override public void removed(){drag=false;super.removed();}
     @Override public boolean isPauseScreen(){return false;}
     @Override public void tick(){
         super.tick();
+        if(data!=null&&section.equals("events")&&page.isEmpty()&&!(getFocused() instanceof EditBox)
+                &&at==0&&eventRevision!=SessionFeed.eventRevision())rebuildWidgets();
         if(++watch%40==0&&dropdown.isEmpty()&&!(getFocused() instanceof EditBox)&&!busy&&!dirty&&((page.isEmpty()&&Set.of("home","tasks","inventory","body").contains(section))||(section.equals("body")&&page.equals("pocket"))))load();
     }
-    private final class Tile extends Button {
-        final String label;final int style,icon;Item item;
-        Tile(int a,int b,int width,int ht,String label,int style,int icon,Runnable click){
-            super(a,b,width,ht,Component.literal(label),button->run(()->{if(!busy)click.run();}),DEFAULT_NARRATION);
-            this.label=label;this.style=style;this.icon=icon;
-            if(font.width(label)>width-(icon<0?10:29))setTooltip(Tooltip.create(Component.literal(label)));
-        }
-        @Override protected void extractContents(GuiGraphicsExtractor g,int mx,int my,float dt){
-            int a=getX(),b=getY(),width=getWidth(),ht=getHeight();
-            boolean over=isHoveredOrFocused();
-            int color=style==2?RED:style==1?MINT:style==4?GOLD:INK;
-            int bg=over?0xff355461:switch(style){
-                case 1->0xff1d514c;case 2->0xff442c31;case 3->0xff182b35;case 4->0xff453c28;default->0xff233945;};
-            g.fill(a,b,a+width,b+ht,bg);
-            if(icon>=0&&style==1)g.fill(a,b,a+2,b+ht,MINT);
-            if(icon<0)g.fill(a,b+ht-1,a+width,b+ht,over?MINT:EDGE);
-            if(icon>=0)g.item(ICONS[icon].getDefaultInstance(),a+5,b+(ht-16)/2);
-            if(item!=null)g.item(item.getDefaultInstance(),a+5,b+(ht-16)/2);
-            int pad=icon>=0||item!=null?25:5;
-            String line=font.plainSubstrByWidth(label,width-pad-4);
-            int start=icon>=0||style==3?a+pad:a+(width-font.width(line))/2;
-            g.text(font,line,start,b+(ht-8)/2,color,false);
-        }
+    private PanelButton button(int x,int y,int width,String label,int style,Runnable click){
+        return widget(new PanelButton(x,y,width,20,label,style,null,()->run(()->{if(!busy)click.run();})));
     }
-    private void button(int a,int b,int width,String label,int style,Runnable click){
-        widget(new Tile(a,b,width,18,label,style,-1,click));
+    private void itemRow(int top,String label,Item item,Runnable click){
+        widget(new PanelButton(cx,top,cw-4,20,label,3,item.getDefaultInstance(),()->run(()->{if(!busy)click.run();})));
     }
     private record Action(String name,int style,Runnable run){}
     private Action action(String label,Runnable fn){return new Action(label,0,fn);}
     private Action primary(String label,Runnable fn){return new Action(label,1,fn);}
     private Action danger(String label,Runnable fn){return new Action(label,2,()->ask(label,fn));}
     private void row(Action... buttons){
-        lines.add(new Line(21,top->{
-            int unit=cw/buttons.length;
+        lines.add(new Line(22,top->{
+            int x=cx,available=cw-4;
+            int sum=0;
+            for(var action:buttons)sum+=Math.max(48,font.width(action.name())+14)+2;
             for(int i=0;i<buttons.length;i++){
-                var a=buttons[i];button(cx+i*unit,top,unit-3,a.name(),a.style(),a.run());
+                var action=buttons[i];
+                int desired=Math.max(48,font.width(action.name())+14);
+                int size=sum>available?available/buttons.length-2:desired;
+                if(buttons.length==1&&action.style()==3)size=available-2;
+                button(x,top,size,action.name(),action.style(),action.run());
+                x+=size+2;
             }
         }));
+    }
+    /** Keep the primary actions reachable while the list scrolls. Short windows use inline buttons. */
+    private void actions(Action... items){
+        if(rail==0){
+            for(int start=0;start<items.length;start+=3)
+                row(Arrays.copyOfRange(items,start,Math.min(start+3,items.length)));
+            return;
+        }
+        int y=viewTop;
+        for(var item:items){
+            if(item.style()==2)y+=9;
+            button(rail,y,width-rail-12,item.name(),item.style(),item.run());y+=22;
+        }
     }
     private void link(String label,Runnable fn){row(new Action(label,3,fn));}
     private void line(String s,int color){
@@ -367,7 +411,7 @@ public final class ControlScreen extends Screen {
     private void change(String k,String v){
         edits.put(k,v);
         if(page.equals("step"))editingStep=true;else dirty=true;
-        confirm="";notice="";
+        notice="";
     }
     private String val(String k){return edits.getOrDefault(k,"").strip();}
     private String value(JsonObject o,String k,String fallback){
@@ -381,18 +425,32 @@ public final class ControlScreen extends Screen {
         for(int i=0;i<keys.length;i+=2)result.add((String)keys[i],AICraft.JSON.toJsonTree(keys[i+1]));
         return result;
     }
+    private int labelWidth(){return Math.min(158,cw/2-4);}
+    private void control(String label,String value,Runnable fn){control(label,value,null,fn);}
+    private void control(String label,String value,String help,Runnable fn){
+        lines.add(new Line(22,top->{
+            int pad=labelWidth();
+            labels.add(new Text(cx+2,top+6,label,INK,pad-5));
+            var entry=button(cx+pad,top,cw-pad-4,value,0,fn);
+            if(help!=null)entry.setTooltip(Tooltip.create(Component.literal(help)));
+        }));
+    }
     private void field(String k,String label,String initial){
+        field(k,label,initial,null);
+    }
+    private void field(String k,String label,String initial,String help){
         edits.putIfAbsent(k,initial);
         lines.add(new Line(22,top->{
-            int pad=Math.min(87,cw/3);
-            labels.add(new Text(cx+2,top+5,label,SUB,pad-4));
-            var edit=widget(new EditBox(font,cx+pad,top,cw-pad-4,17,Component.literal(label)));
+            int pad=labelWidth();
+            labels.add(new Text(cx+2,top+6,label,INK,pad-4));
+            var edit=widget(new EditBox(font,cx+pad,top+1,cw-pad-4,18,Component.literal(label)));
+            if(help!=null)edit.setTooltip(Tooltip.create(Component.literal(help)));
             edit.setMaxLength(4096);edit.setValue(edits.get(k));edit.setResponder(v->change(k,v));
         }));
     }
     private void multi(String k,String title,String initial,int max){
         edits.putIfAbsent(k,initial);
-        int size=Math.min(102,space-18);
+        int size=Math.clamp(space-18,40,102);
         lines.add(new Line(size+17,top->{
             labels.add(new Text(cx+2,top+1,title,SUB,cw-5));
             var box=widget(MultiLineEditBox.builder().setX(cx).setY(top+13).setShowDecorations(false)
@@ -402,10 +460,11 @@ public final class ControlScreen extends Screen {
     }
     private void choose(String k,String name,String initial,String... options){
         edits.putIfAbsent(k,initial);
-        row(action(name+"     "+optionText(k,val(k))+"   "+(dropdown.equals(k)?"▲":"▼"),()->{
+        String help=section.equals("model")&&k.equals("json")?"要求接口返回 JSON 对象，接口不支持时关闭":null;
+        control(name,optionText(k,val(k))+"   "+(dropdown.equals(k)?"▲":"▼"),help,()->{
             dropdown=dropdown.equals(k)?"":k;rebuildWidgets();
-        }));
-        if(dropdown.equals(k))for(var v:options)row(new Action((v.equals(val(k))?"✓  ":"    ")+optionText(k,v),v.equals(val(k))?1:3,()->{
+        });
+        if(dropdown.equals(k))for(var v:options)control("",(v.equals(val(k))?"✓  ":"")+optionText(k,v),()->{
             if(k.equals("role")&&page.equals("zones")){
                 if(!v.equals("存入")&&Set.of("定向投递","末地物流").contains(val("method")))edits.remove("method");
                 var rows=obj("machines").getAsJsonObject(id).getAsJsonArray("zones");
@@ -413,14 +472,18 @@ public final class ControlScreen extends Screen {
             }
             if(k.equals("category")&&!v.equals("存储")&&val("control").equals("自动运行"))edits.put("control","独立启停");
             change(k,v);dropdown="";rebuildWidgets();
-        }));
+        });
     }
     private String optionText(String k,String v){
+        if(section.equals("model"))return switch(v){
+            case "true"->"§a是§r";case "false"->"§c否§r";case "auto"->"自动";
+            case "on"->"启用";case "off"->"关闭";case "low"->"低";case "high"->"高";case "max"->"最高";
+            default->v;
+        };
         if (k.equals("destination")||k.equals("originChoice"))return v.isBlank()?"默认":value(obj("machines").getAsJsonObject(v),"name",v);
         return v;
     }
     private void submit(String name,Runnable fn){
-        accept=fn;acceptLabel=name;
         row(primary(name,fn));
     }
     private String readable(JsonElement e,int level){
@@ -459,11 +522,12 @@ public final class ControlScreen extends Screen {
     private void quick(String op){send(op,args("id",id),null);}
     private void show(String op){send(op,args("id",id),null);}
     private String coords(JsonElement v){return v==null||v.isJsonNull()?"":v.toString().replaceAll("[,\\[\\]]"," ").strip();}
-    private String dimension(){return str("dimension");}
+    private String dimension(){return minecraft.level==null?str("dimension"):minecraft.level.dimension().identifier().toString();}
+    private String playerPosition(){return minecraft.player==null?str("position"):Warehouse.xyz(minecraft.player.blockPosition());}
     private String focus(){
         if(minecraft.hitResult instanceof net.minecraft.world.phys.EntityHitResult e)return Warehouse.xyz(e.getEntity().blockPosition());
         return minecraft.hitResult instanceof BlockHitResult h&&h.getType()==net.minecraft.world.phys.HitResult.Type.BLOCK
-                ?h.getBlockPos().toShortString().replace(",",""):str("position");
+                ?h.getBlockPos().toShortString().replace(",",""):playerPosition();
     }
     private JsonArray pos(String key){
         String[] parts=val(key).split("[,， ]+");
@@ -488,15 +552,16 @@ public final class ControlScreen extends Screen {
     }
     private boolean match(String text){return text.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT));}
     private void frame(){
-        lines.clear();labels.clear();pinned.clear();scrolling.clear();fixed=0;accept=null;
-        titleText=LABELS[Arrays.asList(SECTIONS).indexOf(section)];
+        lines.clear();labels.clear();pinned.clear();scrolling.clear();fixed=0;
+        titleText=LABELS.getOrDefault(section,"伙伴");
         if(data==null){line(notice.isEmpty()?"正在读取本地存档…":"存档不可用，请刷新",MINT);return;}
         if(page.equals("report")){
-            titleText+="  /  详情";
+            titleText=(section.equals("home")?"最近动态":titleText)+"  /  详情";
             hint(report);return;
         }
         switch(section){
             case "home"->home();
+            case "events"->events();
             case "tasks"->tasks();
             case "machines"->machines();
             case "inventory"->inventory();
@@ -505,19 +570,47 @@ public final class ControlScreen extends Screen {
             case "skills"->skills();
             case "body"->body();
             case "routes"->routes();
-            case "display"->display();
             case "tools"->tools();
         }
     }
+    String panelTitle(){return preferences()?PanelTabs.SETTINGS:PanelTabs.MANAGEMENT;}
+    private boolean preferences(){return parent instanceof SettingsScreen;}
+    private int tabs(int top,List<String> titles,int selected,IntConsumer switchTo){
+        return PanelTabs.layout(font,width,top,titles,(i,label,x,y,size)->{
+            var tab=button(x,y,size,label,0,()->switchTo.accept(i));
+            tab.active=i!=selected;
+        });
+    }
     @Override protected void init(){
-        w=Math.min(width-14,590);h=Math.min(height-10,388);x=(width-w)/2;y=(height-h)/2;
-        side=Math.clamp(w/5,77,108);cx=x+side+10;cw=w-side-21;space=h-85;
-        for(int i=0;i<SECTIONS.length;i++){
-            int n=i,step=Math.min(26,(h-29)/SECTIONS.length);
-            addRenderableWidget(new Tile(x+4,y+25+i*step,side-7,step-1,LABELS[i],section.equals(SECTIONS[i])?1:3,i,()->navigate(SECTIONS[n])));
+        cx=12;
+        int room=width-36;
+        boolean main=section.equals("home")&&page.isEmpty();
+        cw=Math.min(room,switch(section){
+            case "model"->366;
+            case "home","events"->612;
+            case "tasks"->534;
+            case "body"->preferences()?366:420;
+            default->478;
+        });
+        boolean sidebar=room>=440&&height>=224&&!preferences()&&
+                (section.equals("tasks")&&(page.isEmpty()||page.equals("task"))||section.equals("body")&&page.isEmpty());
+        rail=sidebar?width-119:0;
+        scrollRight=sidebar?rail-10:width-10;
+        if(sidebar)cw=scrollRight-cx-13;
+        int top=24;
+        if(parent instanceof SettingsScreen settings){
+            top=tabs(26,SettingsScreen.tabs(),section.equals("model")?2:1,i->leave(()->settings.openTab(i)));
+        }else{
+            var current=GROUPS.stream().filter(g->g.tabs().contains(section)).findFirst().orElse(null);
+            if(current!=null&&current.tabs().size()>1&&page.isEmpty()){
+                var sub=current.tabs();
+                top=tabs(26,sub.stream().map(LABELS::get).toList(),sub.indexOf(section),i->navigate(sub.get(i)));
+            }
         }
+        viewTop=top+9;viewBottom=height-21;
+        space=viewBottom-viewTop;
         try{frame();}catch(RuntimeException e){notice=String.valueOf(e.getMessage());line("读取页面失败，请刷新或返回列表",RED);}
-        viewTop=y+30;viewBottom=viewTop+space;
+        if(lines.stream().limit(fixed).mapToInt(Line::height).sum()>space-55)fixed=0;
         for(int i=0;i<fixed;i++){
             var entry=lines.get(i);entry.draw().accept(viewTop);viewTop+=entry.height();
         }
@@ -529,21 +622,14 @@ public final class ControlScreen extends Screen {
         content=false;
         scrollMax=Math.max(0,offset-(viewBottom-viewTop));
         scrollTo(pages.getOrDefault(key(),0));
-        button(cx+cw-45,y+5,41,"刷新",0,()->leave(()->{
+        if(!main&&!section.equals("events"))button(width-51,4,41,"刷新",0,()->leave(()->{
             if(page.equals("flow"))page=flowReturn;
             if(Set.of("step","stepList","chooseTool").contains(page))page="edit";
-            if(page.equals("report")){page="";id="";}
+            if(page.equals("report")){page="";id="";directTask=false;}
             reset();notice="";load();
         }));
-        button(cx+cw-90,y+5,41,page.isEmpty()?"关闭":"返回",0,()->{
-            if(page.isEmpty())leave(this::closePanel);else back();
-        });
-        int lower=y+h-24;
-        button(cx,lower,33,"‹",0,()->flip(-1));
-        button(cx+87,lower,33,"›",0,()->flip(1));
-        if(accept!=null)button(cx+125,lower,cw-129,acceptLabel,1,accept);
-        else if(page.isEmpty())button(cx+125,lower,cw-129,"暂停作业",2,()->quick("stop"));
-        else button(cx+125,lower,cw-129,"返回",0,this::back);
+        if(!main)button(section.equals("events")?width-53:width-96,4,41,"返回",0,this::back);
+        else if(data==null&&!busy)button(width-57,4,45,"重试",0,this::load);
     }
     private void scrollTo(int n){
         at=Math.clamp(n,0,scrollMax);pages.put(key(),at);
@@ -552,11 +638,10 @@ public final class ControlScreen extends Screen {
             widget.setY(top);widget.visible=top<viewBottom&&top+widget.getHeight()>viewTop;
         });
     }
-    private void flip(int amount){scrollTo(at+amount*Math.max(20,viewBottom-viewTop-20));}
     private int thumb(){int size=viewBottom-viewTop;return Math.max(12,size*size/Math.max(1,size+scrollMax));}
     private void dragTo(double my){scrollTo((int)((my-viewTop-thumb()/2.0)*scrollMax/Math.max(1,viewBottom-viewTop-thumb())));}
     @Override public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent e,boolean dbl){
-        if(e.button()==0&&scrollMax>0&&e.x()>=cx+cw-2&&e.x()<cx+cw+6&&e.y()>=viewTop&&e.y()<viewBottom){
+        if(e.button()==0&&scrollMax>0&&e.x()>=scrollRight-10&&e.x()<scrollRight&&e.y()>=viewTop&&e.y()<viewBottom){
             drag=true;dragTo(e.y());return true;
         }
         if(e.y()>=viewTop&&e.y()<viewBottom)return super.mouseClicked(e,dbl);
@@ -571,58 +656,138 @@ public final class ControlScreen extends Screen {
         drag=false;return super.mouseReleased(e);
     }
     @Override public boolean mouseScrolled(double mx,double my,double horizontal,double vertical){
-        if(mx<cx||my<viewTop||my>=viewBottom||mx>cx+cw+6)return false;
+        if(mx<cx||my<viewTop||my>=viewBottom||mx>scrollRight)return false;
         if(super.mouseScrolled(mx,my,horizontal,vertical))return true;
         if(vertical==0||scrollMax==0)return false;
         scrollTo(at-(int)Math.copySign(Math.max(1,Math.abs(vertical)*24),vertical));return true;
     }
     @Override public void extractBackground(GuiGraphicsExtractor g,int mouseX,int mouseY,float dt){
-        g.fill(0,0,width,height,0x9f070e15);
-        g.fill(x+3,y+3,x+w+3,y+h+3,0x87000000);
-        g.fill(x,y,x+w,y+h,EDGE);g.fill(x+1,y+1,x+w-1,y+h-1,DARK);
-        g.fill(x+1,y+1,x+side,y+h-1,0xff162933);
-        g.fill(cx,y+25,x+w-8,y+26,EDGE);g.fill(cx,y+h-49,x+w-8,y+h-48,EDGE);
+        g.fill(0,0,width,height,0xb0000000);
     }
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float dt){
         super.extractRenderState(g,mx,my,dt);
-        g.text(font,"AICRAFT",x+9,y+9,MINT,false);
-        g.text(font,font.plainSubstrByWidth(titleText,cw-96),cx,y+10,INK,false);
-        for(var t:pinned)g.text(font,font.plainSubstrByWidth(t.value(),t.width()),t.x(),t.y(),t.color(),false);
+        String header=panelTitle();
+        if(!section.equals("home")||!page.isEmpty())header+="  >  "+titleText.replace("  /  ","  >  ");
+        g.text(font,shorten(header,width-118),16,10,0xffffffff,true);
+        for(var t:pinned)g.text(font,font.plainSubstrByWidth(t.value(),t.width()),t.x(),t.y(),t.color(),true);
         g.enableScissor(cx-1,viewTop,cx+cw,viewBottom);
-        for(var widget:scrolling.keySet())if(widget.visible)widget.extractRenderState(g,mx,my>=viewTop&&my<viewBottom?my:-10000,dt);
+        for(var widget:scrolling.keySet())if(widget.visible)
+            widget.extractRenderState(g,mx,my>=viewTop&&my<viewBottom?my:-10000,dt);
         for(var t:labels)if(t.y()-at>=viewTop-10&&t.y()-at<viewBottom)
-            g.text(font,font.plainSubstrByWidth(t.value(),t.width()),t.x(),t.y()-at,t.color(),false);
+            g.text(font,font.plainSubstrByWidth(t.value(),t.width()),t.x(),t.y()-at,t.color(),true);
         g.disableScissor();
         if(scrollMax>0){
             int top=viewTop+(viewBottom-viewTop-thumb())*at/scrollMax;
-            g.fill(cx+cw,viewTop,cx+cw+4,viewBottom,EDGE);
-            g.fill(cx+cw,top,cx+cw+4,top+thumb(),MINT);
+            g.fill(scrollRight-9,viewTop,scrollRight-1,viewBottom,0x60aaaaaa);
+            g.fill(scrollRight-8,top,scrollRight-2,top+thumb(),0xffffffff);
         }
-        String msg=busy?"正在同步…":!notice.isEmpty()?notice:(dirty||editingStep)?"有未保存的更改":"单人存档  ·  "+dimensionSafe();
-        g.text(font,font.plainSubstrByWidth(msg,cw-4),cx,y+h-41,notice.isEmpty()?SUB:GOLD,false);
-        g.centeredText(font,Component.literal((scrollMax==0?"全部":(100*at/scrollMax)+"%")),cx+60,y+h-19,SUB);
+        String msg=!notice.isEmpty()?notice:dirty||editingStep?"有未保存的更改":"";
+        if(!msg.isEmpty())g.text(font,font.plainSubstrByWidth(msg,width-22),cx,height-14,notice.isEmpty()?SUB:GOLD,true);
     }
-    private String dimensionSafe(){return data==null?"读取中":dimension();}
-
-    private void home(){
-        titleText="管理中心  /  总览";
-        var tasks=data.getAsJsonArray("tasks");
-        line((flag("online")?"● 在线":"○ 离线")+"   ·   "+state(str("state"))+"   /   "+tasks.size()+" 项任务",MINT);
-        if(!tasks.isEmpty())link(value(tasks.get(0).getAsJsonObject(),"instruction",""),()->navigate("tasks"));
-        row(primary("任务队列",()->navigate("tasks")),action(flag("online")?"机器人":"召唤机器人",()->{
-            if(flag("online"))navigate("body");else quick("spawn");
-        }),action("工程打印",()->navigate("projects")));
-        line("工程   "+(str("project").isBlank()?"暂无":str("project")+"  ·  "+str("projectState")),INK);
-        link("模型   "+Model.label(),()->navigate("model"));
-        row(action("技能 "+str("skillCount"),()->navigate("skills")),action("机器 "+obj("machineNames").size(),()->navigate("machines")),
-            action("检查点 "+obj("checks").size(),()->navigate("checks")));
-        row(action("查看机器人背包",()->navigate("body")),action("工程偏好与仓储",()->ProjectScreen.preferences(this)));
-        line("最近动态",MINT);
-        var log=SessionFeed.snapshot().events();
-        if(log.isEmpty())hint("选择任务页下达指令，或从工程页导入原理图。");
-        for(int j=log.size()-1;j>=Math.max(0,log.size()-8);j--){
-            String text=log.get(j).text();link(text,()->details(text));
+    private void info(String key,String value,int color){info(key,value,color,null);}
+    private void info(String key,String value,int color,Action action){
+        int label=Math.min(86,labelWidth()),reserve=action==null?0:Math.min(82,cw/4);
+        int max=cw-label-reserve-8;
+        var chunks=new ArrayList<String>();
+        for(var part:value.split("\\R")){
+            while(!part.isEmpty()){
+                var chunk=font.plainSubstrByWidth(part,max);
+                if(chunk.isEmpty())break;
+                chunks.add(chunk);part=part.substring(chunk.length());
+            }
         }
+        lines.add(new Line(Math.max(22,10+chunks.size()*12),top->{
+            labels.add(new Text(cx+2,top+6,key,INK,label-6));
+            for(int n=0;n<chunks.size();n++)labels.add(new Text(cx+label,top+6+n*12,chunks.get(n),color,max));
+            if(action!=null){
+                button(cx+cw-reserve-4,top,reserve,action.name(),action.style(),action.run());
+            }
+        }));
+    }
+    private long eventRevision;
+    private String shorten(String raw,int width){
+        String text=raw.replace('\n',' ').replace('\r',' ').strip();
+        if(font.width(text)<=width)return text;
+        return font.plainSubstrByWidth(text,Math.max(1,width-font.width("…"))).stripTrailing()+"…";
+    }
+    private String taskPreview(JsonObject task,int width){
+        String stage=str("currentStage");
+        String instruction=value(task,"instruction","");
+        return shorten(stage!=null&&!stage.isBlank()?stage:instruction,width);
+    }
+    private void home(){
+        var tasks=data.getAsJsonArray("tasks");
+        String current=str("current"),status=str("state");
+        JsonObject active=tasks.asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(t->value(t,"id","").equals(current)).findFirst().orElse(null);
+        boolean online=flag("online"),wide=cw>=364;
+        int menu=wide?Math.clamp(cw-215,166,202):Math.min(cw-4,286);
+        int summary=wide?cx+menu+23:cx;
+        int room=cx+cw-summary-4;
+        Action[] items={
+                action("伙伴管理",()->navigate("body")),action("配置菜单",()->minecraft.gui.setScreen(new SettingsScreen(this))),
+                action("任务管理",()->navigate("tasks")),action("执行记录",()->navigate("events")),
+                action("技能与工具",()->navigate("skills")),action("生产管理",()->navigate("machines")),
+                action("工程管理",()->navigate("projects")),action("库存查询",()->navigate("inventory")),
+                action("新建任务",()->openFromHome("compose","")),action(SettingsScreen.hudLabel(),()->{SettingsScreen.toggleHud();rebuildWidgets();})
+        };
+        lines.add(new Line(wide?141:272,top->{
+            int size=(menu-6)/2;
+            for(int i=0;i<items.length;i++){
+                int row=i/2;
+                var item=items[i];
+                button(cx+(i%2)*(size+6),top+row*22+(row>=2?10:0)+(row==4?10:0),
+                        size,item.name(),0,item.run());
+            }
+            int y=top+(wide?0:136);
+            var actor=GuideFeed.actor();
+            int reserve=Math.min(78,room/3);
+            labels.add(new Text(summary,y+4,shorten(RobotLook.label(),room-reserve-44)
+                    +(online?"   §a在线":"   §7离线"),INK,room-reserve));
+            button(summary+room-reserve,y,reserve,online?"查看背包":"召唤伙伴",0,
+                    ()->{if(online)navigate("body");else quick("spawn");});
+            if(online&&actor!=null){
+                labels.add(new Text(summary,y+20,shorten(actor.vitals(),room),INK,room));
+                String where=actor.position().toShortString()+"   "+actor.dimension().replace("minecraft:","");
+                labels.add(new Text(summary,y+33,shorten(where,room),SUB,room));
+            }else if(!online){
+                String queue=tasks.isEmpty()?"暂无排队任务":"任务列表   "+tasks.size()+" 项";
+                labels.add(new Text(summary,y+23,queue,SUB,room));
+            }
+            String tint=switch(status){case "active"->"§a";case "paused","waiting_input"->"§e";default->"§7";};
+            labels.add(new Text(summary,y+51,"当前任务   "+tint+state(status),INK,room));
+            String caption=active==null?(tasks.isEmpty()?"暂无任务":"待调度  "+tasks.size()+" 项"):taskPreview(active,room);
+            labels.add(new Text(summary,y+66,caption,INK,room));
+            String progress=str("progress"),plan=SessionFeed.plan();
+            if(active!=null&&!progress.isBlank()&&!progress.equals(str("currentStage")))labels.add(new Text(summary,y+80,shorten("行动  "+progress,room),SUB,room));
+            if(active!=null&&!plan.isBlank()&&!plan.equals(progress))
+                labels.add(new Text(summary,y+93,shorten("计划  "+plan,room),SUB,room));
+            if(active!=null){
+                button(summary,y+108,68,"任务详情",0,()->openFromHome("task",current));
+                if(status.equals("active"))button(summary+71,y+108,58,"暂停",0,()->quick("stop"));
+                if(status.equals("paused"))button(summary+71,y+108,58,"继续",0,()->send("resume",args("id",current),null));
+            }
+        }));
+        if(flag("hasProject"))
+            link("当前工程   "+str("project")+"   "+str("projectState"),()->navigate("projects"));
+        var events=SessionFeed.snapshot().events();
+        line("最近动态",INK);
+        if(events.isEmpty())line("暂无记录",SUB);
+        for(int i=events.size()-1;i>=Math.max(0,events.size()-4);i--)eventRow(events.get(i));
+    }
+    private void eventRow(SessionFeed.Event event){
+        String text=event.text();
+        link(text,()->details(event.kind()+"\n"+text));
+    }
+    private void events(){
+        eventRevision=SessionFeed.eventRevision();
+        searchBar();fixed=lines.size();
+        int count=0;
+        for(var event:SessionFeed.history()){
+            if(!match(event.kind()+" "+event.text()))continue;
+            eventRow(event);count++;
+        }
+        if(count==0)line("暂无匹配的记录",SUB);
     }
     private void tasks(){
         if(page.equals("compose")){
@@ -657,28 +822,17 @@ public final class ControlScreen extends Screen {
             if(current!=null){
                 var k=value(current,"id","");String status=value(current,"state","");
                 boolean paused=status.equals("paused"),reply=status.equals("waiting_input");
-                row(new Action((reply?"待回复":paused?"已暂停":"▶ 正在执行")+"    "+value(current,"instruction",""),paused||reply?4:1,()->go("task",k)));
+                info(reply?"待回复":paused?"已暂停":"正在执行",taskPreview(current,cw-180),paused||reply?GOLD:INK,action("详情",()->go("task",k)));
                 String progress=reply?value(obj("questions"),k,"等待回复"):str("progress");
-                line(progress.isBlank()?state(status):progress,paused||reply?GOLD:MINT);
+                info(reply?"需要补充":"当前进度",progress.isBlank()?state(status):progress,paused||reply?GOLD:MINT);
                 if(data.has("cooldownSeconds"))line("连续决策失败，约 "+str("cooldownSeconds")+" 秒后重新规划",GOLD);
-                if(!str("currentStage").isBlank())line("当前阶段    "+str("currentStage"),MINT);
-                if(!str("pendingTool").isBlank())hint("当前操作    "+SHORTCUTS.getOrDefault(str("pendingTool"),str("pendingLabel")));
-                if(data.has("taskMetrics")){
-                    var stats=obj("taskMetrics");
-                    hint("本地阶段 · 完成 "+value(stats,"goalsMet","0")+" · 受阻 "+value(stats,"goalsBlocked","0")+" · 已接收 "+value(stats,"goalsAccepted","0")+" · 获取子步骤 "+value(stats,"localSteps","0"));
-                    hint("实际变化 "+value(stats,"effects","0")+" · 新观察 "+value(stats,"observations","0")+" · 等待 "+value(stats,"waits","0"));
-                    hint("模型 "+value(stats,"requests","0")+" 次 · 等待 "+value(stats,"waitMs","0")+" ms · 操作 "+value(stats,"operations","0")+" · 异常 "+value(stats,"exceptions","0")+" · 待执行 "+str("nextOperations"));
-                }
-                if(data.has("remaining"))for(var e:obj("remaining").entrySet()){
-                    var stack=AssemblyStation.stack(e.getKey());
-                    hint("尚需 "+(stack.isEmpty()?e.getKey():stack.getHoverName().getString())+" × "+e.getValue().getAsInt());
-                }
-                row(primary("＋ 新任务",()->go("compose","")),reply?action("回复",()->go("task",k)):
+                if(!SessionFeed.plan().isBlank())info("当前计划",SessionFeed.plan(),SUB);
+                actions(primary("新任务",()->go("compose","")),reply?action("回复",()->go("task",k)):
                     paused?action("继续",()->send("resume",args("id",k),null)):action("暂停",()->quick("stop")),
-                    action("详情",()->go("task",k)),deleteTask(k,true));
+                    deleteTask(k,true));
             }else{
                 line("当前空闲   ·   "+queue.size()+" 项排队",MINT);
-                row(primary("＋ 新任务",()->go("compose","")),action("继续队列",()->quick("resume")));
+                actions(primary("新任务",()->go("compose","")),action("继续队列",()->quick("resume")));
             }
             if(space>112)fixed=lines.size();
             if(!waiting.isEmpty()){
@@ -692,32 +846,57 @@ public final class ControlScreen extends Screen {
             var recent=data.getAsJsonArray("recent");
             if(!recent.isEmpty()){
                 row(action("最近完成  ·  "+recent.size()+"   ▼",()->{dropdown=dropdown.equals("recent")?"":"recent";rebuildWidgets();}));
-                if(dropdown.equals("recent"))for(var t:recent)line("✓   "+t.getAsString(),SUB);
+                if(dropdown.equals("recent"))for(var t:recent)line(t.getAsString(),SUB);
             }
             return;
         }
         for(var element:data.getAsJsonArray("tasks")){
             var t=element.getAsJsonObject();String k=value(t,"id",""),text=value(t,"instruction","");
             boolean current=k.equals(str("current"));
-            String status=(current?"▶ ":"")+state(value(t,"state",""));
+            String status=state(value(t,"state",""));
             if(k.equals(id)){
-                line(status+"  ·  "+id,MINT);hint(text);
+                info("执行状态",status,MINT);
+                titleText+="  /  任务详情";
+                info("任务目标",shorten(text,cw-180),INK,action("任务原文",()->details(text)));
+                if(current){
+                    if(!str("currentStage").isBlank())info("当前阶段",str("currentStage"),INK);
+                    if(!str("progress").isBlank())info("当前进度",str("progress"),INK);
+                    if(!SessionFeed.plan().isBlank())info("当前计划",SessionFeed.plan(),SUB);
+                }
                 if(obj("questions").has(k)){line("机器人正在等你回复",GOLD);hint(value(obj("questions"),k,""));}
-                row(primary("继续执行",()->execute("resume",args("id",id))),
+                actions(primary("继续执行",()->execute("resume",args("id",id))),
                         current?action("暂停",()->execute("stop",args())):action("提升优先级",()->execute("promote",args("id",id))),
                         deleteTask(k,current));
+                if(current&&data.has("taskMetrics")){
+                    row(action(dropdown.equals("metrics")?"收起执行统计":"执行统计",()->{
+                        dropdown=dropdown.equals("metrics")?"":"metrics";rebuildWidgets();
+                    }));
+                    if(dropdown.equals("metrics"))taskMetrics();
+                }else if(current)taskMetrics();
                 multi("text","补充信息或回复机器人","",4000);
                 row(primary("发送回复",()->execute("reply",args("id",id,"text",val("text")))));
             }
         }
-        if(data.getAsJsonArray("tasks").isEmpty())hint("此任务已结束");
+        if(data.getAsJsonArray("tasks").asList().stream().noneMatch(t->id.equals(value(t.getAsJsonObject(),"id",""))))hint("此任务已结束");
+    }
+    private void taskMetrics(){
+        if(!str("pendingTool").isBlank())hint("当前操作    "+SHORTCUTS.getOrDefault(str("pendingTool"),str("pendingLabel")));
+        if(data.has("taskMetrics")){
+            var stats=obj("taskMetrics");
+            hint("本地阶段 · 完成 "+value(stats,"goalsMet","0")+" · 受阻 "+value(stats,"goalsBlocked","0")+" · 已接收 "+value(stats,"goalsAccepted","0")+" · 获取子步骤 "+value(stats,"localSteps","0"));
+            hint("实际变化 "+value(stats,"effects","0")+" · 新观察 "+value(stats,"observations","0")+" · 等待 "+value(stats,"waits","0"));
+            hint("模型 "+value(stats,"requests","0")+" 次 · 等待 "+value(stats,"waitMs","0")+" ms · 操作 "+value(stats,"operations","0")+" · 异常 "+value(stats,"exceptions","0")+" · 待执行 "+str("nextOperations"));
+        }
+        if(data.has("remaining"))for(var e:obj("remaining").entrySet()){
+            var stack=AssemblyStation.stack(e.getKey());
+            hint("尚需 "+(stack.isEmpty()?e.getKey():stack.getHoverName().getString())+" × "+e.getValue().getAsInt());
+        }
     }
     private Action deleteTask(String k,boolean current){
-        return new Action("删除",2,()->{
-            if(confirm.equals("delete/"+k)){confirm="";execute("removeTask",args("id",k));return;}
-            confirm="delete/"+k;
-            notice="再次点击同一行删除"+(current&&!str("transfer").isBlank()?" · 在途货物留在背包":"");
-        });
+        String title=k;
+        for(var entry:data.getAsJsonArray("tasks"))if(k.equals(value(entry.getAsJsonObject(),"id","")))title=value(entry.getAsJsonObject(),"instruction",k);
+        String message="删除任务「"+title+"」？"+(current&&!str("transfer").isBlank()?" 在途货物留在背包。":"");
+        return new Action("删除",2,()->ask(message,()->execute("removeTask",args("id",k))));
     }
     private void taskRow(JsonObject t,int n){
         String k=value(t,"id",""),status=value(t,"state",""),title=value(t,"instruction","");
@@ -734,10 +913,39 @@ public final class ControlScreen extends Screen {
     }
     private void model(){
         if(model==null)model=Model.currentConfig();
-        line("当前使用   "+Model.label(),MINT);
+        info("当前使用",Model.label(),INK);
+        control("服务商","‹  "+(model.go()?"OpenCode Go":"DeepSeek")+"  ›",()->leave(()->{
+            var next=Model.profile(!model.go());reset();model=next;dirty=true;notice="保存后切换服务商";rebuildWidgets();
+        }));
+        field("model","模型 ID",model.model());
+        field("contextTokens","会话上限 · Token",String.valueOf(model.contextTokens()),
+                "内置模型默认 131072，其他模型默认 32768，请按实际窗口设置");
+        choose("thinking","思考模式",model.thinking(),"off","auto","on");
+        choose("effort","推理强度",model.effort(),"low","high","max");
+        choose("json","JSON 模式",String.valueOf(model.jsonMode()),"true","false");
+        boolean environment=!Model.environmentKey(model).isBlank();
+        boolean configured=java.nio.file.Files.isRegularFile(Model.keyFile(model));
+        lines.add(new Line(22,top->{
+            int pad=labelWidth();
+            labels.add(new Text(cx+2,top+6,"API 密钥",INK,pad-4));
+            var input=widget(new EditBox(font,cx+pad,top+1,cw-pad-4,18,Component.literal("新密钥")){
+                @Override protected net.minecraft.network.chat.MutableComponent createNarrationMessage(){return Component.literal("模型 API 密钥");}
+            });
+            input.setEditable(!environment);
+            input.setMaxLength(270);
+            input.setHint(Component.literal(environment?"使用环境变量":configured?"已配置，留空保留原值":"粘贴 API 密钥"));
+            input.setTooltip(Tooltip.create(Component.literal("密钥仅保存在本机，服务商分别保存配置，环境变量优先")));
+            input.addFormatter((s,offset)->Component.literal("*".repeat(s.length())).getVisualOrderText());
+            input.setValue(secret);input.setResponder(s->{secret=s;dirty=true;notice="";});
+        }));
+        modelSave();
+        if(data.has("usage"))control("任务用量与缓存",dropdown.equals("usage")?"收起 ▲":"展开 ▼",()->{
+            dropdown=dropdown.equals("usage")?"":"usage";rebuildWidgets();
+        });
+        if(!dropdown.equals("usage"))return;
         if(data.get("usage") instanceof JsonObject totals){
             for(String k:List.of("snapshot","delta")){
-                if(totals.has(k+"Input"))hint((k.equals("snapshot")?"初始及压缩快照":"追加轮次")+" · "+value(totals,k+"s","0")+" 次 · 命中 "
+                if(totals.has(k+"Input")&&totals.has(k+"Hits")&&totals.get(k+"Input").getAsLong()>0)hint((k.equals("snapshot")?"初始及压缩快照":"追加轮次")+" · "+value(totals,k+"s","0")+" 次 · 命中 "
                         +String.format(java.util.Locale.ROOT,"%.1f%%",100.0*totals.get(k+"Hits").getAsLong()/totals.get(k+"Input").getAsLong()));
             }
             hint("本任务规划 · 输入 "+value(totals,"inputTokens","未知")+" · 输出 "+value(totals,"outputTokens","未知")+" Token");
@@ -745,27 +953,8 @@ public final class ControlScreen extends Screen {
             hint(measured>0?"已上报缓存的输入命中率 "+String.format(java.util.Locale.ROOT,"%.1f%%",100.0*totals.get("cacheMeasuredHits").getAsLong()/measured)
                     +" · 近期上下文 "+(flag("cacheWarm")?"扩展":"常规"):"服务商暂未返回缓存用量");
         }
-        row(action("服务商   ‹   "+(model.go()?"OpenCode Go":"DeepSeek")+"   ›",()->leave(()->{
-            var next=Model.profile(!model.go());reset();model=next;dirty=true;notice="保存后切换服务商";rebuildWidgets();
-        })));
-        field("model","模型 ID",model.model());
-        field("contextTokens","会话上限 · Token",String.valueOf(model.contextTokens()));
-        hint("内置模型默认 131072，其他模型默认 32768。按实际窗口设置，已有配置保留。");
-        choose("thinking","思考模式",model.thinking(),"off","auto","on");
-        choose("effort","推理强度",model.effort(),"low","high","max");
-        choose("json","JSON 模式",String.valueOf(model.jsonMode()),"true","false");
-        hint("要求接口返回 JSON 对象，方便读取任务和参数。接口不支持时关闭。");
-        line(!Model.environmentKey(model).isBlank()?"使用环境变量，优先于密钥文件":
-                java.nio.file.Files.isRegularFile(Model.keyFile(model))?"本地密钥已配置":"尚未配置密钥",GOLD);
-        lines.add(new Line(22,top->{
-            var input=widget(new EditBox(font,cx,top,cw-5,17,Component.literal("新密钥")){
-                @Override protected net.minecraft.network.chat.MutableComponent createNarrationMessage(){return Component.literal("模型 API 密钥");}
-            });
-            input.setEditable(Model.environmentKey(model).isBlank());
-            input.setMaxLength(256);input.setHint(Component.literal("更新 API 密钥，留空保留原值"));
-            input.addFormatter((s,offset)->Component.literal("*".repeat(s.length())).getVisualOrderText());
-            input.setValue(secret);input.setResponder(s->{secret=s;dirty=true;confirm="";});
-        }));
+    }
+    private void modelSave(){
         var legacy=Model.keyFile(model).resolveSibling("localbot.key");
         if(!model.go()&&Model.environmentKey(model).isBlank()&&!java.nio.file.Files.exists(Model.keyFile(model))&&java.nio.file.Files.isRegularFile(legacy)){
             row(action("沿用旧版密钥",()->{
@@ -781,7 +970,6 @@ public final class ControlScreen extends Screen {
             }catch(NumberFormatException e){fail(new IllegalArgumentException("上下文上限请输入整数"));}
             catch(java.io.IOException|IllegalArgumentException e){fail(e);}
         });
-        hint("密钥仅保存在本机。服务商分别保存配置。已发出的模型请求不受影响。");
     }
     private JsonObject parsed(String k){return JsonParser.parseString(val(k)).getAsJsonObject();}
     private void skills(){
@@ -883,7 +1071,7 @@ public final class ControlScreen extends Screen {
 
     private JsonArray steps(){return JsonParser.parseString(val("steps")).getAsJsonArray();}
     private void stepList(){
-        editingStep=false;page="stepList";notice="";confirm="";rebuildWidgets();
+        editingStep=false;page="stepList";notice="";rebuildWidgets();
     }
     private void editStep(int n){
         stepIndex=n;var list=steps();
@@ -891,7 +1079,7 @@ public final class ControlScreen extends Screen {
         edits.put("stepTool",value(step,"tool",""));
         edits.put("stepArgs",step.has("args")?PRETTY.toJson(step.get("args")):"{}");
         edits.put("stepExpect",step.has("expect")?PRETTY.toJson(step.get("expect")):"");
-        page="step";pages.remove(key());editingStep=false;confirm="";rebuildWidgets();
+        page="step";pages.remove(key());editingStep=false;rebuildWidgets();
     }
     private void stepEditor(){
         titleText="本地技能  /  执行流程";
@@ -981,7 +1169,7 @@ public final class ControlScreen extends Screen {
     }
     private void pickPosition(String k,String name,String v,boolean player){
         field(k,name,v);
-        row(action(player?"使用玩家站位":"使用准星位置",()->{change(k,player?str("position"):pointed());rebuildWidgets();}));
+        row(action(player?"使用玩家站位":"使用准星位置",()->{change(k,player?playerPosition():pointed());rebuildWidgets();}));
     }
     private String pointed(){
         if(minecraft.hitResult instanceof net.minecraft.world.phys.EntityHitResult)return focus();
@@ -1001,7 +1189,7 @@ public final class ControlScreen extends Screen {
             int n=i;String k=owners.get(i);
             row(action((i+1)+"  "+optionText("originChoice",k)+"  ↑",()->{
                 if(n>0)Collections.swap(owners,n,n-1);change("sources",String.join(",",owners));rebuildWidgets();
-            }),action("移除来源",()->{owners.remove(n);change("sources",String.join(",",owners));rebuildWidgets();}));
+            }),danger("移除来源",()->{owners.remove(n);change("sources",String.join(",",owners));rebuildWidgets();}));
         }
         row(action("＋ 添加来源   ▼",()->{dropdown=dropdown.equals("sources")?"":"sources";rebuildWidgets();}));
         if(dropdown.equals("sources"))for(var k:obj("machines").keySet())if(!k.equals(id)&&!owners.contains(k))
@@ -1020,11 +1208,10 @@ public final class ControlScreen extends Screen {
             if(!label.contains(term.name())&&!code.contains(term.name()))continue;
             if(++found>24){hint("结果超过 24 项，请输入更完整的名称后再次匹配。");break;}
             lines.add(new Line(21,top->{
-                var tile=new Tile(cx,top,cw-4,18,term.prefix()+label+"   "+code,3,-1,()->{
+                itemRow(top,term.prefix()+label+"   "+code,it,()->{
                     change(key,key.equals("item")?term.prefix()+code:code);if(key.equals("item")&&term.form().equals(BoxedItems.FULL))change("mode","满盒");
                     dropdown="";rebuildWidgets();
                 });
-                tile.item=it;widget(tile);
             }));
         }
         if(found==0)hint("未匹配当前游戏语言的物品，可直接填写物品 ID。");
@@ -1054,21 +1241,51 @@ public final class ControlScreen extends Screen {
         if(page.equals("station")){
             var cfg=m.has("station")?AICraft.JSON.fromJson(m.get("station"),AssemblyStation.Config.class):new AssemblyStation.Config();
             line("九路输入 · 配方按行排列，空格留空",MINT);
-            row(primary("录制九路示范",()->record("$station")));
-            hint("按配方顺序给九路各放等量满盒，再打开工作台和可选装盒位，F8 返回复核。");
+            row(primary("录制完整示范",()->record("$station")));
+            hint("九路依次投等量标准满盒 → 开机 → 打开工作台合成 → 关机 → 装入潜影盒（自动装盒可跳过）→ 从出口取出成品满盒 → T+C。");
+            edits.putIfAbsent("laneOrder",cfg.laneOrder);
+            edits.putIfAbsent("tablePose",cfg.tablePose);edits.putIfAbsent("tableHit",cfg.tableHit);
+            edits.putIfAbsent("boxPose",cfg.boxPose);edits.putIfAbsent("boxHit",cfg.boxHit);
+            edits.putIfAbsent("outputA",cfg.outputA);edits.putIfAbsent("outputB",cfg.outputB);
+            if(!val("demoError").isBlank())hint("草稿已保留 · "+val("demoError"));
+            boolean recorded=!val("laneOrder").isEmpty()||edits.containsKey("onDemo");
+            if(recorded){
+                int n=0;
+                for(String lane:val("laneOrder").split(";"))if(!lane.isEmpty())line("输入 "+(++n)+"    "+lane,SUB);
+                if(edits.containsKey("onDemo")){
+                    hint("开机    "+val("onDemo"));hint("关机    "+val("offDemo"));
+                }
+                hint("合成姿态    "+val("tablePose")+"    命中 "+val("tableHit"));
+                if(!val("boxPose").isEmpty())hint("装盒姿态    "+val("boxPose")+"    命中 "+val("boxHit"));
+                hint("成品取出    "+val("outputA")+" 至 "+val("outputB"));
+                row(danger("放弃示范顺序并切换手动设置",()->{
+                    for(String k:List.of("laneOrder","tablePose","tableHit","boxPose","boxHit","outputA","outputB","demoError"))change(k,"");
+                    edits.remove("onDemo");edits.remove("offDemo");rebuildWidgets();
+                }));
+            }else{
             row(primary("读取投影子选区",()->selection("a","b")));
             field("a","输入角 A",cfg.a);field("b","输入角 B",cfg.b);
             choose("axis","排序轴",cfg.axis,"X","Y","Z");choose("direction","顺序",cfg.direction,"正序","逆序");
             for(int i=0;i<cfg.layout.size();i++)line("已保存 #"+(i+1)+"   "+cfg.layout.get(i),SUB);
+            }
+            edits.putIfAbsent("a",cfg.a);edits.putIfAbsent("b",cfg.b);
+            edits.putIfAbsent("axis",cfg.axis);edits.putIfAbsent("direction",cfg.direction);
             pickPosition("stand","合成站位",cfg.stand,true);pickPosition("table","工作台",cfg.table,false);
             field("slots","空槽 9–36",""+cfg.slots);
             choose("packing","装盒方式",cfg.packing,"机器人装盒","机器自动");
             pickPosition("packStand","装盒站位",cfg.packStand,true);pickPosition("box","换盒位置",cfg.box,false);
             field("timeout","换盒等待秒",""+cfg.timeout);
-            hint("还需在区域配置中添加空盒供应和装盒输出。启动前先设置开关脚本。");
+            hint(recorded?"演示写入开关流程和装盒输出，空盒供应需单独登记。":"需另行配置空盒供应、装盒输出与开关流程。");
             submit("校验并保存",()->{
-                var entry=new JsonObject();for(String k:List.of("a","b","axis","direction","stand","table","packing","packStand","box","slots","timeout"))entry.addProperty(k,val(k));
-                form.add("entry",entry);saveMachine(form);
+                if(!val("demoError").isBlank())throw new IllegalArgumentException(val("demoError"));
+                var entry=new JsonObject();
+                for(String k:List.of("a","b","axis","direction","stand","table","packing","packStand","box","slots","timeout",
+                        "laneOrder","tablePose","tableHit","boxPose","boxHit","outputA","outputB"))entry.addProperty(k,val(k));
+                form.add("entry",entry);
+                if(edits.containsKey("onDemo")){
+                    form.addProperty("demoOn",val("onDemo"));form.addProperty("demoOff",val("offDemo"));
+                    ask("保存九路、交互姿态和成品出口，并替换本机的开机与关机流程？",()->saveMachine(form));
+                }else saveMachine(form);
             });return;
         }
         if(page.equals("assemble")){
@@ -1111,7 +1328,7 @@ public final class ControlScreen extends Screen {
             var dest=new ArrayList<String>();dest.add("");for(var k:obj("machines").keySet())if(!k.equals(id))dest.add(k);
             choose("destination","输出机器 · 空为本机",value(o,"destination",""),dest.toArray(String[]::new));
             if(!val("destination").isBlank())hint(value(obj("machines").getAsJsonObject(val("destination")),"name",val("destination"))+" · 按物品自动匹配相应出口");
-            hint("录制时会实际操作机器，按 F8 结束。开关流程留空时继承公共流程。");
+            hint("录制时会实际操作机器，按 T+C 结束。开关流程留空时继承公共流程。");
             flow("on","开机",value(o,"on",""));
             flow("run","开机后操作",value(o,"run",""));
             flow("off","关机",value(o,"off",""));
@@ -1153,7 +1370,7 @@ public final class ControlScreen extends Screen {
             }
             if(val("role").equals("存入")){
                 row(primary("用快捷栏第 9 格演示存入",()->record("after",true)));
-                hint("将样例移入一个容器或对准入口投出，再演示后续操作，按 F8 结束。样例会实际转移。");
+                hint("将样例移入一个容器或对准入口投出，再演示后续操作，按 T+C 结束。样例会实际转移。");
                 optionalField("priority","杂物优先级",value(o,"priority","0"));
                 if(advanced)hint("0 不用于杂物；正数越小越优先。支持 全部、仅标准满盒、除标准满盒，或空格分隔以下类别。");
                 if(advanced){
@@ -1168,7 +1385,7 @@ public final class ControlScreen extends Screen {
                 String oldButton=value(o,"button","");
                 String after=value(o,"after","");
                 if(after.isBlank()&&!oldButton.isBlank())after="button "+oldButton;
-                hint("需要触发时，空手演示存入后的操作，按 F8 结束。无需触发可留空。");
+                hint("需要触发时，空手演示存入后的操作，按 T+C 结束。无需触发可留空。");
                 flow("after","存入后操作",after);
                 if(!Set.of("容器","实体容器").contains(val("method"))){
                     pickPosition("stand","站位",value(o,"stand",""),true);pickPosition("look","投递目标",value(o,"look",""),false);
@@ -1237,7 +1454,7 @@ public final class ControlScreen extends Screen {
                 if(hall){
                     line("已登记 "+(m.has("traders")?m.getAsJsonArray("traders").size():0)+" 名村民",MINT);
                     hint("从操作平台向外识别，需视线可达。重新扫描会替换本交易所的名单。");
-                    row(primary("扫描并登记平台附近村民",()->{form.addProperty("part","traders");saveMachine(form);}),
+                    row(danger("扫描并登记平台附近村民",()->{form.addProperty("part","traders");saveMachine(form);}),
                         action("查看已知报价",()->tool("trade.list",args("id",id))));
                 }
                 String mode=Warehouse.control(m);
@@ -1288,12 +1505,14 @@ public final class ControlScreen extends Screen {
                         row(danger("忽略",()->alert("ignore")),danger("移交",()->alert("handoff")));
                     }
                 }
-                row(new Action("删除机器档案",2,()->execute("removeMachine",args("id",id))));
+                String target=id;
+                row(new Action("删除机器档案",2,()->ask("永久删除机器「"+value(m,"name",target)+"」的档案、区域和录制流程？世界中的方块会保留。",
+                        ()->execute("removeMachine",args("id",target,"revision",rev)))));
             }
             case "profile"->{
                 if(id.isEmpty())edits.putIfAbsent("id","m"+UUID.randomUUID().toString().replace("-",""));
                 field("name","名称",value(m,"name",""));
-                if(id.isEmpty())hint("站在操作平台上保存即可自动识别维度和站位。");
+                if(id.isEmpty())hint("按 T+C 暂时收起，再按 T+C 返回。站到平台后点「使用当前站位」，再保存。");
                 String prior=value(m,"template","生产");
                 String group=value(m,"category",Warehouse.storage(m)?"存储":Set.of("加工","复杂配方合成站","大型熔炉组","自动合成机").contains(prior)?"加工":"生产");
                 choose("category","机器类别",group,"生产","加工","存储","辅助");
@@ -1310,6 +1529,7 @@ public final class ControlScreen extends Screen {
                 edits.putIfAbsent("template",prior);
                 optionalField("dimension","所在维度",value(m,"dimension",dimension()));
                 optionalField("anchor","锚点坐标",id.isEmpty()?str("position"):m.has("anchorConfirmed")&&m.get("anchorConfirmed").getAsBoolean()?coords(m.get("anchor")):"");
+                row(action("使用当前站位",()->{change("anchor",playerPosition());change("dimension",dimension());rebuildWidgets();}));
                 edits.putIfAbsent("control",Warehouse.control(m));
                 if(val("category").equals("存储")&&(!m.has("on")||m.getAsJsonArray("on").isEmpty()))edits.put("control","自动运行");
                 else if(advanced)choose("control","控制方式",Warehouse.control(m),Warehouse.MODES);
@@ -1330,7 +1550,7 @@ public final class ControlScreen extends Screen {
             case "on","off"->{
                 StringJoiner list=new StringJoiner("\n");
                 m.getAsJsonArray(page).forEach(step->list.add(step.getAsString()));
-                hint("录制时会实际操作机器。请空手演示或输入完整 /player 命令，按 F8 结束。点击任一步可编辑。");
+                hint("录制时会实际操作机器。请空手演示或输入完整 /player 命令，按 T+C 结束。点击任一步可编辑。");
                 flow("steps",page.equals("on")?"开机流程":"关机流程",list.toString());
                 if(page.equals("on")&&m.getAsJsonArray("off").isEmpty())hint("单个拉杆自动生成反向关机，单个按钮默认一键启动。");
                 submit("保存流程",()->{form.addProperty("steps",val("steps"));saveMachine(form);});
@@ -1467,6 +1687,16 @@ public final class ControlScreen extends Screen {
         catch(RuntimeException e){notice=e.getMessage();}
     }
     private void body(){
+        if(page.isEmpty()&&parent instanceof dev.aicraft.v1.client.SettingsScreen){
+            titleText="伙伴设置";
+            info("当前伙伴",RobotLook.label(),INK);
+            control("名称与皮肤","编辑外观",()->go("appearance",""));
+            control("自主行为与补给","配置规则",()->go("gear",""));
+            control("随身扩容","管理容器",()->go("pocket",""));
+            control("工程偏好与仓储","打开工程偏好",()->ProjectScreen.preferences(this));
+            hint(str("service"));
+            return;
+        }
         if(page.equals("appearance")){
             field("nickname","显示名称 · 留空恢复默认",str("nickname"));
             choose("arms","皮肤模型",flag("slim")?"细手臂":"标准","标准","细手臂");
@@ -1556,12 +1786,13 @@ public final class ControlScreen extends Screen {
                         row(primary("将选中物品绑定为随身扩容",()->send("bind",args("id",type,"slot",selectedSlot),null)));
                 }
             }else line("悬停查看物品  ·  点选查看详情或绑定扩容  ·  金色为任务占用",SUB);
-            row(primary("随身扩容",()->go("pocket","")),action("立即刷新",this::load));
-        }else row(primary("召唤机器人",()->quick("spawn")));
-        row(primary("补给与杂物",()->go("gear","")),action("执行补给",()->tool("pack.service",new JsonObject())),action("拆出空盒",()->tool("pack.unbundle",new JsonObject())));
-        row(action("名称与皮肤   ·   "+(str("nickname").isBlank()?"默认":str("nickname")),()->go("appearance","")));
+            actions(primary("随身扩容",()->go("pocket","")),
+                    action("伙伴外观",()->go("appearance","")),action("补给规则",()->go("gear","")),
+                    action("执行补给",()->tool("pack.service",new JsonObject())),
+                    action("拆出空盒",()->tool("pack.unbundle",new JsonObject())),
+                    danger("收回伙伴",()->quick("dismiss")));
+        }else actions(primary("召唤伙伴",()->quick("spawn")),action("伙伴外观",()->go("appearance","")),action("补给规则",()->go("gear","")));
         hint(str("service"));
-        if(pack!=null)row(danger("收回机器人",()->quick("dismiss")));
     }
     private void grid(List<ItemStack> slots,int start,int count,boolean main){
         int size=Math.clamp((cw-5)/9,18,27);
@@ -1584,7 +1815,7 @@ public final class ControlScreen extends Screen {
                     @Override protected void extractContents(GuiGraphicsExtractor g,int mx,int my,float dt){
                         int x=getX(),y=getY(),n=getWidth(),pad=(n-16)/2;
                         g.fill(x,y,x+n,y+n,isHoveredOrFocused()?MINT:border);
-                        g.fill(x+1,y+1,x+n-1,y+n-1,isHoveredOrFocused()?0xff365464:gear?0xff203f46:0xff192f3a);
+                        g.fill(x+1,y+1,x+n-1,y+n-1,isHoveredOrFocused()?0xff555555:gear?0xff393939:0xff252525);
                         if(stack.isEmpty())g.centeredText(font,Component.literal(empty),x+n/2,y+(n-8)/2,SUB);
                         else{
                             g.item(stack,x+pad,y+pad);g.itemDecorations(font,stack,x+pad,y+pad);
@@ -1620,10 +1851,9 @@ public final class ControlScreen extends Screen {
             boolean open=k.equals(val("$open"));
             String text=name+"    "+val(k+"min")+" / "+val(k+"warn")+" / "+val(k+"target")+"   "+(open?"▲":"▼");
             lines.add(new Line(21,top->{
-                var tile=new Tile(cx,top,cw-4,18,text,open?1:3,-1,()->{
+                itemRow(top,text,it,()->{
                     edits.put("$open",open?"":k);dropdown="";rebuildWidgets();
                 });
-                tile.item=it;widget(tile);
             }));
             if(!open)continue;
             itemField(k+"item",code);
@@ -1803,28 +2033,5 @@ public final class ControlScreen extends Screen {
             multi("args","工具参数 · JSON 对象","{}",65536);
             row(danger("提交 "+id,()->tool(id,parsed("args"))));
         }
-    }
-    private void display(){
-        line("本机显示偏好",MINT);
-        option("hud","浮窗总开关 · F9");
-        option("project","工程进度");
-        option("activity","任务与机器状态");
-        option("expanded","展开排队任务");
-        option("operation","当前操作和进度");
-        option("machines","机器与检查点");
-        option("right","浮窗靠右 · 关闭后靠左");
-        option("opaque","深色背景");
-        for(String k:List.of("rows","scale")){
-            int v=DisplaySettings.number(k,k.equals("rows")?3:100);
-            row(action((k.equals("rows")?"排队展示数量   "+v:"浮窗缩放   "+v+"%")+"   ▼",()->{
-                DisplaySettings.numberSet(k,k.equals("rows")?v%6+1:v>=125?75:v+25);rebuildWidgets();
-            }));
-        }
-        hint("右上角合并显示工程进度、任务和机器状态。F9 切换浮窗，按键可在游戏选项中修改。");
-    }
-    private void option(String key,String name){
-        row(action(name+"    "+(DisplaySettings.enabled(key)?"开启":"关闭"),()->{
-            DisplaySettings.toggle(key);rebuildWidgets();
-        }));
     }
 }

@@ -19,7 +19,7 @@ public final class SessionFeed {
     private static List<Task> tasks = List.of();
     private static List<Machine> machines = List.of();
     private static List<Checkpoint> checkpoints=List.of();
-    private static volatile long revision;
+    private static volatile long revision,eventRevision;
     private static boolean available;
 
     private SessionFeed() {}
@@ -27,14 +27,27 @@ public final class SessionFeed {
     static synchronized void publish(String task, String kind, String text) {
         String line = text.replace('\n', ' ').replace('\r', ' ').strip();
         if (line.length() > 240) line = line.substring(0, 239) + "…";
+        if("model/plan".equals(kind)&&task!=null){
+            planTask=task;
+            lastPlan=line.startsWith("计划 · ")?line.substring(5):line;
+        }
         events.addLast(new Entry(task, new Event(kind, line)));
+        eventRevision++;
         if (events.size() > LIMIT) events.removeFirst();
         revision++;
     }
 
     private static volatile String progress="";
     public static String progress(){return progress;}
-    static synchronized void goal(List<Task> rows,String text) {
+    public record Detail(String stage,String tool,long requests,long input,long output,long measured,long hits){}
+    private static String planTask="",lastPlan="";
+    private static volatile Detail detail;
+    public static Detail detail(){return detail;}
+    public static synchronized String plan(){
+        return !tasks.isEmpty()&&tasks.getFirst().current()&&tasks.getFirst().id().equals(planTask)?lastPlan:"";
+    }
+    static synchronized void goal(List<Task> rows,String text,Detail stats) {
+        detail=stats;
         progress=text;
         available = true;
         tasks = List.copyOf(rows);
@@ -50,6 +63,12 @@ public final class SessionFeed {
         revision++;
     }
 
+    /** The full session list is only copied for the open log, never on the HUD render path. */
+    public static long eventRevision(){return eventRevision;}
+    public static synchronized List<Event> history(){
+        return events.reversed().stream().map(Entry::event).toList();
+    }
+
     public static synchronized Snapshot snapshot() {
         String current = !tasks.isEmpty() && tasks.getFirst().current() ? tasks.getFirst().id() : null;
         var recent = new ArrayList<Event>();
@@ -63,7 +82,8 @@ public final class SessionFeed {
     }
 
     static synchronized void clear() {
-        events.clear();progress="";
+        eventRevision++;events.clear();progress="";planTask="";lastPlan="";detail=null;
+        GuideFeed.publish(null);
         available = false;
         tasks = List.of();
         machines = List.of();

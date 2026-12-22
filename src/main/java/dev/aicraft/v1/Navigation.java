@@ -82,7 +82,18 @@ final class Navigation implements Work {
     Navigation exploreFrontier() { exploreFrontier=true; return this; }
     private boolean dryPassage;
     Navigation dryPassage() { dryPassage=true; return traversalOnly(); }
+    private boolean descent;
+    Navigation descent(){descent=true;return dryPassage();}
     private BlockPos accessTarget;
+    private net.minecraft.world.entity.Entity accessEntity;
+    private net.minecraft.world.phys.AABB sampledBounds;
+    private boolean limited;
+    private int candidates,denied,obstructed,outOfReach;
+    Navigation entity(net.minecraft.world.entity.Entity e){
+        accessEntity=e;
+        sampledBounds=e.getBoundingBox();
+        return container(e.blockPosition());
+    }
     Navigation container(BlockPos pos){accessTarget=pos;return traversalOnly();}
     Navigation traversalOnly() { traversalOnly=true; return this; }
     /** A goal set is searched together; do not reduce it to the nearest coordinate. */
@@ -103,12 +114,50 @@ final class Navigation implements Work {
                 (face==null || hit.getDirection()==face) && hit.getLocation().distanceToSqr(point)<.003 ? hit : null;
     }
 
+    private List<BlockPos> remaining=List.of();
+    private PathExecutor shown;
+    private int shownIndex=-1;
+    private BlockPos operationTarget;
+    void operationTarget(BlockPos pos){operationTarget=pos;}
+
     @Override public Receipt tick() {
+        var receipt=advance();
+        if(receipt==null){
+            var active=stable==0?path:null;
+            int index=active==null?-1:active.getPosition();
+            if(active!=shown||shownIndex!=index){
+                shown=active;shownIndex=index;
+                if(active==null)remaining=List.of();
+                else{
+                    var positions=active.getPath().positions();
+                    int start=Math.clamp(index+1,0,positions.size());
+                    remaining=List.copyOf(positions.subList(start,positions.size()));
+                }
+            }
+            var block=operationTarget!=null?operationTarget:accessTarget!=null?accessTarget:
+                    suppliedGoal==null&&(mode==Mode.TOUCH||mode==Mode.TOP)?target:null;
+            GuideFeed.route(WorldAccess.dimension(world),remaining,accessEntity==null?block:null,accessEntity==null?null:accessEntity.getUUID(),blocker);
+        }
+        return receipt;
+    }
+
+    private Receipt advance() {
         if (!body.online() || body.generation() != generation || actor.level() != world || !actor.isAlive()) {
             return finish("BODY_CHANGED");
         }
-        if(accessTarget!=null&&world.isLoaded(accessTarget)&&MachineAccess.close(actor,accessTarget))return finish(null);
-        if (++ticks > 20 * 90) return finish("NAVIGATION_TIMEOUT");
+        if(accessEntity!=null){
+            if(accessEntity.isRemoved()||accessEntity.level()!=world||world.getEntityInAnyDimension(accessEntity.getUUID())!=accessEntity)
+                return finish("ENTITY_CHANGED");
+            if(!accessEntity.blockPosition().equals(accessTarget))return finish("ENTITY_MOVED");
+            if(!sampledBounds.equals(accessEntity.getBoundingBox())&&ticks%5==0){
+                sampledBounds=accessEntity.getBoundingBox();
+                if(!invalidate("ENTITY_MOVED"))return finish("ENTITY_MOVED");
+            }
+        }
+        if(accessTarget!=null&&ticks==0&&world.isLoaded(accessTarget))MachineAccess.refreshFor(world,accessTarget);
+        if(accessTarget!=null&&world.isLoaded(accessTarget)
+                && MachineAccess.accessible(actor,actor.blockPosition(),actor.getEyePosition(),accessTarget,accessEntity))return finish(null);
+        if (++ticks > 20 * (descent?25:90)) return finish("NAVIGATION_TIMEOUT");
         if (suppliedGoal==null && (world.isOutsideBuildHeight(target) || !world.getWorldBorder().isWithinBounds(target)))
             return finish("TARGET_OUTSIDE_WORLD");
         if (suppliedGoal==null && actor.blockPosition().distSqr(target) > 256 * 256) return finish("TARGET_OUT_OF_RANGE");
@@ -116,7 +165,7 @@ final class Navigation implements Work {
         if (suppliedGoal==null && state==null && !exploreFrontier) return finish("TARGET_UNLOADED");
         engine.traversalOnly(traversalOnly || state==null);
         if (state!=null && expectedBlock!=null && !expectedBlock.equals(WorldAccess.id(state))) return finish("TARGET_CHANGED");
-        if (resolver==null && state!=null && (mode==Mode.TOUCH || mode==Mode.TOP) && state.isAir()) return finish("TARGET_IS_AIR");
+        if (accessTarget==null && resolver==null && state!=null && (mode==Mode.TOUCH || mode==Mode.TOP) && state.isAir()) return finish("TARGET_IS_AIR");
         if (suppliedGoal==null && state!=null && mode==Mode.FEET && state.getFluidState().isEmpty()) {
             var below=WorldAccess.state(world,target.below());
             if (below!=null && below.getCollisionShape(world,target.below()).isEmpty()
@@ -177,13 +226,15 @@ final class Navigation implements Work {
         if (search == null) {
             if (goal==null) goal=suppliedGoal!=null?suppliedGoal:
                     state==null ? new GoalBlock(mode==Mode.TOP?target.above():target) : makeGoal();
-            if (goal == null) return finish("NO_INTERACTION_STANCE");
+            if (goal == null) return finish(limited?"INTERACTION_SCAN_INCOMPLETE":"NO_INTERACTION_STANCE");
             if (segments >= 12) return finish("SEGMENT_BUDGET");
             pathing.setStart(feet);
             var calculation = pathing.secretInternalGetCalculationContext();
-            search = new AStarPathFinder(feet, feet.x, feet.y, feet.z, goal, new Favoring(null, calculation), calculation);
+            search = new AStarPathFinder(feet, feet.x, feet.y, feet.z, goal, Partner.avoidDanger(world,new Favoring(null, calculation)), calculation);
             if (dryPassage) search.transitionFilter((from,to) -> SafeExcavation.dry(WorldAccess.state(world,to))
-                    && SafeExcavation.dry(WorldAccess.state(world,to.above())));
+                    && SafeExcavation.dry(WorldAccess.state(world,to.above()))
+                    && (!descent||from.getY()-to.getY()<=2&&origin.distSqr(to)<=24*24
+                        && !MachineAccess.protectedAt(world,to)&&SafeExcavation.safeStanding(world,actor,to)));
             search.exploreFrontier(exploreFrontier);
             searchStart = feet;
             pathing.setSearch(search);
@@ -316,6 +367,7 @@ final class Navigation implements Work {
         if (suppliedGoal!=null) return suppliedGoal;
         if (mode == Mode.FEET || mode == Mode.TOP) return new GoalBlock(mode == Mode.TOP ? target.above() : target);
         var positions = stances();
+        if(positions.isEmpty()&&limited&&MachineAccess.extend(world,accessTarget==null?target:accessTarget))positions=stances();
         return positions.isEmpty() ? null : new GoalComposite(positions.stream().map(GoalBlock::new).toArray(Goal[]::new));
     }
 
@@ -325,9 +377,39 @@ final class Navigation implements Work {
             return WorldAccess.standable(world,actor,point)?List.of(point):List.of();
         }
         var positions = new ArrayList<BlockPos>();
+        var anchor=accessTarget==null?target:accessTarget;
+        limited=MachineAccess.refreshFor(world,anchor);
+        candidates=denied=obstructed=outOfReach=0;
         int reach = mode == Mode.NEAR ? radius : 4, height = mode == Mode.NEAR ? vertical : 3;
-        for (var pos : BlockPos.betweenClosed(target.offset(-reach, -height, -reach), target.offset(reach, height, reach))) {
-            if (!MachineAccess.stance(world,pos,target)||!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())
+        if(accessTarget!=null){
+            double range=accessEntity==null?actor.blockInteractionRange()+2:
+                    actor.entityInteractionRange()+Math.max(accessEntity.getBbWidth(),accessEntity.getBbHeight());
+            limited|=range>16;
+            reach=Math.min(16,(int)Math.ceil(range));
+            height=reach+2;
+        }
+        for (var pos : BlockPos.betweenClosed(anchor.offset(-reach, -height, -reach), anchor.offset(reach, height, reach))) {
+            if(!world.isLoaded(pos)){limited=true;continue;}
+            if(accessTarget!=null){
+                double range=accessEntity==null?actor.blockInteractionRange()+1:actor.entityInteractionRange();
+                var bounds=accessEntity==null?new net.minecraft.world.phys.AABB(anchor):accessEntity.getBoundingBox();
+                if(!MachineAccess.inRange(bounds,Vec3.atBottomCenterOf(pos).add(0,actor.getEyeHeight(),0),range+1)){
+                    outOfReach++;continue;
+                }
+            }
+            if(!MachineAccess.stance(world,pos,anchor)){denied++;continue;}
+            if(accessTarget!=null){
+                double floor=MachineAccess.surface(world,pos);
+                if(!Double.isFinite(floor)){
+                    if(!WorldAccess.standable(world,actor,pos)){obstructed++;continue;}
+                    floor=pos.getY();
+                }
+                var eye=Vec3.atBottomCenterOf(pos).add(0,actor.getEyeHeight()+floor-pos.getY(),0);
+                if(MachineAccess.accessible(actor,pos,eye,anchor,accessEntity))positions.add(pos.immutable());
+                else outOfReach++;
+                continue;
+            }
+            if (!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())
                     || !(WorldAccess.standable(world, actor, pos)||MachineAccess.protectedAt(world,target)&&Double.isFinite(MachineAccess.surface(world,pos)))) continue;
             if (mode == Mode.NEAR) {
                 if (near(pos)) positions.add(pos.immutable());
@@ -336,10 +418,9 @@ final class Navigation implements Work {
             double floor=MachineAccess.protectedAt(world,target)?MachineAccess.surface(world,pos):pos.getY();
             if(!Double.isFinite(floor))continue;
             var eye = Vec3.atBottomCenterOf(pos).add(0, actor.getEyeHeight()+floor-pos.getY(), 0);
-            boolean accessible=accessTarget!=null&&SupplyScope.parts(world,accessTarget).stream()
-                .anyMatch(q->world.mayInteract(actor,q)&&new net.minecraft.world.phys.AABB(q).distanceToSqr(eye)<Math.pow(actor.blockInteractionRange(),2));
-            if (accessible||accessTarget==null&&contactFrom(eye)!=null) positions.add(pos.immutable());
+            if(contactFrom(eye)!=null)positions.add(pos.immutable());
         }
+        candidates=positions.size();
         positions.sort(Comparator.comparingDouble(actor.blockPosition()::distSqr));
         return positions;
     }
@@ -352,7 +433,7 @@ final class Navigation implements Work {
     private Receipt finish(String failure) {
         cancel();
         var evidence = new LinkedHashMap<String, Object>();
-        evidence.put("target", WorldAccess.coords(target));
+        evidence.put("target", WorldAccess.coords(accessTarget==null?target:accessTarget));
         evidence.put("dimension", WorldAccess.dimension(world));
         evidence.put("mode", mode.name().toLowerCase(Locale.ROOT));
         var stateAtTarget = WorldAccess.state(world, target);
@@ -369,6 +450,9 @@ final class Navigation implements Work {
             var state = WorldAccess.state(actor.level(), support);
             if (state != null) evidence.put("support", List.of(WorldAccess.coords(support), WorldAccess.id(state)));
         }
+        if(accessEntity!=null)evidence.put("entity",accessEntity.getStringUUID());
+        if(accessTarget!=null||mode==Mode.TOUCH)evidence.put("stances",java.util.Map.of(
+                "candidates",candidates,"restricted",denied,"obstructed",obstructed,"outOfReach",outOfReach,"incomplete",limited));
         evidence.put("segments", segments);
         evidence.put("nodes", nodes);
         if (lastPrefix != null) evidence.put("prefixEnd", WorldAccess.coords(lastPrefix));

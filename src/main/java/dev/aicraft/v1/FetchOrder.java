@@ -70,7 +70,7 @@ final class FetchOrder {
             boolean again=order.startsWith("再")||order.startsWith("帮我再");
             String name=q.item();
             if(name.isBlank()&&(!again||!previous))return null;
-            String item=name.isBlank()&&again&&previous?get(last,"item",""):resolve.apply(name.equals("空潜影盒")?"minecraft:shulker_box":name);
+            String item=name.isBlank()&&again&&previous?get(last,"item",""):resolve.apply(Set.of("空盒","空潜影盒","空的潜影盒").contains(name)?"minecraft:shulker_box":name);
             int max=size.applyAsInt(item);
             long count=(long)q.boxes()*27*max+(long)q.halves()*27*max/2+(long)q.stacks()*max+q.pieces();
             if(item.equals("minecraft:air")||count<1||count>100000||q.boxes()>0&&loose||q.halves()>0&&max%2!=0)return null;

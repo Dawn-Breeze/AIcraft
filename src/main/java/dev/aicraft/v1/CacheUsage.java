@@ -18,7 +18,7 @@ final class CacheUsage {
         if(w==null || w.size()<4)return false;
         long hits=0,total=0;
         for(var sample:w){var pair=sample.getAsJsonArray();hits+=pair.get(0).getAsLong();total+=pair.get(1).getAsLong();}
-        return total>0 && hits*10>=total*9;
+        return total>0 && hits*100>=total*95 && total-hits<=2400L*w.size();
     }
     static void record(JsonObject g,Map<String,Object> data,boolean snapshot){
         for(String field:List.of("inputTokens","outputTokens","reasoningTokens","cacheReadTokens","cacheWriteTokens","cacheMissTokens"))

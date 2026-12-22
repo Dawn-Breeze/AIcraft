@@ -146,7 +146,21 @@ final class SafeExcavation implements Work {
         if (!plant && !toSurface) mineralTargets=List.of(target);
     }
 
+    private List<Step> shownPath;
+    private int shownCursor;
+    private List<BlockPos> shownSteps=List.of();
     @Override public Receipt tick() {
+        var result=advanceExcavation();
+        if(result==null&&path!=null&&cursor>=0&&cursor<path.size()){
+            if(shownPath!=path||shownCursor!=cursor){
+                shownPath=path;shownCursor=cursor;
+                shownSteps=path.subList(cursor,path.size()).stream().map(step->step.to().immutable()).toList();
+            }
+            GuideFeed.excavation(WorldAccess.dimension(world),shownSteps);
+        }
+        return result;
+    }
+    private Receipt advanceExcavation() {
         if (!body.online() || body.player()!=actor || actor.level()!=world) return finish("BODY_CHANGED");
         if (water!=null) return waterTick();
         if (breaking!=null) return breakTick();
@@ -509,7 +523,7 @@ final class SafeExcavation implements Work {
             });
             var context=new CalculationContext(mineralEngine);
             var start=mineralEngine.getPlayerContext().playerFeet();
-            mineralSearch=new AStarPathFinder(start,start.getX(),start.getY(),start.getZ(),mineralGoal(true),new Favoring(null,context),context);
+            mineralSearch=new AStarPathFinder(start,start.getX(),start.getY(),start.getZ(),mineralGoal(true),Partner.avoidDanger(world,new Favoring(null,context)),context);
             // Keep Baritone's costs/search, but only admit movements our guarded stair
             // executor supports. No straight-down mining, pillars, parkour or blind falls.
             mineralSearch.movementFilter(move -> Math.abs(move.xOffset)+Math.abs(move.zOffset)==1
@@ -656,6 +670,7 @@ final class SafeExcavation implements Work {
         if (!path.isEmpty()) segments++;
     }
 
+    private Favoring dangerWeights;
     private void expand(Node node,BlockPos to) {
         var step=step(node.feet,to);
         if (step==null) return;
@@ -664,6 +679,9 @@ final class SafeExcavation implements Work {
                     || ancestor.via!=null && ancestor.via.clearance.contains(to.below())) return;
         }
         int cost=node.cost+(passages.contains(world,to)?1:2);
+        if(dangerWeights==null)dangerWeights=Partner.avoidDanger(world,new Favoring());
+        cost+=(int)Math.ceil(dangerWeights.calculate(dev.aicraft.baritone.api.utils.BetterBlockPos.longHash(
+                to.getX(),to.getY(),to.getZ()))-1);
         int risk=0;
         for (var pos : step.clearance) if (!free(pos,WorldAccess.state(world,pos))) {
             cost+=3;

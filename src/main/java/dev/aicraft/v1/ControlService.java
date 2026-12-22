@@ -44,6 +44,7 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         data.addProperty("transfer",transfer);
         data.addProperty("current",ledger.goal==null?"":ledger.id());
         data.addProperty("portable",portable.enabled());
+        data.addProperty("hasProject",partner.engineering.plan!=null);
         data.addProperty("project",partner.engineering.name);
         data.addProperty("projectState",partner.engineering.status);
         data.add("tasks",json(ledger.tasks()));data.addProperty("progress",ledger.progress());
@@ -51,6 +52,8 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
             data.add("usage",ledger.goal.get("metrics").deepCopy());
             data.addProperty("cacheWarm",CacheUsage.warm(ledger.goal));
         }
+        if((section.equals("home")||section.equals("tasks"))&&ledger.goal!=null)
+            data.addProperty("currentStage",Warehouse.get(ledger.goal,"stage",""));
         if(section.equals("tasks")){
             if(ledger.goal!=null){
                 var g=ledger.goal;
@@ -61,10 +64,9 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
                     String description=tools.descriptions().getOrDefault(pending,"正在核对操作");
                     data.addProperty("pendingLabel",description.split("[，。；]",2)[0]);
                 }
-                if(g.has("stage"))data.addProperty("currentStage",Warehouse.get(g,"stage",""));
                 if(g.has("metrics"))data.add("taskMetrics",g.get("metrics").deepCopy());
                 data.addProperty("nextOperations",g.has(TaskPlan.QUEUE)?g.getAsJsonArray(TaskPlan.QUEUE).size():0);
-                if(g.has(TaskPlan.FIELD)&&online)data.add("remaining",TaskPlan.missing(g.getAsJsonObject(TaskPlan.FIELD),g.getAsJsonObject(DeliveryProof.FIELD),body.player()));
+                if(g.has(TaskPlan.FIELD)&&online)data.add("remaining",TaskPlan.missing(g,body.player()));
             }
             var questions=new JsonObject();
             for(var target:ledger.replyTargets(owner.getUUID().toString()))
@@ -165,7 +167,11 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
                     (action.equals("removeCheck")?"remove":action)+" "+MachineFiles.id(id));
             case "start","stopMachine","removeMachine","stock","show","alert","ask" -> {
                 var what=switch(action){case "removeMachine"->"remove";case "stopMachine"->"stop";default->action;};
-                if(action.equals("removeMachine"))partner.engineering.stock.rebuild=true;
+                if(action.equals("removeMachine")){
+                    if(!args.has("revision")||machines.revision(id)!=args.get("revision").getAsInt())
+                        throw new IllegalStateException("机器档案已变化，请刷新后重新确认");
+                    partner.engineering.stock.rebuild=true;
+                }
                 var result=machines.command(owner,what+" "+MachineFiles.id(id)+(text.isEmpty()?"":" "+text));
                 if(action.equals("show")||action.equals("stock")||action.equals("ask"))return json(result);
             }

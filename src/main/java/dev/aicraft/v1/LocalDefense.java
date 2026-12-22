@@ -30,6 +30,7 @@ final class LocalDefense implements Work {
     private final UUID requested;
     private final Set<UUID> screened;
     private final Set<BlockPos> rejected=new HashSet<>();
+    private Set<BlockPos> encounterRejected=Set.of();
     private int ticks, quiet, strikes, hits, defeats, guardTicks, nextMove, coverTicks, creeperRearmUntil;
     private boolean shielding, retreat, everRetreated;
     private float damage, observedHealth;
@@ -42,7 +43,7 @@ final class LocalDefense implements Work {
     private int lastCombatProgress;
     private double bestRange=Double.POSITIVE_INFINITY;
     private String lastMoveIssue="";
-    void continuation(int rounds){stalledRounds=rounds;}
+    void continuation(int rounds,Set<BlockPos> failed){stalledRounds=rounds;encounterRejected=failed;}
 
     LocalDefense(RobotBody body,Set<UUID> screened) {
         this(body,null,screened);
@@ -261,7 +262,13 @@ final class LocalDefense implements Work {
     private void tickMove() {
         var result=movement.tick();
         if (result==null) return;
-        if (!result.state().equals("verified")) { rejected.add(moveTo); lastMoveIssue=result.code(); }
+        if (!result.state().equals("verified")) {
+            rejected.add(moveTo); lastMoveIssue=result.code();
+            if(screened!=null){
+                encounterRejected.add(moveTo.immutable());
+                if(encounterRejected.size()>32)encounterRejected.remove(encounterRejected.iterator().next());
+            }
+        }
         cancelMove();
     }
 
@@ -318,7 +325,7 @@ final class LocalDefense implements Work {
     private boolean safeStance(BlockPos feet) {
         var actor=body.player();
         var support=WorldAccess.state(actor.level(),feet.below());
-        return !rejected.contains(feet) && support!=null
+        return !rejected.contains(feet) && !encounterRejected.contains(feet) && support!=null
                 && !support.is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
                 && !support.is(net.minecraft.world.level.block.Blocks.CAMPFIRE)
                 && !support.is(net.minecraft.world.level.block.Blocks.SOUL_CAMPFIRE)
