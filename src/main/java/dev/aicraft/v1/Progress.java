@@ -24,6 +24,14 @@ final class Progress {
     static void bodyLost(JsonObject t,JsonObject death){
         TaskPlan.count(t,"deaths",1);
         t.add("lastDeath",death.deepCopy());
+        if(death.has("feet")&&death.has("tick")&&death.has("dimension")){
+            var hazards=t.getAsJsonArray("recentHazards");
+            if(hazards==null)t.add("recentHazards",hazards=new JsonArray());
+            var entry=new JsonObject();
+            for(String k:List.of("dimension","feet","tick","lastDamage","tool"))if(death.has(k))entry.add(k,death.get(k));
+            hazards.add(entry);
+            while(hazards.size()>5)hazards.remove(0);
+        }
         replan(t,"BODY_CHANGED");
         t.remove("verifiedJob");t.remove("recoveryScene");
         // Geometry- and time-checked failures remain relevant after respawn.

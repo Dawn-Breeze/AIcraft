@@ -79,6 +79,11 @@ final class SafeExcavation implements Work {
     private final Set<BlockPos> visited=new HashSet<>(), rejectedStances=new HashSet<>();
     private final Set<Turn> rejectedTurns=new HashSet<>();
     private BlockPos origin, caveFoot;
+    private boolean settlingResume, returningToFoot;
+    private BlockPos settledAt, centerTarget;
+    private int centerTicks;
+    private String footingIssue="";
+    private final Set<BlockPos> recoveryAttempts=new HashSet<>();
     private BlockPos checkpoint, segmentOrigin;
     private Node frontier, detour;
     private Blocker blocker;
@@ -95,6 +100,18 @@ final class SafeExcavation implements Work {
     private int stagnantSegments, bestProgress, settleTicks;
     private String lastObstacle="";
     private int tunnelRadius=-1;
+    private int contactChecks,rayMisses;
+    private BlockPos bucketSource;
+    private BlockState sourceState;
+    private boolean staged, resuming, alternateSources;
+    private BlockPos resumePoint, requestedSource;
+    private final Set<BlockPos> triedSources=new HashSet<>();
+    private final Set<BlockPos> triedSeals=new HashSet<>();
+    private final Map<BlockPos,BlockPos> nearbyFlows=new LinkedHashMap<>();
+    private final List<Object> sealResults=new ArrayList<>();
+    private Work sealing;
+    private int settleFluid;
+    private List<BlockPos> alternatives=List.of();
     static Work tunnel(RobotBody body,com.google.gson.JsonObject args) {
         var actor=body.player();var feet=actor.blockPosition();var level=actor.level();
         var destination=Tools.position(args,"pos");
@@ -104,6 +121,22 @@ final class SafeExcavation implements Work {
         int budget=args.has("maxDig")?Tools.integer(args.get("maxDig"),"maxDig",1,1024):384;
         var task=egress(body,destination,budget,480).reconnect();
         task.tunnelRadius=args.has("radius")?Tools.integer(args.get("radius"),"radius",0,48):16;
+        if(args.has("bucketSource")){
+            var source=Tools.position(args,"bucketSource");
+            if(source.distSqr(destination)>Math.pow(task.tunnelRadius+actor.blockInteractionRange()+3,2))
+                throw new IllegalArgumentException("BUCKET_SOURCE_TOO_FAR");
+            var state=WorldAccess.state(level,source);
+            if(state==null || !(state.is(Blocks.WATER)||state.is(Blocks.LAVA)) || !state.getFluidState().isSource())
+                return Work.immediate(()->Receipt.blocked("NOT_A_FLUID_SOURCE"));
+            if(!level.getWorldBorder().isWithinBounds(source)||!level.mayInteract(actor,source)||!WorldGuard.risk(level,source).isEmpty())
+                return Work.immediate(()->Receipt.blocked("PROTECTED_TARGET"));
+            if(HandInventory.find(actor,body.cargoSlot(),s->s.is(net.minecraft.world.item.Items.BUCKET)&&CraftBatch.usable(s))<0)
+                return Work.immediate(()->Receipt.blocked("BUCKET_UNAVAILABLE",Map.of("supplies",MiningFeedback.supplies(body))));
+            task.bucketSource=source;
+            task.requestedSource=source;
+            task.alternateSources=state.is(Blocks.LAVA) && args.has("alternateSources") && Tools.bool(args,"alternateSources");
+            task.sourceState=state;
+        }
         return task;
     }
     private boolean targetBreak, caveApproach, started, editedStep, reconnect;
@@ -162,9 +195,27 @@ final class SafeExcavation implements Work {
     }
     private Receipt advanceExcavation() {
         if (!body.online() || body.player()!=actor || actor.level()!=world) return finish("BODY_CHANGED");
+        if (bucketSource!=null) {
+            if(WorldAccess.state(world,bucketSource)!=sourceState) return finish("TARGET_CHANGED");
+            if(!world.mayInteract(actor,bucketSource)||!WorldGuard.risk(world,bucketSource).isEmpty()) return finish("PROTECTED_TARGET");
+        }
+        if (sealing!=null) {
+            var result=sealing.tick();
+            if (result==null) return null;
+            sealing.cancel();
+            sealing=null;
+            sealResults.add(Map.of("code",result.code(),"evidence",result.evidence()));
+            if (!result.state().equals("verified")) return finish(result.code());
+            settleFluid=12;
+            beginSearch();
+            return null;
+        }
+        if (settleFluid>0) { settleFluid--; return null; }
         if (water!=null) return waterTick();
         if (breaking!=null) return breakTick();
         if (walking!=null) return walkTick();
+        if (centerTarget!=null) return centerOnSupport();
+        if (settlingResume) return settleResume();
         if (!started) {
             started=true;
             origin=actor.blockPosition().immutable();
@@ -172,21 +223,34 @@ final class SafeExcavation implements Work {
             bestProgress=remaining(origin);
             visited.add(origin);
             if (toSurface) {
+                if (tunnelRadius>=0 && resumePassage()) return null;
                 beginSearch();
                 return null;
             }
             var state=WorldAccess.state(world,target);
             if (state==null || !block.equals(WorldAccess.id(state))) return finish("MINERAL_TARGET_CHANGED");
             var hazard=mineralHazard(state);
-            if (hazard!=null && (!routedMineral() || mineralTargets.stream().noneMatch(this::usableMineral))) {
-                blocker=hazard; return finish("UNSAFE_MINERAL_FACE");
-            }
+            blocker=hazard;
             if (!room.getAsBoolean()) return finish("MINERAL_STORAGE_FULL");
-            if ((harvestMode()!=HandInventory.Mining.AUTO || harvestTool!=null || state.requiresCorrectToolForDrops()) && HandInventory.selectTool(actor,state,harvestTool,harvestMode(),3,true)<0)
+            body.miningFeedback.target = state;
+            if ((harvestMode()!=HandInventory.Mining.AUTO || harvestTool!=null || state.requiresCorrectToolForDrops()) && HandInventory.selectTool(body,state,harvestTool,harvestMode(),3,true)<0)
                 return finish(harvestTool!=null?"SHEARS_TOOL_UNAVAILABLE":harvestMode()==HandInventory.Mining.SILK_TOUCH?"SILK_TOUCH_TOOL_UNAVAILABLE":"NO_SUITABLE_TOOL");
+            if (hazard!=null && (!routedMineral() || mineralTargets.stream().noneMatch(this::usableMineral))) {
+                if (routedMineral() && canSealFace(body,target) && triedSeals.size()<4
+                        && triedSeals.add(hazard.position())) {
+                    sealing=FluidPreparation.seal(body,target,hazard.position());
+                    if (sealing!=null) { started=false; return null; }
+                }
+                return finish("UNSAFE_MINERAL_FACE");
+            }
+            blocker=null;
             if (routedMineral()) {
-                // Search every contact stance of the batch, regardless of distance or height.
-                // Memory is only an optimisation; real tunnels remain discoverable after restart.
+                if (hazard!=null) mineralTargets.stream().filter(this::usableMineral).findFirst().ifPresent(this::selectMineral);
+                bestProgress=remaining(origin);
+                if (deep(origin) && chooseMineral(origin,false)==null) {
+                    if (!resumePassage()) beginSearch();
+                    return null;
+                }
                 caveApproach=true;
                 caveFoot=origin;
                 walking=new Navigation(body,target,Navigation.Mode.FEET,null).goal(mineralGoal(false)).dryPassage();
@@ -211,7 +275,23 @@ final class SafeExcavation implements Work {
             return null;
         }
         if (tryWaterHarvest()) return null;
-        if (path==null) return routedMineral()?mineralSearchTick():searchTick();
+        if (path==null) {
+            if (routedMineral() && segmentOrigin==null) {
+                staged=deep(actor.blockPosition()) || localFallback;
+                if (staged && !usableMineral(target)) {
+                    var next=mineralTargets.stream().filter(this::usableMineral).findFirst();
+                    if (next.isEmpty()) {
+                        var state=WorldAccess.state(world,target);
+                        if (state==null || !block.equals(WorldAccess.id(state))) return finish("MINERAL_TARGET_CHANGED");
+                        blocker=mineralHazard(state);
+                        return finish("UNSAFE_MINERAL_FACE");
+                    }
+                    selectMineral(next.get());
+                    bestProgress=remaining(actor.blockPosition());
+                }
+            }
+            return routedMineral() && !staged ? mineralSearchTick() : searchTick();
+        }
         if (routedMineral()) {
             var nearby=chooseMineral(actor.blockPosition(),false);
             if (nearby!=null && !nearby.equals(target)) {
@@ -333,6 +413,12 @@ final class SafeExcavation implements Work {
 
     private Receipt breakTick() {
         var current=breaking;
+        if (targetBreak && routedMineral()) {
+            var state=WorldAccess.state(world,target);
+            if(state==null || !block.equals(WorldAccess.id(state)))return finish("MINERAL_TARGET_CHANGED");
+            var hazard=mineralHazard(state);
+            if(hazard!=null){blocker=hazard;return finish("UNSAFE_MINERAL_FACE");}
+        }
         if (targetBreak && !room.getAsBoolean()) return finish("MINERAL_STORAGE_FULL");
         var result=breaking.tick();
         if (result==null) return null;
@@ -348,8 +434,103 @@ final class SafeExcavation implements Work {
             editedStep=true;
             return null;
         }
+        if (targetBreak && current.missingTool()) return finish("NO_SUITABLE_TOOL");
         if (path!=null && cursor>=path.size()) rejectedStances.add(actor.blockPosition().immutable());
         return replan(result.code(),true);
+    }
+
+    private boolean localFallback;
+    private boolean deep(BlockPos feet) {
+        return target.getY()+SEGMENT_STEPS<feet.getY();
+    }
+
+    private boolean resumePassage() {
+        if (!deep(origin)) return false;
+        resumePoint=passages.resumePoint(actor,target);
+        if (resumePoint==null) return false;
+        resuming=caveApproach=true;
+        caveFoot=origin;
+        walking=new Navigation(body,resumePoint,Navigation.Mode.FEET,null).dryPassage();
+        return true;
+    }
+
+    // Stop dry navigation before starting a search. Residual motion can carry the
+    // player into the next cell between search slices, even after a timeout.
+    private Receipt settleResume() {
+        body.stop();
+        var feet=actor.blockPosition().immutable();
+        if (!actor.onGround() || !feet.equals(settledAt)) {
+            settledAt=actor.onGround()?feet:null;
+            if (++settleTicks<=40) return null;
+            footingIssue=actor.onGround()?"UNSTABLE_POSITION":"NOT_GROUNDED";
+            return finish("EXCAVATION_NEEDS_SAFE_START");
+        }
+        settlingResume=false;
+        if (!safeStanding(world,actor,feet) || !footing(feet.below())) return recoverFoot(feet);
+        if (feet.equals(resumePoint) && recoveryAttempts.isEmpty()) reused++;
+        caveFoot=feet;
+        checkpoint=feet;
+        bestProgress=remaining(feet);
+        beginSearch();
+        return null;
+    }
+
+    static boolean adjacentSupport(BlockPos feet,BlockPos supportedFeet) {
+        return feet.getY()==supportedFeet.getY() && feet.distManhattan(supportedFeet)==1;
+    }
+
+    // A player straddling a ledge can be grounded on the previous block.
+    // Step back only while that exact block still supports the player.
+    private Receipt centerOnSupport() {
+        var feet=actor.blockPosition();
+        if (centerTicks++<16 && actor.onGround() && adjacentSupport(feet,centerTarget)
+                && actor.getOnPos().above().equals(centerTarget) && dry(WorldAccess.state(world,feet))
+                && dry(WorldAccess.state(world,feet.above())) && safeStanding(world,actor,centerTarget)
+                && footing(centerTarget.below()) && WorldGuard.risk(world,centerTarget).isEmpty()) {
+            body.lookAt(net.minecraft.world.phys.Vec3.atCenterOf(centerTarget));
+            body.input(.6f,0,false,true,false,false,false);
+            return null;
+        }
+        body.stop();
+        centerTarget=null;
+        settlingResume=true;
+        settledAt=null;
+        beginSearch();
+        return null;
+    }
+
+    private Receipt recoverFoot(BlockPos feet) {
+        var floor=WorldAccess.state(world,feet.below());
+        var legs=WorldAccess.state(world,feet);
+        var head=WorldAccess.state(world,feet.above());
+        footingIssue=floor==null||legs==null||head==null?"UNLOADED":
+                !legs.getFluidState().isEmpty()||!head.getFluidState().isEmpty()||!floor.getFluidState().isEmpty()?"FLUID":
+                !footing(feet.below())?"UNSAFE_SUPPORT":"OBSTRUCTED_OR_HAZARDOUS";
+        if (resumePoint==null || !actor.onGround() || !dry(legs) || !dry(head)
+                || recoveryAttempts.size()>=2 || walked>=walkBudget) return finish("EXCAVATION_NEEDS_SAFE_START");
+        // Recenter on the current support first, then try a nearby dry route.
+        var candidates=new ArrayList<BlockPos>();
+        var supported=actor.getOnPos().above().immutable();
+        if(adjacentSupport(feet,supported))candidates.add(supported);
+        if(checkpoint!=null)candidates.add(checkpoint);
+        if(caveFoot!=null)candidates.add(caveFoot);
+        for(var d:Direction.Plane.HORIZONTAL)candidates.add(feet.relative(d));
+        for(var p:candidates){
+            if(p.equals(feet)||p.distSqr(feet)>4||recoveryAttempts.contains(p)
+                    ||!safeStanding(world,actor,p)||!footing(p.below())||!WorldGuard.risk(world,p).isEmpty())continue;
+            recoveryAttempts.add(p);
+            walked++;
+            if(p.equals(supported)&&adjacentSupport(feet,p)){
+                centerTarget=p;
+                centerTicks=0;
+                return centerOnSupport();
+            }
+            returningToFoot=true;
+            phaseTicks=0;
+            walking=new Navigation(body,p,Navigation.Mode.FEET,null).dryPassage();
+            return null;
+        }
+        return finish("EXCAVATION_NEEDS_SAFE_START");
     }
 
     private Receipt walkTick() {
@@ -364,8 +545,26 @@ final class SafeExcavation implements Work {
         if (result==null && ++phaseTicks<=(caveApproach?1200:100)) return null;
         walking.cancel();
         walking=null;
+        if (returningToFoot) {
+            returningToFoot=false;
+            settlingResume=true;
+            settledAt=null;
+            phaseTicks=settleTicks=0;
+            beginSearch();
+            return null;
+        }
         if (caveApproach) {
             caveApproach=false;
+            if (resuming) {
+                resuming=false;
+                var feet=actor.blockPosition().immutable();
+                if (!feet.equals(resumePoint)) approachIssue=result==null?"RESUME_TIMEOUT":result.code();
+                settlingResume=true;
+                settledAt=null;
+                phaseTicks=settleTicks=0;
+                body.stop();
+                return null;
+            }
             if (result!=null && result.state().equals("verified")) {
                 if (routedMineral()) {
                     var chosen=chooseMineral(actor.blockPosition(),false);
@@ -403,6 +602,8 @@ final class SafeExcavation implements Work {
         passages.confirm(world,step.from,step.to);
         cursor++;
         if (cursor>=path.size()) {
+            if ((routedMineral() || tunnelRadius>=0) && step.to.getY()<origin.getY()-5)
+                passages.checkpoint(actor,origin);
             int progress=remaining(step.to);
             if (progress<bestProgress) {
                 bestProgress=progress;
@@ -538,10 +739,12 @@ final class SafeExcavation implements Work {
         boolean unloaded=!mineralSearch.unloadedChunks().isEmpty();
         mineralSearch=null;
         if (result.getType()!=PathCalculationResult.Type.SUCCESS_TO_GOAL) {
-            // An incomplete prefix is not permission to excavate, nor evidence that an
-            // ore is unreachable. Keep the failure retryable from a changed context.
+            // Discard partial Baritone paths. The stair planner proves each segment separately.
             if (result.getType()==PathCalculationResult.Type.EXCEPTION) return finish("PATH_SEARCH_ERROR");
-            return finish(exhausted||unloaded?"EXCAVATION_SEARCH_BUDGET":"NO_SAFE_EXCAVATION_ROUTE");
+            approachIssue=exhausted||unloaded?"EXCAVATION_SEARCH_BUDGET":"NO_SAFE_EXCAVATION_ROUTE";
+            localFallback=true;
+            beginSearch();
+            return null;
         }
         var route=result.getPath().orElseThrow();
         var chosen=chooseMineral(route.getDest(),true);
@@ -568,13 +771,16 @@ final class SafeExcavation implements Work {
     private Receipt searchTick() {
         if (!actor.onGround()) {
             body.stop();
-            return ++settleTicks>40 ? finish("EXCAVATION_NEEDS_SAFE_START") : null;
+            if (++settleTicks<=40) return null;
+            footingIssue="NOT_GROUNDED";
+            return finish("EXCAVATION_NEEDS_SAFE_START");
         }
         var feet=actor.blockPosition().immutable();
-        if (!safeStanding(world,actor,feet) || !footing(feet.below())) return finish("EXCAVATION_NEEDS_SAFE_START");
+        if (!safeStanding(world,actor,feet) || !footing(feet.below())) return recoverFoot(feet);
         if (walked>=walkBudget && !goalReached(feet)) return finish("EXCAVATION_PROGRESS_LIMIT");
         long deadline=System.nanoTime()+2_000_000L;
         if (!feet.equals(segmentOrigin)) {
+            if(directAlternative(feet))return Receipt.verified(progress());
             segmentOrigin=feet;
             if (fluids==null) fluids=new FluidClearance(world,SEGMENT_STEPS);
             fluids.begin(feet);
@@ -582,6 +788,7 @@ final class SafeExcavation implements Work {
             visited.add(feet);
             segmentNodes=0;
             nodeLimit=SEGMENT_NODES;
+            nearbyFlows.clear();
             frontier=null;
             detour=null;
             blocker=null;
@@ -598,11 +805,25 @@ final class SafeExcavation implements Work {
             if (node.cost==costs.get(node.feet)) {
                 nodes++;
                 segmentNodes++;
+                if (routedMineral() && node.feet.distSqr(target)<=49) {
+                    var choice=chooseMineral(node.feet,true);
+                    if (choice!=null) { selectMineral(choice); acceptSegment(node); return null; }
+                }
+                boolean probe=bucketSource!=null&&horizontalDistance(node.feet)<=tunnelRadius
+                        &&Math.abs(node.feet.getY()-target.getY())<=1&&node.feet.distSqr(bucketSource)<=49;
+                if(probe)contactChecks++;
                 if (goalReached(node.feet)) {
                     acceptSegment(node);
                     return null;
                 }
+                if(probe)rayMisses++;
                 considerFrontier(node);
+                // A confirmed half-flight is useful even when a complete deep route is unknown.
+                if ((routedMineral() || tunnelRadius>=0) && deep(segmentOrigin) && frontier!=null
+                        && segmentOrigin.getY()-frontier.feet.getY()>=8) {
+                    acceptSegment(frontier);
+                    return null;
+                }
                 if (node.depth>=SEGMENT_STEPS || node.depth+walked>=walkBudget) {
                     if (frontier!=null && frontier.depth==SEGMENT_STEPS
                             && (!toSurface || reconnect || target.getY()-feet.getY()<=SEGMENT_STEPS
@@ -621,6 +842,11 @@ final class SafeExcavation implements Work {
         }
         boolean needsRise=toSurface && !reconnect && target.getY()-feet.getY()>SEGMENT_STEPS
                 && frontier!=null && frontier.feet.getY()<=feet.getY();
+        if(bucketSource!=null && feet.getY()-target.getY()>4 && detour!=null && detour.feet.getY()<feet.getY()
+                && stagnantSegments<MAX_DETOURS && (frontier==null||frontier.feet.getY()>=feet.getY())){
+            acceptSegment(detour);
+            return null;
+        }
         if (frontier!=null && (!needsRise || open.isEmpty() || nodeLimit>=SEGMENT_NODES*4)) {
             acceptSegment(frontier);
             return null;
@@ -632,6 +858,13 @@ final class SafeExcavation implements Work {
             extendedSearches++;
             return null;
         }
+        if (triedSeals.size()<4 && safeStanding(world,actor,feet)) {
+            for (var flow:nearbyFlows.entrySet()) {
+                if (triedSeals.contains(flow.getKey())) continue;
+                sealing=FluidPreparation.seal(body,flow.getValue(),flow.getKey());
+                if (sealing!=null) { triedSeals.add(flow.getKey()); return null; }
+            }
+        }
         if (detour!=null && stagnantSegments<MAX_DETOURS) {
             acceptSegment(detour);
             return null;
@@ -641,16 +874,26 @@ final class SafeExcavation implements Work {
 
     private void considerFrontier(Node node) {
         if (node.depth==0 || visited.contains(node.feet)) return;
+        if(bucketSource!=null && horizontalSourceGap(node.feet)>Math.max(12,horizontalSourceGap(origin)+8)
+                && horizontalSourceGap(node.feet)>=horizontalSourceGap(segmentOrigin))return;
         int distance=remaining(node.feet);
         if (distance<bestProgress) {
             if (frontier==null || betterFrontier(node,frontier)) frontier=node;
-        } else if (distance<=bestProgress+SEGMENT_STEPS && (detour==null || node.estimate<detour.estimate)) {
+        } else if (distance<=bestProgress+SEGMENT_STEPS && (detour==null || (bucketSource!=null
+                ?betterFrontier(node,detour):node.estimate<detour.estimate))) {
             detour=node;
         }
     }
 
     private boolean betterFrontier(Node next,Node previous) {
-        if(tunnelRadius>=0 && Math.abs(target.getY()-segmentOrigin.getY())>SEGMENT_STEPS){
+        if(bucketSource!=null){
+            // A descent which moves away from the pool is not automatically a better exit.
+            int a=remaining(next.feet),b=remaining(previous.feet);
+            if(a!=b)return a<b;
+            int d=Math.abs(next.feet.getY()-target.getY()),old=Math.abs(previous.feet.getY()-target.getY());
+            if(d!=old)return d<old;
+        }
+        if((tunnelRadius>=0 || routedMineral()) && Math.abs(target.getY()-segmentOrigin.getY())>SEGMENT_STEPS){
             int d=Math.abs(next.feet.getY()-target.getY()),p=Math.abs(previous.feet.getY()-target.getY());
             if(d!=p)return d<p;
         }
@@ -704,21 +947,37 @@ final class SafeExcavation implements Work {
     }
 
     private boolean goalReached(BlockPos feet) {
-        if(tunnelRadius>=0)return feet.getY()==target.getY()&&horizontalDistance(feet)<=tunnelRadius
-                &&(!feet.equals(actor.blockPosition())||safeStanding(world,actor,feet));
+        if(tunnelRadius>=0){
+            if(horizontalDistance(feet)>tunnelRadius)return false;
+            if (bucketSource==null ? feet.getY()!=target.getY() : Math.abs(feet.getY()-target.getY())>1
+                    || feet.distSqr(bucketSource)>49) return false;
+            boolean actual=feet.equals(actor.blockPosition());
+            if(actual&&!safeStanding(world,actor,feet))return false;
+            if(bucketSource==null)return true;
+            var eye=actual?actor.getEyePosition():net.minecraft.world.phys.Vec3.atBottomCenterOf(feet).add(0,actor.getEyeHeight(),0);
+            return PlayerUse.sourceContact(actor,bucketSource,eye)!=null;
+        }
         if (!toSurface) return adjacentToTarget(feet);
         return feet.equals(target) && (reconnect?safeStanding(world,actor,feet):ExcavationPassages.verifiedExit(actor,feet));
     }
 
+    private int horizontalSourceGap(BlockPos feet) {
+        return Math.abs(feet.getX()-bucketSource.getX())+Math.abs(feet.getZ()-bucketSource.getZ());
+    }
+    private int sourceDistance(BlockPos feet) {
+        return Math.max(0,horizontalSourceGap(feet)-2);
+    }
+
     private int estimate(BlockPos feet) {
+        if (bucketSource!=null) return sourceDistance(feet)*4+5*Math.abs(feet.getY()-target.getY());
         int horizontal=Math.max(0,horizontalDistance(feet)-(tunnelRadius>=0?tunnelRadius:toSurface?0:1));
         int vertical=Math.abs(feet.getY()-target.getY()+(hanging?3:0));
-        // Existing passages can cost only one per step. A heuristic must not assume
-        // solid terrain and overpower a cheaper detour through a real tunnel.
-        return tunnelRadius>=0?horizontal+vertical*5:Math.max(horizontal,vertical);
+        // Weight vertical progress for staged digs. Keep the cheaper walking estimate for exit search.
+        return tunnelRadius>=0 || routedMineral()?horizontal+vertical*7:Math.max(horizontal,vertical);
     }
 
     private int remaining(BlockPos feet) {
+        if (bucketSource!=null) return sourceDistance(feet)+Math.abs(feet.getY()-target.getY());
         int horizontal=Math.max(0,horizontalDistance(feet)-Math.max(0,tunnelRadius));
         return (toSurface?horizontal:Math.max(0,horizontal-1))+3*Math.abs(feet.getY()-target.getY()+(hanging?3:0));
     }
@@ -741,7 +1000,14 @@ final class SafeExcavation implements Work {
             if (!toSurface && (pos.equals(target) || mineralTargets.contains(pos))) return null;
             if (free(pos,state)) continue;
             var hazard=openingHazard(pos,state);
-            if (hazard!=null) return reject(to,hazard.position(),hazard.reason());
+            if (hazard!=null) {
+                if ((routedMineral() || tunnelRadius>=0) && budget>dug && from.equals(actor.blockPosition())
+                        && natural(state) && hazard.reason().equals("FLUID_OR_HAZARD")
+                        && !passages.contains(world,pos.above()) && remaining(to)<remaining(from)
+                        && !actor.blockActionRestricted(world,pos,actor.gameMode.getGameModeForPlayer()))
+                    nearbyFlows.putIfAbsent(hazard.position(),pos);
+                return reject(to,hazard.position(),hazard.reason());
+            }
             if (passages.contains(world,pos.above())) return reject(to,pos,"EXISTING_PASSAGE_SUPPORT");
             if (!natural(state)) return reject(to,pos,"NON_EXCAVATABLE_MATERIAL");
         }
@@ -764,7 +1030,7 @@ final class SafeExcavation implements Work {
                 && !passages.contains(world,pos.above()) && footing(feet.below())
                 && (plant && target.equals(pos)?canHarvestPlant(WorldAccess.state(world,pos)):
                     routedMineral()&&target.equals(pos)?safeHarvest(world,actor,pos,WorldAccess.state(world,pos)):safeToOpen(pos))
-                && (toSurface || !pos.equals(target) || hanging || recoverableDrop(world,actor,feet,target));
+                && (toSurface || !pos.equals(target) || hanging || recoverableDrop(world,actor,feet,target,!plant));
     }
 
     private boolean safeToOpen(BlockPos pos) {
@@ -818,14 +1084,63 @@ final class SafeExcavation implements Work {
         if (state.isAir() || state.hasBlockEntity() || !harvest && state.getBlock() instanceof FallingBlock
                 || !world.getWorldBorder().isWithinBounds(pos) || !world.mayInteract(actor,pos)
                 || state.getDestroySpeed(world,pos)<0) return blocker(pos,state,"UNSAFE_TO_BREAK");
+        Blocker waterFace=null;
         for (var direction : Direction.values()) {
             var adjacent=pos.relative(direction);
             var neighbor=WorldAccess.state(world,adjacent);
-            if (!dry(neighbor)) return blocker(adjacent,neighbor,neighbor==null?"UNLOADED":"FLUID_OR_HAZARD");
+            if (neighbor==null) return blocker(adjacent,null,"UNLOADED");
+            if (harvest && neighbor.getFluidState().is(FluidTags.LAVA)) return blocker(adjacent,neighbor,"EXPOSED_LAVA");
+            if (harvest && neighbor.is(Blocks.WATER) && direction!=Direction.DOWN) {
+                waterFace=blocker(adjacent,neighbor,"WATER_NOT_CONTAINED");
+                continue;
+            }
+            if (!dry(neighbor)) return blocker(adjacent,neighbor,"FLUID_OR_HAZARD");
             if (direction==Direction.UP && neighbor.getBlock() instanceof FallingBlock)
                 return blocker(adjacent,neighbor,"FALLING_BLOCK_ABOVE");
         }
+        // Only a harvested cell may fill. Never create an outlet into the access passage.
+        if (waterFace!=null) {
+            if (state.getBlock() instanceof FallingBlock || !WorldGuard.risk(world,pos).isEmpty()) return waterFace;
+            for (var side:Direction.values()) {
+                if (side==Direction.UP) continue;
+                var p=pos.relative(side);
+                var wall=WorldAccess.state(world,p);
+                if (wall==null) return waterFace;
+                if (side!=Direction.DOWN && wall.is(Blocks.WATER)) continue;
+                if (wall.getBlock() instanceof FallingBlock || !wall.isFaceSturdy(world,p,side.getOpposite())
+                        || wall.getBlock() instanceof net.minecraft.world.level.block.LiquidBlockContainer)
+                    return waterFace;
+            }
+        }
         return null;
+    }
+
+    static boolean canSealFace(RobotBody body,BlockPos target) {
+        var actor=body.player();
+        var world=actor.level();
+        var state=WorldAccess.state(world,target);
+        if (state==null) return false;
+        var hazard=openingHazard(world,actor,target,state,true);
+        return hazard!=null && (state.is(Blocks.OBSIDIAN) || WorldAccess.id(state).endsWith("_ore")
+                || state.is(Blocks.ANCIENT_DEBRIS)) && !actor.getOnPos().equals(target)
+                && !body.excavationPassages().contains(world,target.above())
+                && !actor.blockActionRestricted(world,target,actor.gameMode.getGameModeForPlayer())
+                && safeStanding(world,actor,actor.blockPosition())
+                && WorldAccess.contact(actor,actor.getEyePosition(),target)!=null
+                && FluidPreparation.seal(body,target,hazard.position())!=null;
+    }
+
+    // Recheck the actual face before spending another approach on a previously rejected site.
+    static Map<String,Object> fluidObstacle(ServerPlayer actor,BlockPos target,int cursor) {
+        var world=actor.level();
+        var state=WorldAccess.state(world,target);
+        if (state==null || state.isAir()) return Map.of();
+        var hazard=openingHazard(world,actor,target,state,true);
+        if (hazard==null) return Map.of();
+        var prep=FluidPreparation.plan(actor,target,hazard.position());
+        if (prep.isEmpty()) return Map.of();
+        return Map.of("pos",WorldAccess.coords(target),"cursor",cursor,"code","UNSAFE_MINERAL_FACE",
+                "observedBlocker",hazard.evidence(),"preparation",prep);
     }
 
     private static Blocker blocker(BlockPos pos,BlockState state,String reason) {
@@ -863,6 +1178,19 @@ final class SafeExcavation implements Work {
 
     /** Unsupported wall/ceiling ore is valid only with a nearby dry landing for its drops. */
     static boolean recoverableDrop(ServerLevel world,ServerPlayer actor,BlockPos feet,BlockPos mineral) {
+        return recoverableDrop(world,actor,feet,mineral,true);
+    }
+
+    private static boolean recoverableDrop(ServerLevel world,ServerPlayer actor,BlockPos feet,BlockPos mineral,boolean mineralWork) {
+        // Flowing drops must be reachable from the dry lip, without entering the pool.
+        if (mineralWork) for (var side:Direction.values()) {
+            var neighbor=WorldAccess.state(world,mineral.relative(side));
+            if (neighbor==null) return false;
+            if (neighbor.is(Blocks.WATER)) {
+                return feet.getY()==mineral.getY()+1 && feet.distSqr(mineral)==2
+                        && safeStanding(world,actor,feet);
+            }
+        }
         var below=WorldAccess.state(world,mineral.below());
         if (stableSupport(world,mineral.below(),below) && below.isFaceSturdy(world,mineral.below(),Direction.UP)) return true;
         for (int depth=1;depth<=8;depth++) {
@@ -893,6 +1221,7 @@ final class SafeExcavation implements Work {
                 || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.SOUL_SOIL) || state.is(Blocks.TUFF));
     }
 
+    List<Object> seals() { return List.copyOf(sealResults); }
     int excavated() { return dug; }
     PassageStats passageStats() { return new PassageStats(segments,walked,stairs,reused,reroutes); }
     Set<UUID> drops() { return drops; }
@@ -902,18 +1231,101 @@ final class SafeExcavation implements Work {
         result.put("cursor",cursor);
         result.put("code",code);
         if (checkpoint!=null) result.put("checkpoint",WorldAccess.coords(checkpoint));
-        if (blocker!=null) result.put("observedBlocker",blocker.evidence());
+        if (!sealResults.isEmpty()) result.put("seals",List.copyOf(sealResults));
+        if (blocker!=null) {
+            result.put("observedBlocker",blocker.evidence());
+            var prep=FluidPreparation.plan(actor,target,blocker.position());
+            if (!prep.isEmpty()) result.put("preparation",prep);
+        }
         return result;
     }
+    // Only switch at a real, safe stance. Hypothetical search nodes cannot commit a source.
+    private boolean directAlternative(BlockPos feet){
+        if(!alternateSources||!nearPool(feet)||horizontalDistance(feet)>tunnelRadius
+                ||Math.abs(feet.getY()-target.getY())>1||!safeStanding(world,actor,feet))return false;
+        if(goalReached(feet))return true;
+        for(var candidate:LavaAccess.alternatives(actor,requestedSource)){
+            if(triedSources.contains(candidate)||horizontalDistance(candidate)>tunnelRadius+2
+                    ||feet.distSqr(candidate)>49||!world.mayInteract(actor,candidate)
+                    ||!WorldGuard.risk(world,candidate).isEmpty())continue;
+            if(PlayerUse.sourceContact(actor,candidate,actor.getEyePosition())==null)continue;
+            bucketSource=candidate;
+            sourceState=WorldAccess.state(world,candidate);
+            return true;
+        }
+        return false;
+    }
+
+    private int sourceGap(BlockPos feet) {
+        return Math.abs(feet.getY()-bucketSource.getY());
+    }
+    private boolean nearPool(BlockPos feet) {
+        return sourceGap(feet)<=4 && sourceDistance(feet)<=8;
+    }
     private Receipt finish(String code) {
+        if (bucketSource!=null && sourceState.is(Blocks.LAVA) && actor.level()==world &&
+                Set.of("NO_SAFE_EXCAVATION_ROUTE","EXCAVATION_SEARCH_BUDGET","EXCAVATION_REROUTE_LIMIT").contains(code)) {
+            if(nearPool(actor.blockPosition())) LavaAccess.failed(actor,bucketSource);
+            triedSources.add(bucketSource);
+            alternatives=LavaAccess.alternatives(actor,requestedSource).stream()
+                    .filter(p->!triedSources.contains(p) && horizontalDistance(p)<=tunnelRadius+2)
+                    .filter(p->world.mayInteract(actor,p) && WorldGuard.risk(world,p).isEmpty()).toList();
+            // Distant adjacent sources share the blocked approach. Only retry at working depth.
+            if (nearPool(actor.blockPosition()) && alternateSources && triedSources.size()<3 && dug<budget && walked<walkBudget
+                    && !alternatives.isEmpty() && safeStanding(world,actor,actor.blockPosition())) {
+                bucketSource=alternatives.getFirst();
+                sourceState=WorldAccess.state(world,bucketSource);
+                lastObstacle=code;
+                stagnantSegments=0;
+                rejectedTurns.clear();
+                bestProgress=remaining(actor.blockPosition());
+                beginSearch();
+                return null;
+            }
+        }
         cancel();
-        return dug==0 ? Receipt.blocked(code,progress()) : Receipt.partial(code,progress());
+        return dug==0 && sealResults.isEmpty() ? Receipt.blocked(code,progress()) : Receipt.partial(code,progress());
     }
     @Override public Object progress() {
         var result=new LinkedHashMap<String,Object>();
         result.put("target",WorldAccess.coords(target));
         result.put("excavated",dug);
+        if (staged) result.put("staged",true);
+        if (resumePoint!=null) {
+            result.put("resumePoint",WorldAccess.coords(resumePoint));
+            if(caveFoot!=null)result.put("lastSafeFeet",WorldAccess.coords(caveFoot));
+            if(actor.onGround())result.put("supportBlock",WorldAccess.coords(actor.getOnPos()));
+            if(!recoveryAttempts.isEmpty())result.put("footingRetries",recoveryAttempts.size());
+        }
+        if(!footingIssue.isEmpty())result.put("footingIssue",footingIssue);
+        if (!sealResults.isEmpty()) result.put("seals",List.copyOf(sealResults));
+        if (sealing!=null) result.put("sealing",sealing.progress());
         if(tunnelRadius>=0){result.put("feet",WorldAccess.coords(actor.blockPosition()));result.put("radius",tunnelRadius);}
+        if(bucketSource!=null){
+            result.put("bucketSource",WorldAccess.coords(bucketSource));
+            result.put("requestedSource",WorldAccess.coords(requestedSource));
+            result.put("verticalGap",Math.abs(actor.getBlockY()-target.getY()));
+            result.put("approachBlocked",!triedSources.isEmpty()&&!nearPool(actor.blockPosition()));
+            result.put("sourceHeightGap",sourceGap(actor.blockPosition()));
+            result.put("sourceHorizontalGap",horizontalSourceGap(actor.blockPosition()));
+
+            if (!triedSources.isEmpty()) {
+                result.put("failedSources",triedSources.stream().map(WorldAccess::coords).toList());
+                result.put("alternatives",alternatives.stream().filter(p->!p.equals(bucketSource)).map(WorldAccess::coords).toList());
+            }
+            boolean reachable=WorldAccess.state(world,bucketSource)==sourceState && goalReached(actor.blockPosition());
+            result.put("sourceInReach",reachable);
+            result.put("contactChecks",contactChecks);
+            result.put("rayMisses",rayMisses);
+            if(reachable){
+                result.put("sourceBlock",WorldAccess.id(sourceState));
+                var hit=PlayerUse.sourceContact(actor,bucketSource,actor.getEyePosition());
+                if(hit!=null){
+                    result.put("availableFace",hit.getDirection().getName());
+                    result.put("stance",WorldAccess.coords(actor.blockPosition()));
+                }
+            }
+        }
         result.put("searchNodes",nodes+mineralSearchNodes+(mineralSearch==null?0:mineralSearch.visitedNodes()));
         if (routedMineral()) result.put("targetBatch",mineralTargets.stream().map(WorldAccess::coords).toList());
         if (!approachIssue.isEmpty()) result.put("approachIssue",approachIssue);
@@ -927,7 +1339,7 @@ final class SafeExcavation implements Work {
         return result;
     }
     @Override public boolean yieldForDefense() {
-        if (water!=null || !actor.onGround() || walking!=null && !walking.yieldForDefense()) return false;
+        if (sealing!=null || water!=null || !actor.onGround() || walking!=null && !walking.yieldForDefense()) return false;
         if (toSurface || routedMineral()) {
             if (breaking!=null) breaking.cancel();
             if (walking!=null) walking.cancel();
@@ -935,13 +1347,20 @@ final class SafeExcavation implements Work {
             walking=null;
             beginSearch();
             caveApproach=false;
-            retryPassage=routedMineral();
+            resuming=false;
+            if(centerTarget!=null)body.stop();
+            centerTarget=null;
+            returningToFoot=settlingResume=false;
+            retryPassage=routedMineral() && !deep(actor.blockPosition());
         }
         return true;
     }
     @Override public void cancel() {
+        if(centerTarget!=null)body.stop();
+        centerTarget=null;
         if (mineralSearch!=null) mineralSearch.cancel();
         mineralSearch=null;
+        if (sealing!=null) sealing.cancel();
         if (water!=null) water.cancel();
         if (breaking!=null) breaking.cancel();
         if (walking!=null) walking.cancel();

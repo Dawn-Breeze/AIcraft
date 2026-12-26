@@ -44,6 +44,9 @@ final class Tools {
         CraftWork.register(this);
         TravelWork.register(this);
         LocalDefense.register(this);
+        // Only Partner may issue the live, single-use authorization. Nested skills cannot replay it.
+        register(EmergencyInput.TOOL,EmergencyInput.HELP,"op reason","ticks forward strafe jump sneak sprint look pos face",
+                (body,args)->Work.immediate(()->Work.Receipt.blocked("DIRECT_EMERGENCY_ONLY")));
         register("world.survey", "测量指定 Y 层中与起点水平四邻连通、有碰撞形状的方块，含被覆盖的方块。pos 默认机器人实际支撑块，可选 block 或 #标签过滤，radius 1..48 默认16。返回面积、跨度、材质及覆盖标记。", "", "pos block radius",
                 (body,args) -> {
                     var actor = body.player();
@@ -71,11 +74,11 @@ final class Tools {
                             ? Work.Receipt.blocked("ENTITY_SEARCH_CENTER_OUT_OF_RANGE")
                             : Work.Receipt.verified(Perception.entities(body.player(),center,type,radius,vertical,visible)));
                 });
-        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块，limit 限制返回最近结果数（1..48）。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界。可传 properties 属性映射或 fluidSource 布尔筛选。返回方块属性，发现不代表持有",
+        register("world.find", "按方块 ID、标签或容器条件搜索已加载区块，包含被遮挡方块，单查熔岩源时优先可取点，access 为直接可取 DIRECT、候选站位 POSSIBLE_STANCE、未确认或近期失败。limit 限制返回结果数（1..48）。block 为方块 ID、#标签或最多12项的数组，也可用 group 或 containers=true。center 默认脚位。radius 整数1..40，默认24。vertical 整数1..32 或相对 center 的 {min,max}（-32..32），默认16。item 和 components 只筛容器库存。结果 min/max 是实际覆盖边界。可传 properties 属性映射或 fluidSource 布尔筛选。返回方块属性，发现不代表持有",
                 "", "center radius vertical block containers item components group limit properties fluidSource", Tools::scan);
         register("world.locate_biome", "找指定群系样点，未加载处由原版生成器预测，样点用于选区。biomes 为 1..16 个 ID。center 默认脚位，radius 32..6400 默认2048，step 16..128 默认32，minY/maxY 限定采样高度。limit 1..6 默认3，spacing 是候选间距，exclude 为已搜区坐标数组。候选 pos 是群系样点，不能直接当作站位。",
                 "biomes", "center radius step minY maxY limit spacing exclude", BiomeLocate::new);
-        register(ResourceGoal.TOOL,"按背包最终数量自动搜矿、掘进、拾取。item 为期望掉落物，target 1..256，自动合并深层矿。默认当前位置上下 -48..+24，半径2区块。",
+        register(ResourceGoal.TOOL,"按背包最终数量自动搜矿、掘进、拾取。item 为期望掉落物，target 1..256 为最终总数（已有3补至10填10），自动合并深层矿。主世界常见矿物按矿种选择默认高度，其余默认中心 -48..+24，可指定 minY/maxY，半径2区块。",
                 "item target","center minY maxY chunkRadius maxDig",(body,a)->new Prospecting(body,ResourceGoal.expand(body.player(),a),new JsonObject(),null,null,()->{}));
         register("mine.prospect", "任务内自动前往 center 的 XZ 区域，按实际地形落脚后分批搜采。minY 和 maxY 都包含在搜索范围内，可覆盖整个维度的建造高度。采矿物本体用精准采集，普通掉落指定 drop，amount 1..256，小型垂滴叶用剪刀，大型垂滴叶可采茎，树叶用剪刀或精准采集。amount 是剩余数量。chunkRadius 0..8 默认4，maxChunks 1..24 默认12，maxDig 0..3000 默认3000。直接调用可用 approach 和 nextCursor 继续。",
                 "center block minY maxY amount", "chunkRadius cursor maxChunks maxDig drop", Prospecting::new);
@@ -83,11 +86,13 @@ final class Tools {
                 "", "center radius vertical group block item components containers", Tools::tally);
         register("world.collect", "拾取附近已加载的掉落物。够不着时换安全脚位，必要时在掉落点附近开路或用背包方块垫脚。item 是物品 ID，count 为最低件数（默认1），radius 默认12、最大24，回执 collected 是实际拾取数。",
                 "item", "count radius", GroundCollection::new);
-        register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。步行受阻时主动检查可达换乘点。maxPearls（0..4）默认0，默认按需使用随身烟花，可用 maxRockets 或 allowElytra 限制。near 可用 radius 1..4、vertical 0..3。",
-                "pos mode", "block radius vertical maxPearls maxRockets allowElytra", Tools::navigate);
+        register("world.lava_survey","只读。pos 默认脚位，64格内已加载池面周围水平8、上下4格，采样真实取液射线与干岸、蒸发限制。toward 可选行进目标，dryWaypoint 是沿干地接近的候选脚位。shortCrossings 从当前脚位计算，非自动施工。","","pos toward",LavaSurvey::new);
+        register("world.goto", "在当前维度到指定脚位、靠近方块或走到交互距离。pos 指定位置，mode=feet|near|top|touch。dryOnly=true 仅限 feet 干岸步行，无飞行、挖掘或搭桥。步行受阻时主动检查可达换乘点。maxPearls（0..4）默认0，默认按需使用随身烟花，可用 maxRockets 或 allowElytra 限制。near 可用 radius 1..4、vertical 0..3。",
+                "pos mode", "block radius vertical maxPearls maxRockets allowElytra dryOnly", Tools::navigate);
         register("world.descend","从高处下降到已验证的较低落点。优先步行。allowBreak 允许受控开挖一格天然支撑，maxDamage 为可接受伤害上限0..10，默认0。每次落地后复评。","","allowBreak maxDamage",ControlledDescent::new);
-        register("world.excavate","按安全楼梯连续掘进至指定高度。pos 为目标脚位，radius 为允许的水平偏差 0–48，默认 16，maxDig 默认 384。仅在允许采挖天然地形时使用。",
-                "pos","radius maxDig",SafeExcavation::tunnel);
+        register("world.excavate","按安全楼梯连续掘进至指定高度。pos 为目标脚位，radius 为允许的水平偏差 0–48，默认 16，maxDig 默认 384。可选 bucketSource=[x,y,z] 指定要接近的水或熔岩源，需有空桶，取液脚位允许上下1格，终点必须能直接瞄准该源，不自动装桶。alternateSources=true允许失败后改用同池近邻熔岩源，按回执bucketSource取液。仅在允许采挖天然地形时使用。",
+                "pos","radius maxDig bucketSource alternateSources",SafeExcavation::tunnel);
+        register("world.cast_obsidian","pos 为生成格，需两层干燥不燃围挡和实底，备水桶及熔岩桶（已有熔岩源可省）。获准建模具时 prepareShell=true 可在干燥空模或已有源的安全实底周围用普通圆石补空气缺口，最多9格，不拆不排水。核实成块并回收水，生成不代表入包。","pos","prepareShell",ObsidianCast::start);
         register("world.act", "前往并以生存玩家操作一个方块。pos=[x,y,z]，op=use|break|place。break 自动从背包选择符合掉落条件的工具，可用 tool 指定物品 ID，toolMode=auto|held|silk_touch|fortune。block 是预期方块 ID。place 以 item 与 face 指定材料和支撑面，可从主背包补货。facing 指定朝向，properties 可指定 axis、half 等原版属性。核对实际结果",
                 "pos op", "face block item tool toolMode facing properties temporary", Tools::act);
         register("inventory.inspect", "查看指定容器槽位，省略目标时查看自己的背包和装备。传 pos 或 entity 时会先走到可交互距离内。工作站同时返回方块状态和加工状态。",
@@ -112,7 +117,7 @@ final class Tools {
                 "from to amount", "fromDimension toDimension item components finishGoal", (body,args) -> { throw new IllegalArgumentException("TRANSFER_REQUIRES_TASK"); });
         register("inventory.take", "从容器取物品到背包。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时按 item 和可选 components 自动挑来源槽；也可以是 {row,column}，合成器按 3x3、箱子按 9 列解释。背包自动找同物品且组件相同的可叠加槽，否则第一个可用空槽。amount 1..100000，自动跨槽，item 指定物品 ID",
                 "amount", "pos entity slot item components", Tools::take);
-        register("inventory.put", "把背包物品放进容器。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时自动挑第一个可放位置（跳过合成器禁用槽）；也可以是 {row,column}。来源自动挑匹配 item 和可选 components 的背包槽。放进被禁用的合成器槽会返回 SLOT_DISABLED。amount 1..100000，自动跨槽，item 建议指定",
+        register("inventory.put", "把背包物品放进容器。purpose=stash 限普通箱、木桶或潜影盒。熔炉输入按当前配方检查。pos=[x,y,z] 或 entity=UUID。slot 可用工作站角色名（如 ingredient、fuel、bottle_0）；省略时自动挑第一个可放位置（跳过合成器禁用槽）；也可以是 {row,column}。来源自动挑匹配 item 和可选 components 的背包槽。放进被禁用的合成器槽会返回 SLOT_DISABLED。amount 1..100000，自动跨槽，item 建议指定",
                 "amount", "pos entity slot item components purpose", Tools::put);
         register("inventory.move", "精确移动一个槽的指定数量。from/to 为零基槽、容器角色名或从一开始的 {row,column}（合成器 3x3、箱子 9 列、熔炉 3 槽一格），fromPack/toPack 布尔。背包快捷栏 0..8、主栏 9..35（行列按 9 列解释）。容器槽按 kind/roles 解释，双箱视为一个 54 槽容器。pos=[x,y,z] 或 entity=UUID。item 和 components 可核验来源",
                 "from to fromPack toPack amount", "pos entity item components", Tools::move);
@@ -236,6 +241,10 @@ final class Tools {
 
     Work create(RobotBody body, String id, JsonObject args) {
         validateShape(id, args.keySet());
+        if(id.equals("pack.clean")){
+            optionalId(args,"item");
+            integer(args.get("amount"),"amount",1,64);
+        }
         return builtins.get(id).run.apply(body, args);
     }
 
@@ -273,9 +282,13 @@ final class Tools {
         var meta = group == null ? null : Vocabulary.describe(group);
         var scan = new WorldAccess.Scan(world, bounds.min(), bounds.max(), bounds.center(), blockFilter, itemFilter,
                 containers, item != null || filterComponents, tally, meta);
+        if (!containers && args.has("fluidSource") && bool(args,"fluidSource") && hasBlock
+                && args.get("block").isJsonPrimitive()
+                && Set.of("minecraft:lava","lava").contains(args.get("block").getAsString()))
+            scan.preferLavaSources();
         int limit=args.has("limit")?integer(args.get("limit"),"limit",1,48):48;
         return () -> actor.level() != world ? Work.Receipt.blocked("DIMENSION_CHANGED")
-                : scan.tick() ? Work.Receipt.verified(scan.result(limit)) : null;
+                : scan.tick() && scan.rankSources(actor) ? Work.Receipt.verified(scan.result(limit)) : null;
     }
 
     private static Predicate<BlockState> scanBlockFilter(JsonObject args) {
@@ -310,6 +323,12 @@ final class Tools {
         }
         int radius = args.has("radius") ? integer(args.get("radius"), "radius", 1, 4) : 3;
         int vertical = args.has("vertical") ? integer(args.get("vertical"), "vertical", 0, 3) : 2;
+        if(args.has("dryOnly")&&bool(args,"dryOnly")){
+            if(mode!=Navigation.Mode.FEET)throw new IllegalArgumentException("DRY_ONLY_REQUIRES_FEET");
+            var target=position(args,"pos");
+            if(!LavaSurvey.dryLanding(body.player(),target))return Work.immediate(()->Work.Receipt.blocked("NO_DRY_LANDING"));
+            return new Navigation(body,target,mode,optionalId(args,"block")).shoreWalk();
+        }
         return MixedNavigation.create(body,args,mode,optionalId(args,"block"),radius,vertical);
     }
 
@@ -351,7 +370,7 @@ final class Tools {
 
     private static Work put(RobotBody body, JsonObject args) {
         var target = containerTarget(args);
-        return ContainerWork.put(body, target.position(), target.entity(), args.get("slot"),
+        return ContainerWork.put(body, "stash".equals(Warehouse.get(args,"purpose","")), target.position(), target.entity(), args.get("slot"),
                 integer(args.get("amount"), "amount", 1, 100000), optionalId(args, "item"), components(args));
     }
 

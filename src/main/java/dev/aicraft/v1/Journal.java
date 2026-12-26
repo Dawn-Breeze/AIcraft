@@ -342,7 +342,7 @@ final class Journal {
     static JsonObject compact(JsonObject data) {
         var receipt = data.getAsJsonObject("receipt");
         var summary = new JsonObject();
-        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision","returnFor","produced")) {
+        for (String field : List.of("job", "tool", "args", "dimension","scope","gameTime","intentRevision","returnFor","produced","harvestBlock","slowMining")) {
             if (data.has(field)) summary.add(field, data.get(field));
         }
         if (receipt==null) {
@@ -361,10 +361,13 @@ final class Journal {
                     "placed","dropped","freeBefore","freeAfter","observedDamage","defeated","removed","ticksWithoutGain","repeatedFooting",
                     "processing","gameTime","throughGameTime","matched","observedCells","scanComplete","unknownInventories",
                     "truncated","slotCount","emptySlots","itemTotalsScope","moved","count","item","totals",
-                    "inspectedCells","paletteSkippedSections","target","fromFeet","feet","blocksMoved","prefixEnd","blocker",
+                    "inspectedCells","paletteSkippedSections","target","clicked","fromFeet","feet","blocksMoved","prefixEnd","blocker",
                     "unloadedChunks","lastPathIssue","groundResult","rejectedLegs","candidates","approach",
                     "nextCursor","scannedChunks","unavailableCursors","truncatedCursors","found","collected","requested","remaining","targetCount","excavated",
-                    "footingRecovery","produced","storage","stances","batchCounts","deficits","missingMaterials","lastResult","obtained","emeraldsSpent","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
+                    "nutrition","harmfulEffects","availableScope","missingCount","distributedAcrossStacks","largestStackCount",
+                    "resumePoint","checkpoint","lastSafeFeet","supportBlock","footingIssue","footingRetries","approachIssue","lastObstacle",
+                    "approachBlocked","sourceHeightGap","sourceHorizontalGap","failedSources","contactChecks","rayMisses",
+                    "candidate","shellGaps","problem","role","coolingCell","shellPlaced","requestedFace","availableFace","stance","advice","supplies","bucketSource","sourceInReach","footingRecovery","produced","storage","stances","batchCounts","deficits","missingMaterials","lastResult","obtained","emeraldsSpent","workstation","passage","pendingTargets","newTargets","knownTargets","pendingCount","primaryFailure","reusedChunks",
                     "air","health","food","submerged","inWater","localSearch","mineEntrance","availableCount","portable")) {
                 if (source.has(key) && source.get(key).toString().length()<700) e.add(key,source.get(key));
             }
@@ -389,6 +392,14 @@ final class Journal {
                 for (String key : List.of("prefixEnd","blocker","unloadedChunks","lastPathIssue")) {
                     if (!e.has(key) && detail.has(key) && detail.get(key).toString().length()<700) e.add(key,detail.get(key));
                 }
+            }
+            if("world.cast_obsidian".equals(Warehouse.get(data,"tool",""))){
+                for(String key:List.of("stage","problem","shellGaps","shellPlaced","missing","generated","waterCollected","cause"))
+                    if(source.has(key)&&source.get(key).toString().length()<700)e.add(key,source.get(key));
+            }
+            if("world.fish".equals(Warehouse.get(data,"tool",""))){
+                for(String key:List.of("catchCount","inventoryIncrease","netChange","available","reason","scan"))
+                    if(source.has(key)&&source.get(key).toString().length()<700)e.add(key,source.get(key));
             }
             summary.add("evidence",e);
         }

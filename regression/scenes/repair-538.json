@@ -1,0 +1,14 @@
+{
+  "id":"repair-538","fixture":"saved","start":[5,240,5],"observer":[1,240,1],
+  "inventory":[{"slot":0,"item":"minecraft:bucket","count":1}],
+  "platforms":[{"from":[0,238,0],"to":[12,238,12]},{"from":[0,239,0],"to":[12,239,12]}],
+  "blocks":[{"pos":[5,239,7],"block":"minecraft:lava"},{"pos":[7,240,5],"block":"minecraft:furnace"}],
+  "steps":[
+    {"id":"reachable","op":"call","tool":"world.excavate","args":{"pos":[5,240,5],"radius":3,"bucketSource":[5,239,7]},"timeoutTicks":300,"expect":{"state":"verified","evidence":{"sourceInReach":true,"availableFace":"up"}}},
+    {"id":"strict-face","op":"call","tool":"world.interact","args":{"pos":[5,239,7],"item":"minecraft:bucket","face":"down"},"timeoutTicks":300,"expect":{"state":"blocked","code":"SOURCE_FACE_MISMATCH","evidence":{"availableFace":"up"}}},
+    {"id":"unchanged","op":"itemCount","item":"minecraft:bucket","expect":{"count":1}},
+    {"id":"auto-face","op":"call","tool":"world.interact","args":{"pos":[5,239,7],"item":"minecraft:bucket"},"timeoutTicks":300,"expect":{"state":"verified"}},
+    {"id":"filled","op":"itemCount","item":"minecraft:lava_bucket","expect":{"count":1}},
+    {"id":"missing-fish","op":"call","tool":"inventory.put","args":{"pos":[7,240,5],"item":"minecraft:cod","amount":3,"slot":"ingredient"},"timeoutTicks":300,"expect":{"state":"blocked","code":"SOURCE_SLOT_NOT_FOUND","evidence":{"missingCount":3,"availableCount":0}}}
+  ]
+}

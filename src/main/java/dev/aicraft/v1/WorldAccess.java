@@ -254,6 +254,22 @@ final class WorldAccess {
                 .thenComparingInt(m -> m.pos().getY()).thenComparingInt(m -> m.pos().getX()).thenComparingInt(m -> m.pos().getZ());
         private static final int RESULT_LIMIT = 48;
         private static final int ITEM_LIMIT = 16;
+        private final Map<BlockPos,Integer> lavaRank=new java.util.HashMap<>();
+        private java.util.Iterator<Match> ranking;
+        private int capacity=RESULT_LIMIT;
+        void preferLavaSources() { capacity=3*RESULT_LIMIT; }
+
+        boolean rankSources(net.minecraft.server.level.ServerPlayer actor) {
+            if (capacity==RESULT_LIMIT) return true;
+            if (ranking==null) ranking=results.iterator();
+            long until=System.nanoTime()+1_500_000L;
+            for(int i=0;i<4 && ranking.hasNext();i++){
+                var m=ranking.next();
+                lavaRank.put(m.pos(),LavaAccess.rank(actor,m.pos()));
+                if (System.nanoTime()>=until) break;
+            }
+            return !ranking.hasNext();
+        }
         private final ServerLevel world;
         private final BlockPos min, max, center;
         private final Predicate<BlockState> blockFilter;
@@ -403,7 +419,7 @@ final class WorldAccess {
             }
             matches++;
             var match = new Match(pos.immutable(), block, pos.distSqr(center), count, unknown, items,state);
-            if (results.size() < RESULT_LIMIT) results.add(match);
+            if (results.size() < capacity) results.add(match);
             else if (MATCH_ORDER.compare(match, results.element()) < 0) { results.remove(); results.add(match); }
         }
 
@@ -431,10 +447,18 @@ final class WorldAccess {
             if (meta != null) reply.put("group", meta);
             if (!tally) {
                 reply.put("truncated", matches > Math.min(limit,results.size()));
-                reply.put("results", results.stream().sorted(MATCH_ORDER).limit(limit).map(m -> {
+                var order=lavaRank.isEmpty()?MATCH_ORDER:
+                        Comparator.comparingInt((Match m)->lavaRank.get(m.pos())).thenComparing(MATCH_ORDER);
+                reply.put("results", results.stream().sorted(order).limit(limit).map(m -> {
                     var entry = new LinkedHashMap<String, Object>();
                     entry.put("position", coords(m.pos()));
                     entry.put("block", m.block());
+                    if (lavaRank.containsKey(m.pos())) entry.put("access",switch(lavaRank.get(m.pos())) {
+                        case 0 -> "DIRECT";
+                        case 1 -> "POSSIBLE_STANCE";
+                        case 3 -> "RECENT_FAILURE";
+                        default -> "UNCONFIRMED";
+                    });
                     if(!containers){
                         var props=properties(m.observed());
                         if(!props.isEmpty())entry.put("properties",props);

@@ -17,11 +17,11 @@ import net.minecraft.world.phys.Vec3;
 /** Single vanilla interactions with a bounded observation interval. */
 final class Adventure {
     static void register(Tools tools){
-        tools.register("world.use_item","使用背包物品，默认一次，可用 until 配合 repeat、waitTicks 做有限重复。hand=main|off，look 可选朝向坐标。返回手持变化和附近新实体的可观察位置、速度。桶需显式 look。holdTicks 可指定持续使用物品多久后松手，1..1200 刻。鱼竿对水面使用 waitForCatch=true 可在原地等待上钩、收线、核实入包。","item","hand look waitForCatch holdTicks until repeat waitTicks",PlayerUse::fromHand);
-        tools.register("world.interact","向 pos 方块或 entity 生物 UUID 二选一使用 item，生物需成年且未命名、未驯服并在保护区外，自动寻找操作面和站位。装桶点流体源，倒桶指向要填入的目标格，容器直接指方块。until 可以指定 items、block、properties、food、freeSlots，最多 repeat 次成功交互，waitTicks 为每次等待上限。","item","pos entity face block until repeat waitTicks",PlayerUse::interact);
+        tools.register("world.use_item","使用背包物品，以 until.food 补给会拒绝有害食物，特殊用途可直接使用。默认一次，可用 until 配合 repeat、waitTicks 做有限重复。hand=main|off，look 可选朝向坐标。返回手持变化和附近新实体的可观察位置、速度。桶需显式 look。精确施工传 expectedAffected=预期落点坐标、expectedBefore=落点原方块ID，不符不倒。holdTicks 可指定持续使用物品多久后松手，1..1200 刻。鱼竿对水面使用 waitForCatch=true 可在原地等待上钩、收线、核实入包。","item","hand look expectedAffected expectedBefore waitForCatch holdTicks until repeat waitTicks",PlayerUse::fromHand);
+        tools.register("world.interact","向 pos 方块或 entity 生物 UUID 二选一使用 item，生物需成年且未命名、未驯服并在保护区外，自动寻找操作面和站位。装桶点流体源，通常省略 face 自动瞄准，显式 face 限制命中面，桶可传 expectedAffected=预期受影响格、expectedBefore=原方块ID，倒桶指向要填入的目标格，容器直接指方块。until 可以指定 items、block、properties、food、freeSlots，最多 repeat 次成功交互，waitTicks 为每次等待上限。","item","pos entity face block expectedAffected expectedBefore until repeat waitTicks",PlayerUse::interact);
         tools.register("world.fish","自动找岸、抛竿、等待咬钩并核实入包。count 为期望成功收获次数 1..16，可用 pos 指定水面中心。","","pos count",FishingTrip::new);
         tools.register("world.await","等待 until 条件全部满足，支持 items 数量表、food、freeSlots、pos+block/properties。waitTicks 1..12000。","until waitTicks","",(b,a)->new LocalCycle(b,a,null,null));
-        tools.register("world.traverse","用背包普通实心材料安全搭桥或垫柱，direction=north|south|east|west|up，steps=1..8。","direction steps","",SafePlacement::new);
+        tools.register("world.traverse","用背包普通实心材料安全搭桥或垫柱，direction=north|south|east|west|up，steps=1..8。跨熔岩用 shoreToShore=true，要求架空、全程无液体接触、同高干岸及足量材料。终点为末桥格，到岸另用 dryOnly。","direction steps","shoreToShore",SafePlacement::new);
         tools.register("body.set_spawn","走近并使用主世界床或有能量的下界重生锚，核对实际重生绑定。","pos","",(b,a)->new Open(b,a,true));
         tools.register("world.open_loot","在保护区外真实开启带未生成战利品表的天然容器方块，成功后用 inventory.inspect 核对。","pos","",(b,a)->new Open(b,a,false));
         tools.register("combat.attack","对 world.entities 中明确指定的可交互生物或水晶执行一次近距离游戏交互，反馈实际变化。","entity","",(b,a)->new EntityAction(b,a,false));
@@ -141,7 +141,10 @@ final class Adventure {
             evidence.put("bite",caught);evidence.put("reeled",true);
             return null;
         }
-        Use(RobotBody b,JsonObject a){
+        final boolean feeding;
+        Use(RobotBody b,JsonObject a){this(b,a,false);}
+        Use(RobotBody b,JsonObject a,boolean feeding){
+            this.feeding=feeding;
             body=b;actor=b.player();id=Tools.optionalId(a,"item");
             hold=a.has("holdTicks")?Tools.integer(a.get("holdTicks"),"holdTicks",1,1200):0;
             fish=a.has("waitForCatch")&&Tools.bool(a,"waitForCatch");
@@ -158,6 +161,10 @@ final class Adventure {
                 if(hand==InteractionHand.MAIN_HAND)swap=new HandInventory.Temporary(body,id);
                 var held=actor.getItemInHand(hand);
                 if(swap!=null&&!swap.ready()||held.isEmpty()||PortableStorage.reserved(held)||!id.equals(WorldAccess.item(held)))return Receipt.blocked("ITEM_NOT_HELD");
+                if(feeding){
+                    var risk=FoodRisk.inspect(held);
+                    if(!risk.isEmpty())return Receipt.blocked("UNSAFE_FOOD",risk);
+                }
                 if(held.getItem() instanceof ProjectileWeaponItem)return Receipt.blocked("USE_EXPLICIT_ENTITY_ACTION");
                 if(look!=null)body.lookAt(Vec3.atCenterOf(look));
                 previous=actor.fishing;

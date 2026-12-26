@@ -46,9 +46,47 @@ final class WaterWork implements Work {
         this.actionFactory=actionFactory;
     }
 
+    private Failures failures;
+
+    static final class Failures {
+        private static final int LIMIT=8;
+        private static final long TTL=400L;
+        private final java.util.IdentityHashMap<ServerLevel, java.util.LinkedHashMap<BlockPos, Long>> entries=new java.util.IdentityHashMap<>();
+
+        int penalty(ServerLevel w,BlockPos p) {
+            var marks=entries.get(w);
+            if (marks==null) return 0;
+            long now=w.getGameTime();
+            return marks.getOrDefault(p,Long.MIN_VALUE)>now?45:0;
+        }
+
+        void mark(ServerLevel w,BlockPos p) {
+            long now=w.getGameTime();
+            var marks=entries.computeIfAbsent(w,ignored -> new java.util.LinkedHashMap<>());
+            marks.entrySet().removeIf(entry -> entry.getValue()<=now);
+            marks.remove(p);
+            marks.put(p.immutable(),now + TTL);
+            while (marks.size()>LIMIT) {
+                var iterator=marks.entrySet().iterator();
+                iterator.next();
+                iterator.remove();
+            }
+        }
+
+        void clear() {
+            entries.clear();
+        }
+    }
+
     static WaterWork rescue(RobotBody body) {
         var swim=new WaterWork(body,body.player().blockPosition().immutable(),pos -> false,null);
         swim.emergency=true;
+        return swim;
+    }
+
+    static WaterWork rescue(RobotBody body,Failures memory) {
+        var swim=rescue(body);
+        swim.failures=memory;
         return swim;
     }
 
@@ -143,6 +181,7 @@ final class WaterWork implements Work {
                 startReturn(Receipt.blocked("WATER_APPROACH_STALLED"),arrived);
                 return null;
             }
+            if(emergency&&failures!=null)failures.mark(world,next);
             if (!retreatRerouted) {
                 retreatRerouted=true;
                 var alternate=plan(actor.blockPosition().immutable(),true);
@@ -228,6 +267,7 @@ final class WaterWork implements Work {
         int stepDive=diveTicks(node.feet(),feet);
         int diveTicks=node.diveTicks()+stepDive;
         int cost=node.cost()+(stepDive>0?stepDive:wet?5:3);
+        if(emergency&&failures!=null&&actor.getAirSupply()>80)cost+=failures.penalty(world,feet);
         if (cost>=costs.getOrDefault(feet,Integer.MAX_VALUE)) return;
         costs.put(feet,cost);
         frontier.add(new Node(feet,node,cost,diveTicks,node.length()+1,node.wet() || wet));

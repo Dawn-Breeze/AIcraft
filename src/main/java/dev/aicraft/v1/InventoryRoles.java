@@ -5,6 +5,15 @@ import java.util.*;
 
 /** A stash is a retrieval hint, never delivery proof or a grant to reopen a container. */
 final class InventoryRoles {
+    static boolean storage(net.minecraft.world.level.block.state.BlockState state){
+        var block=state.getBlock();
+        return block==net.minecraft.world.level.block.Blocks.CHEST||block==net.minecraft.world.level.block.Blocks.BARREL
+                ||block instanceof net.minecraft.world.level.block.ShulkerBoxBlock;
+    }
+    static Work.Receipt invalidStash(net.minecraft.world.level.block.state.BlockState state){
+        return Work.Receipt.blocked("INVALID_STASH_DESTINATION",Map.of("kind",WorldAccess.id(state),
+                "purpose","stash","moved",0,"retryable",false,"hint","不能换槽重试。选普通箱、木桶或潜影盒，或用 pack.organize 整理。"));
+    }
     static void beforePut(RobotBody b,JsonObject args,JsonObject g,ProjectDesk desk,java.util.function.Predicate<String> reserved){
         if(!args.has("purpose"))return;
         String use=Tools.string(args,"purpose",16);
@@ -19,7 +28,7 @@ final class InventoryRoles {
                     ||desk.logistics.protectedMaterial(stack)&&!desk.logistics.stowableTool(b,i,reserved)))
                 throw new IllegalArgumentException("STASH_PROTECTED_EQUIPMENT_OR_CARGO");
         }
-        for(String k:List.of(TaskPlan.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING))
+        for(String k:List.of(TaskPlan.FIELD,TaskPlan.QUEUE,GoalScheduler.PENDING,"stageObjective"))
             if(g.has(k)&&g.get(k).toString().contains("\""+id+"\""))
                 throw new IllegalArgumentException("STASH_RESERVED_FOR_PLAN");
     }

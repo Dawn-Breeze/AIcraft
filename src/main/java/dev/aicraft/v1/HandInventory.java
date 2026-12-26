@@ -49,7 +49,15 @@ final class HandInventory {
         }
     }
 
+    static int selectTool(RobotBody body, BlockState state, String item, Mining mode, int minimum, boolean allowLastUses) {
+        return selectTool(body.player(), state, item, mode, minimum, allowLastUses, body.cargoSlot());
+    }
+
     static int selectTool(ServerPlayer actor, BlockState state, String item, Mining mode, int minimum, boolean allowLastUses) {
+        return selectTool(actor, state, item, mode, minimum, allowLastUses, slot -> false);
+    }
+
+    private static int selectTool(ServerPlayer actor, BlockState state, String item, Mining mode, int minimum, boolean allowLastUses, IntPredicate reserved) {
         var inventory = actor.getInventory();
         var enchantments = actor.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
         var silkTouch = enchantments.getOrThrow(Enchantments.SILK_TOUCH);
@@ -61,7 +69,7 @@ final class HandInventory {
             // Keep the selected slot on ties, then prefer other hotbar slots.
             int slot = offset < 9 ? (selected + offset) % 9 : offset;
             var stack = inventory.getItem(slot);
-            if (stack.isEmpty() || PortableStorage.reserved(stack) || item != null && !item.equals(WorldAccess.item(stack))) continue;
+            if (stack.isEmpty() || reserved.test(slot) || PortableStorage.reserved(stack) || item != null && !item.equals(WorldAccess.item(stack))) continue;
             if (state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state)) continue;
             int left = stack.isDamageableItem() ? stack.getMaxDamage() - stack.getDamageValue() : Integer.MAX_VALUE;
             if (left < (allowLastUses ? 1 : minimum)) continue;
@@ -87,11 +95,12 @@ final class HandInventory {
             // A slow harvest is preferable to a tool that makes the requested drop impossible.
             for(int slot=0;slot<36;slot++){
                 var s=inventory.getItem(slot);
+                if(reserved.test(slot))continue;
                 if(s.isEmpty()||!PortableStorage.reserved(s)&&!s.isDamageableItem()
-                        &&EnchantmentHelper.getItemEnchantmentLevel(silkTouch,s)==0)return hold(actor,slot);
+                        &&EnchantmentHelper.getItemEnchantmentLevel(silkTouch,s)==0)return hold(actor,slot,reserved);
             }
         }
-        return best == null ? -1 : hold(actor, best.slot());
+        return best == null ? -1 : hold(actor, best.slot(), reserved);
     }
 
     static int hold(ServerPlayer actor, int sourceSlot) {

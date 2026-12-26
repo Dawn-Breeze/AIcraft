@@ -9,8 +9,8 @@ import net.minecraft.server.level.ServerPlayer;
 /** The real goal and verified quantities survive planning rounds. Never repeat an unacknowledged write. */
 final class TaskPlan {
     static final String FIELD="objective", QUEUE="nextOperations";
-    private static final Set<String> CHAINABLE=Set.of("pack.portable_inventory","pack.portable_move","pack.organize","world.interact","world.fish","world.await","world.wait_block","world.excavate","pack.clean","build.place_on","facility.recover","body.status","pack.equip","world.use_item","world.entities","body.wait","world.traverse","inventory.move","body.set_spawn","inventory.inspect","pack.count","craft.plan","craft.execute",
-            "inventory.put","inventory.take","world.goto","world.collect","world.find","world.block","route.go",
+    private static final Set<String> CHAINABLE=Set.of("pack.portable_inventory","pack.portable_move","pack.organize","world.interact","world.fish","world.await","world.wait_block","world.excavate","world.cast_obsidian","pack.clean","build.place_on","facility.recover","body.status","pack.equip","world.use_item","world.entities","body.wait","world.traverse","inventory.move","body.set_spawn","inventory.inspect","pack.count","craft.plan","craft.execute",
+            "inventory.put","inventory.take","world.goto","world.lava_survey","world.collect","world.find","world.block","route.go",
             ResourceGoal.TOOL,"world.act","world.sweep","mine.prospect","logistics.fetch","machine.withdraw","machine.deposit","machine.feed","inventory.wait_processing","inventory.wait_item","trade.buy","items.obtain");
     static JsonObject declaration(JsonObject decision,JsonObject goal,ServerPlayer actor){
         if(!decision.has(FIELD))return null;
@@ -236,6 +236,8 @@ final class TaskPlan {
         return first;
     }
     static void normalize(String tool,JsonObject args){
+        if(tool.equals("pack.clean"))Tools.integer(args.get("amount"),"amount",1,64);
+        if(tool.equals("world.cast_obsidian")&&args.has("prepareShell"))Tools.bool(args,"prepareShell");
         if(tool.equals("world.act") && args.has("op") && "mine".equals(Tools.string(args,"op",8)))args.addProperty("op","break");
         if(tool.equals("world.act") && !args.has("toolMode") && args.has("mode")
                 && Set.of("auto","fortune","held","silk_touch").contains(Tools.string(args,"mode",16)))args.add("toolMode",args.remove("mode"));
@@ -263,7 +265,9 @@ final class TaskPlan {
                     throw new IllegalArgumentException("REPEAT_REQUIRES_FINAL_COUNT_AND_IF_MISSING");
             }
             if(op.has("posFrom")){
-                if(!Set.of("world.goto","world.block","route.go").contains(tool)||args.has("pos")
+                boolean take=tool.equals("world.interact")&&"bucketSource".equals(Warehouse.get(op,"posFrom",""))
+                        &&args.keySet().equals(Set.of("item"))&&"minecraft:bucket".equals(Warehouse.get(args,"item",""));
+                if((!take&&!Set.of("world.goto","world.block","route.go").contains(tool))||args.has("pos")
                         ||!Tools.string(op,"posFrom",96).matches("[a-zA-Z0-9_/]+"))throw new IllegalArgumentException("EXPECTED_PREVIOUS_POSITION_PATH");
                 var fields=new HashSet<>(args.keySet());fields.add("pos");
                 tools.validateShape(tool,fields);continue;
@@ -276,11 +280,17 @@ final class TaskPlan {
                 if(!Set.of("break","use","place").contains(action))throw new IllegalArgumentException("EXPECTED_USE_BREAK_PLACE");
                 if(action.equals("place") && (!args.has("face")||!args.has("item")))throw new IllegalArgumentException("PLACE_REQUIRES_FACE_AND_ITEM");
             }
-            if(tool.equals(ResourceGoal.TOOL))Tools.integer(args.get("target"),"target",1,256);
+            if(tool.equals(ResourceGoal.TOOL)){
+                int total=Tools.integer(args.get("target"),"target",1,256);
+                String item=Tools.optionalId(args,"item");
+                if(op.get("ifMissing") instanceof JsonObject required && item!=null && required.has(item)
+                        && required.get(item).getAsInt()!=total)
+                    throw new IllegalArgumentException("GATHER_TARGET_MUST_MATCH_IF_MISSING "+item);
+            }
         }
         return rows.deepCopy();
     }
-    /** Resolve references only against verified results in this task. Never derive a write target. */
+    /** Resolve references only against verified results in this task. Only a verified excavation may supply a fresh source to an explicit empty-bucket step. */
     static JsonObject resolveNext(JsonObject goal,JsonArray queue,ServerPlayer actor,Journal journal,int revision){
         while(!queue.isEmpty()){
             var source=queue.remove(0).getAsJsonObject();
@@ -316,6 +326,25 @@ final class TaskPlan {
                         ||!"verified".equals(Warehouse.get(data.getAsJsonObject("receipt"),"state","")))
                     throw new IllegalArgumentException("NO_CURRENT_RESULT_POSITION");
                 JsonElement ref=data.getAsJsonObject("receipt").get("evidence");
+                if("world.interact".equals(Warehouse.get(op,"tool",""))){
+                    var args=op.getAsJsonObject("args");
+                    if(!"world.excavate".equals(Warehouse.get(data,"tool",""))||!data.getAsJsonObject("args").has("bucketSource")
+                            || !"bucketSource".equals(Warehouse.get(op,"posFrom","")) || !args.keySet().equals(Set.of("item"))
+                            || !"minecraft:bucket".equals(Warehouse.get(args,"item",""))
+                            || !(ref instanceof JsonObject ev)|| !new JsonPrimitive(true).equals(ev.get("sourceInReach")))
+                        throw new IllegalArgumentException("NO_VERIFIED_SOURCE_CONTACT");
+                    var pos=Tools.position(ev,"bucketSource");
+                    var state=WorldAccess.state(actor.level(),pos);
+                    var requested=Tools.position(data.getAsJsonObject("args"),"bucketSource");
+                    if((!requested.equals(pos)&&!new JsonPrimitive(true).equals(data.getAsJsonObject("args").get("alternateSources")))
+                            ||state==null || !state.getFluidState().isSource()
+                            ||!WorldAccess.id(state).equals(Warehouse.get(ev,"sourceBlock",""))
+                            ||!ev.has("stance") || !actor.blockPosition().equals(Tools.position(ev,"stance"))
+                            || !SafeExcavation.safeStanding(actor.level(),actor,actor.blockPosition())
+                            || PlayerUse.sourceContact(actor,pos,actor.getEyePosition())==null)
+                        throw new IllegalArgumentException("SOURCE_CONTACT_CHANGED");
+                    args.addProperty("block",WorldAccess.id(state));
+                }
                 for(String part:op.remove("posFrom").getAsString().split("/")){
                     if(ref instanceof JsonObject object)ref=object.get(part);
                     else if(ref instanceof JsonArray list && part.matches("[0-9]{1,4}") && Integer.parseInt(part)<list.size())
@@ -470,6 +499,19 @@ final class TaskPlan {
         attempts.add(sharedKey(dim,args,"bin"),row);
         if(attempts.size()>16)attempts.remove(attempts.keySet().iterator().next());
     }
+    static net.minecraft.core.BlockPos supportFor(String tool,JsonObject args){
+        var pos=Tools.position(args,"pos");
+        if(tool.equals("world.act")&&"place".equals(Warehouse.get(args,"op",""))&&args.has("face"))
+            return pos.relative(RedstoneSkills.face(args).getOpposite());
+        return pos.below();
+    }
+    private static int moldState(ServerPlayer actor,JsonObject args){
+        var center=Tools.position(args,"pos");
+        int hash=1;
+        for(var p:net.minecraft.core.BlockPos.betweenClosed(center.offset(-1,-1,-1),center.offset(1,1,1)))
+            hash=31*hash+String.valueOf(WorldAccess.state(actor.level(),p)).hashCode();
+        return hash;
+    }
     static void rememberFailure(JsonObject goal,JsonObject call,Work.Receipt result,ServerPlayer actor){
         String tool=call.get("tool").getAsString();
         boolean equipment=Set.of("mine.prospect",ResourceGoal.TOOL).contains(tool);
@@ -479,9 +521,31 @@ final class TaskPlan {
             if(failed!=null&&!failed.isEmpty())cause=Warehouse.get(failed.get(0).getAsJsonObject(),"state",cause);
         }
         var args=call.getAsJsonObject("args");
+        boolean mold=tool.equals("world.cast_obsidian") && (cause.startsWith("CAST_SHELL_")||cause.equals("UNSAFE_CAST_SHELL")||cause.equals("CAST_NO_ANCHOR"));
+        boolean route=Set.of("route.go","travel.go","world.goto").contains(tool) && Set.of("NO_REACHABLE_ROUTE","NO_ROUTE","WATER_ESCAPE").contains(cause);
+        if((mold||route)&&args.has("pos") && WorldAccess.dimension(actor.level()).equals(Warehouse.get(call,"dimension",""))){
+            var failed=goal.getAsJsonObject("failedApproaches");
+            if(failed==null)goal.add("failedApproaches",failed=new JsonObject());
+            var key=WorldAccess.dimension(actor.level())+"|retry|"+TaskActivity.key(tool,args);
+            var pos=Tools.position(args,"pos");
+            var row=new JsonObject();
+            row.addProperty("code",cause);row.add("pos",args.get("pos"));
+            row.addProperty("until",actor.level().getGameTime()+(mold?2400:200));
+            if(mold){
+                row.addProperty("mold",moldState(actor,args));
+                if(AICraft.JSON.toJsonTree(result.evidence()) instanceof JsonObject ev){
+                    for(String k:List.of("problem","shellGaps"))if(ev.has(k))row.add(k,ev.get(k));
+                }
+            }else{
+                row.add("origin",AICraft.JSON.toJsonTree(WorldAccess.coords(actor.blockPosition())));
+                row.addProperty("target",String.valueOf(WorldAccess.state(actor.level(),pos)));
+            }
+            failed.add(key,row);
+            if(failed.size()>16)failed.remove(failed.keySet().iterator().next());
+        }
         // Suppress only the same stale request. New args or a changed block reopen it.
         if(args.has("pos")&&Set.of("world.act","world.interact","build.place_on","world.goto").contains(tool)
-                &&Set.of("TARGET_IS_AIR","TARGET_CHANGED","PLACE_TARGET_NOT_REPLACEABLE","TARGET_HAS_NO_SUPPORT").contains(cause)
+                &&Set.of("PLACE_SUPPORT_IS_AIR","TARGET_IS_AIR","TARGET_CHANGED","PLACE_TARGET_NOT_REPLACEABLE","TARGET_HAS_NO_SUPPORT").contains(cause)
                 &&WorldAccess.dimension(actor.level()).equals(Warehouse.get(call,"dimension",""))){
             var pos=Tools.position(args,"pos");
             var state=WorldAccess.state(actor.level(),pos);
@@ -490,7 +554,7 @@ final class TaskPlan {
                 if(failed==null)goal.add("failedApproaches",failed=new JsonObject());
                 String key=WorldAccess.dimension(actor.level())+"|stale|"+TaskActivity.key(tool,args);
                 failed.add(key,AICraft.JSON.toJsonTree(Map.of("code",cause,"block",state.toString(),
-                        "support",String.valueOf(WorldAccess.state(actor.level(),pos.below())),
+                        "support",String.valueOf(WorldAccess.state(actor.level(),supportFor(tool,args))),
                         "until",actor.level().getGameTime()+300)));
                 if(failed.size()>16)failed.remove(failed.keySet().iterator().next());
             }
@@ -532,8 +596,23 @@ final class TaskPlan {
         if(failed.size()>8)failed.remove(failed.keySet().iterator().next());
     }
     static void avoidFailed(JsonObject goal,String tool,JsonObject args,ServerPlayer actor){
+        if("world.act".equals(tool)&&"break".equals(Warehouse.get(args,"op",""))&&args.has("pos")){
+            var pos=Tools.position(args,"pos");
+            var state=WorldAccess.state(actor.level(),pos);
+            if(state!=null&&state.isAir())throw new IllegalArgumentException("TARGET_IS_AIR "+pos.toShortString()+" 现场已为空气，按现状核对目标和掉落物");
+        }
         var failed=goal.getAsJsonObject("failedApproaches");
         if(failed==null)return;
+        if(args.has("pos")&&Set.of("world.cast_obsidian","route.go","travel.go","world.goto").contains(tool)){
+            String key=WorldAccess.dimension(actor.level())+"|retry|"+TaskActivity.key(tool,args);
+            if(failed.get(key) instanceof JsonObject row && args.get("pos").equals(row.get("pos"))){
+                boolean mold=row.has("mold");
+                if(actor.level().getGameTime()<row.get("until").getAsLong() && (mold ? moldState(actor,args)==row.get("mold").getAsInt()
+                        : actor.blockPosition().distSqr(Tools.position(row,"origin"))<=4 && String.valueOf(WorldAccess.state(actor.level(),Tools.position(args,"pos"))).equals(Warehouse.get(row,"target",""))))
+                    throw new IllegalArgumentException("CHANGE_APPROACH "+Warehouse.get(row,"code","")+(mold?" 检查围挡缺口与支撑，先补全或换址":" 换安全中间落点或路线"));
+                failed.remove(key);
+            }
+        }
         if(args.has("pos")&&Set.of("world.goto","route.go","travel.go","world.act","world.interact","build.place_on",
                 "inventory.put","inventory.move","inventory.take","inventory.inspect").contains(tool)){
             String dim=Warehouse.get(args,"dimension",WorldAccess.dimension(actor.level()));
@@ -545,7 +624,7 @@ final class TaskPlan {
                 var state=WorldAccess.state(actor.level(),pos);
                 if(actor.level().getGameTime()<stale.get("until").getAsLong()&&state!=null
                         &&state.toString().equals(Warehouse.get(stale,"block",""))
-                        &&String.valueOf(WorldAccess.state(actor.level(),pos.below())).equals(Warehouse.get(stale,"support","")))
+                        &&String.valueOf(WorldAccess.state(actor.level(),supportFor(tool,args))).equals(Warehouse.get(stale,"support","")))
                     throw new IllegalArgumentException("CHANGE_APPROACH "+Warehouse.get(stale,"code","")+" 当前 "+state+"，核对目标与支撑后更换操作");
                 failed.remove(staleKey);
             }

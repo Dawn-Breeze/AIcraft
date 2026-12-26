@@ -20,6 +20,12 @@ final class ControlledDescent implements Work {
     private boolean falling,opened,aligned;
     private int ticks,approachTicks;
     private String method="walk";
+    private Receipt openFailure;
+    private Object walkFailure;
+    boolean supportedForCut(){
+        var a=body.player();
+        return opening!=null && mayOpen(opening) && RespawnDescent.canopy(a.level(),a,origin);
+    }
 
     ControlledDescent(RobotBody body,JsonObject args){
         this.body=body;
@@ -118,8 +124,16 @@ final class ControlledDescent implements Work {
     private Receipt finish(String code){
         cancel();
         var feet=body.player().blockPosition();
-        var evidence=Map.of("feet",WorldAccess.coords(feet),"method",method,"excavated",opened?1:0,
-                "drop",start.getY()-feet.getY());
+        var evidence=new LinkedHashMap<String,Object>();
+        evidence.put("feet",WorldAccess.coords(feet));evidence.put("method",method);
+        evidence.put("excavated",opened&&(openFailure==null||openFailure.state().equals("verified"))?1:0);evidence.put("drop",start.getY()-feet.getY());
+        if(code!=null&&walkFailure!=null)evidence.put("walk",walkFailure);
+        if(openFailure!=null){
+            evidence.put("cause",openFailure.state().equals("verified")?"OPENING_NOT_CLEAR":openFailure.code());
+            evidence.put("breakResult",openFailure.evidence());
+            evidence.put("opening",WorldAccess.coords(opening));
+            evidence.put("openingClear",clear(opening));
+        }
         return code==null?Receipt.verified(evidence):opened?Receipt.partial(code,evidence):Receipt.blocked(code,evidence);
     }
     public Receipt tick(){
@@ -129,6 +143,7 @@ final class ControlledDescent implements Work {
         if(walk!=null){
             var result=walk.tick();
             if(result==null)return null;
+            walkFailure=result.evidence();
             walk.cancel();walk=null;
             if(ready()&&a.blockPosition().getY()<start.getY()&&SafeExcavation.safeStanding(a.level(),a,a.blockPosition()))
                 return finish(null);
@@ -171,7 +186,11 @@ final class ControlledDescent implements Work {
             var result=mining.tick();
             if(result==null)return null;
             mining.cancel();mining=null;
-            if(!result.state().equals("verified")||!clear(opening))return finish("DESCENT_OPEN_FAILED");
+            if(!result.state().equals("verified")||!clear(opening)){
+                openFailure=result;
+                opened=result.state().equals("verified")||clear(opening);
+                return finish("DESCENT_OPEN_FAILED");
+            }
             opened=true;approachTicks=0;
             if(opening.equals(origin.below())){falling=true;return null;}
         }

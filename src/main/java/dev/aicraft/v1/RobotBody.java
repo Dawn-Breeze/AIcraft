@@ -44,6 +44,8 @@ import net.minecraft.world.phys.Vec3;
 /** An independent player slot. A vanilla respawn may replace its entity without replacing its controller. */
 final class RobotBody implements Baritone.Actuator {
     static final String NAME = "LocalWorkerV1";
+    // Negative scans are body-local hints only. Re-check the loaded palette before every reuse.
+    final java.util.LinkedHashMap<String,Long> emptyBands=new java.util.LinkedHashMap<>();
     private final MinecraftServer server;
     private final UUID id;
     private final MemoryConnection wire;
@@ -60,6 +62,7 @@ final class RobotBody implements Baritone.Actuator {
     private BlockPos mining;
     private Direction miningFace;
     private BlockState miningState;
+    final MiningFeedback miningFeedback = new MiningFeedback();
     private float miningProgress;
     private boolean miningFinished;
     private int deathTicks, nextUse, generation;
@@ -308,6 +311,8 @@ final class RobotBody implements Baritone.Actuator {
         attackTarget = pos;
     }
 
+    // Add buoyancy without overwriting a horizontal escape or a held button.
+    void floatAtSurface(){jump=true;sneak=false;}
     void stop() { input(0, 0, false, false, false, false, false); }
 
     private void mine(BlockHitResult hit) {
@@ -317,7 +322,9 @@ final class RobotBody implements Baritone.Actuator {
         if (state == null || state.isAir()) next = null;
         if (java.util.Objects.equals(next, mining) && (next == null || state == miningState)) {
             if (next == null || miningFinished) return;
-            miningProgress += miningState.getDestroyProgress(player, player.level(), mining);
+            float step = miningState.getDestroyProgress(player, player.level(), mining);
+            miningFeedback.observe(this, miningState, step);
+            miningProgress += step;
             if (miningProgress >= 1) {
                 miningFinished = true;
                 breakAction(Action.STOP_DESTROY_BLOCK);

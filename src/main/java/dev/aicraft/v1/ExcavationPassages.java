@@ -18,10 +18,15 @@ import net.minecraft.server.level.ServerPlayer;
 /** Connected, previously traversed foot cells. Live clearance is checked again on return. */
 final class ExcavationPassages {
     private static final int MAX_FOOT_CELLS=4096;
+    private static final int RESUME_MIN_DROP=4;
+    private static final int RESUME_MAX_CHECKS=32;
+    private static final int CHECKPOINT_DROP=8;
     record Connection(BlockPos from,BlockPos to) {}
+    private record Checkpoint(BlockPos entrance,BlockPos saved) {}
     private static final class Network {
         final LinkedHashMap<BlockPos,Set<BlockPos>> links=new LinkedHashMap<>();
         final Set<BlockPos> exits=new HashSet<>();
+        final Map<ServerPlayer,Checkpoint> checkpoints=new java.util.WeakHashMap<>();
         BlockPos lastMining;
     }
     private final Map<ServerLevel,Network> byWorld=new IdentityHashMap<>();
@@ -75,6 +80,64 @@ final class ExcavationPassages {
 
     static boolean verifiedExit(ServerPlayer actor,BlockPos feet) {
         return openExit(actor.level(),feet) && SafeExcavation.safeStanding(actor.level(),actor,feet);
+    }
+
+    BlockPos resumePoint(ServerPlayer actor,BlockPos target) {
+        if (actor==null || target==null) return null;
+        var world=actor.level();
+        var feet=actor.blockPosition().immutable();
+        int lowest=target.getY();
+        int highest=feet.getY()-RESUME_MIN_DROP;
+        if (highest<lowest) return null;
+        var candidates=new LinkedHashSet<BlockPos>();
+        var network=byWorld.get(world);
+        if (network!=null)
+            for (var pos : network.links.keySet())
+                if (resumeCandidate(pos,feet,lowest,highest)) candidates.add(pos.immutable());
+        var remembered=routes.mineWorkNear(actor);
+        if (remembered!=null)
+            for (var pos : remembered)
+                if (resumeCandidate(pos,feet,lowest,highest)) candidates.add(pos.immutable());
+        double distance=feet.distSqr(target);
+        candidates.removeIf(pos -> pos.distSqr(target)>=distance
+                || Math.abs(pos.getX()-feet.getX())+Math.abs(pos.getZ()-feet.getZ())>96
+                || !world.getWorldBorder().isWithinBounds(pos));
+        if (candidates.isEmpty()) return null;
+        var ordered=new ArrayList<>(candidates);
+        ordered.sort(java.util.Comparator
+                .comparingDouble((BlockPos pos)->pos.distSqr(target)+0.1*pos.distSqr(feet))
+                .thenComparingInt(BlockPos::getY)
+                .thenComparingInt((BlockPos pos)->pos.getX())
+                .thenComparingInt((BlockPos pos)->pos.getZ()));
+        int checks=0;
+        for (var pos : ordered) {
+            if (checks++>=RESUME_MAX_CHECKS) break;
+            if (WorldAccess.state(world,pos)==null) continue;
+            if (SafeExcavation.safeStanding(world,actor,pos)) return pos;
+        }
+        return null;
+    }
+
+    private static boolean resumeCandidate(BlockPos pos,BlockPos feet,int lowest,int highest) {
+        return pos!=null && !pos.equals(feet) && pos.getY()>=lowest && pos.getY()<=highest;
+    }
+
+    void checkpoint(ServerPlayer actor,BlockPos entrance) {
+        if (actor==null || entrance==null) return;
+        var world=actor.level();
+        var feet=actor.blockPosition().immutable();
+        if (!actor.onGround() || entrance.getY()-feet.getY()<CHECKPOINT_DROP) return;
+        var network=byWorld.computeIfAbsent(world,ignored->new Network());
+        var previous=network.checkpoints.get(actor);
+        boolean same=previous!=null && previous.entrance().equals(entrance);
+        if (same && previous.saved().getY()-feet.getY()<CHECKPOINT_DROP) return;
+        boolean loaded=WorldAccess.state(world,entrance)!=null;
+        if (!same && !loaded) return;
+        if (!SafeExcavation.safeStanding(world,actor,feet)) return;
+        if (loaded && !verifiedExit(actor,entrance)) return;
+        var from=new RouteBook.Location(WorldAccess.dimension(world),WorldAccess.coords(entrance));
+        routes.rememberMine(from,RouteBook.location(actor));
+        network.checkpoints.put(actor,new Checkpoint(entrance,feet));
     }
 
     void confirm(ServerLevel world,BlockPos from,BlockPos to) {

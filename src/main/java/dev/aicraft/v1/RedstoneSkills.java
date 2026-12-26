@@ -41,7 +41,7 @@ final class RedstoneSkills {
         return face;
     }
 
-    private static Work.Receipt faces(RobotBody body,BlockPos target) {
+    static Work.Receipt faces(RobotBody body,BlockPos target) {
         var actor=body.player();
         var world=actor.level();
         var at=WorldAccess.state(world,target);

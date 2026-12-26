@@ -53,7 +53,9 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
     private final double[] bestHeuristicSoFar = new double[COEFFICIENTS.length];
     private final MutableMoveResult res = new MutableMoveResult();
     private final java.util.Set<net.minecraft.world.level.ChunkPos> unloaded = new java.util.LinkedHashSet<>();
-    private int numNodes;
+    private int numNodes, movementChecks, impossibleMoves;
+    public int movementChecks(){return movementChecks;}
+    public int impossibleMoves(){return impossibleMoves;}
     private boolean initialized;
     private boolean resolved;
     private boolean exploreFrontier;
@@ -118,7 +120,9 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 res.reset();
                 moves.apply(calcContext, currentNode.x, currentNode.y, currentNode.z, res);
                 double actionCost = res.cost;
+                movementChecks++;
                 if (actionCost >= ActionCosts.COST_INF) {
+                    impossibleMoves++;
                     continue;
                 }
                 if (actionCost <= 0 || Double.isNaN(actionCost)) {

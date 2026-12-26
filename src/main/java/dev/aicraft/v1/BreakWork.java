@@ -108,6 +108,7 @@ final class BreakWork implements Work {
                 if (contact == null) { fail(actor, "CONTACT_LOST", null); continue; }
                 var selectionFailure = prepareTool(actor, world);
                 if (selectionFailure != null) {
+                    body.miningFeedback.target = before;
                     fail(actor, selectionFailure, Map.of("held", WorldAccess.item(actor.getMainHandItem()),
                             "requestedTool", tool == null ? "" : tool, "block", WorldAccess.id(before)));
                     continue;
@@ -117,6 +118,7 @@ final class BreakWork implements Work {
             if (guard!=null) {
                 contact=WorldAccess.contact(actor,actor.getEyePosition(),target);
                 if (contact==null || !actor.onGround() && !wading || !WorldAccess.standable(world,actor,actor.blockPosition())
+                        && !(descent!=null && descent.supportedForCut())
                         && !(wading && WaterWork.wading(actor,actor.blockPosition()))) {
                     fail(actor,"UNSAFE_OR_LOST_MINING_STANCE",null);
                     continue;
@@ -132,6 +134,7 @@ final class BreakWork implements Work {
             float step = before.getDestroyProgress(actor, world, target);
             if (step <= 0f) { fail(actor, "UNBREAKABLE", Map.of("destroyProgress", step)); continue; }
             actor.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+            body.miningFeedback.observe(body, before, step);
             progress += step;
             miningTicks++;
             if (progress < 1f) {
@@ -203,7 +206,10 @@ final class BreakWork implements Work {
         advance();
     }
 
+    boolean missingTool() { return missingTool; }
+    private boolean missingTool;
     private void fail(ServerPlayer actor, String code, Object detail) {
+        if ("NO_SUITABLE_TOOL".equals(code)) missingTool=true;
         var record = entry(target, code);
         if (detail != null) record.put("detail", detail);
         record.put("dimension", WorldAccess.dimension(actor.level()));
@@ -223,7 +229,7 @@ final class BreakWork implements Work {
 
     private String prepareTool(ServerPlayer actor, ServerLevel world) {
         if (miningMode != HandInventory.Mining.HELD) {
-            int selected = HandInventory.selectTool(actor, before, tool, miningMode, 3, true);
+            int selected = HandInventory.selectTool(body, before, tool, miningMode, 3, true);
             if (selected < 0 && (tool != null || before.requiresCorrectToolForDrops()
                     || miningMode != HandInventory.Mining.AUTO)) return "NO_SUITABLE_TOOL";
         }

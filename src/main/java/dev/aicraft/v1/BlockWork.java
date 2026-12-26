@@ -90,6 +90,18 @@ final class BlockWork implements Work {
         if (before == null) before = state;
         if (state != before || expected != null && !expected.equals(WorldAccess.id(state))) return Receipt.blocked("TARGET_CHANGED", evidence(state));
         if (operation == Operation.PLACE && !state.canBeReplaced()) return Receipt.blocked("PLACE_TARGET_NOT_REPLACEABLE", evidence(state));
+        if(operation==Operation.PLACE){
+            var support=WorldAccess.state(world,clicked);
+            if(support!=null && support.isAir()){
+                var detail=evidence(state);
+                detail.put("requestedFace",face.getName());
+                detail.put("supportBlock",WorldAccess.id(support));
+                detail.put("advice","点击的支撑格为空。按 candidates 选支撑面；地面支撑用 up。没有支撑先补支撑或换址。");
+                if(RedstoneSkills.faces(body,target).evidence() instanceof Map<?,?> options && options.containsKey("candidates"))
+                    detail.put("candidates",options.get("candidates"));
+                return Receipt.blocked("PLACE_SUPPORT_IS_AIR",detail);
+            }
+        }
         if (actor.containerMenu != actor.inventoryMenu) return Receipt.blocked("MENU_BUSY");
         GuideFeed.route(WorldAccess.dimension(world),java.util.List.of(),target,null,null);
         var arrived = navigate.tick();
@@ -107,6 +119,12 @@ final class BlockWork implements Work {
         return apply(heldHand(),state);
     }
     private InteractionHand requiredHand;
+    private boolean shellPlacement;
+    BlockWork shellPlacement(){
+        shellPlacement=true;
+        navigate.dryPassage();
+        return this;
+    }
     BlockWork withHand(InteractionHand hand){requiredHand=hand;return this;}
     private Receipt apply(InteractionHand hand,BlockState state){
         if (hand == null) return Receipt.blocked("ITEM_NOT_HELD", evidence(state));
@@ -238,6 +256,12 @@ final class BlockWork implements Work {
     private boolean oriented() { return placedBlock != null || !desired.isEmpty(); }
 
     private InteractionHand heldHand() {
+        if(shellPlacement){
+            var partner=AICraft.partner(actor);
+            if(partner==null)return null;
+            int slot=HandInventory.find(actor,body.cargoSlot(),s->CraftBatch.usable(s)&&item.equals(WorldAccess.item(s))&&partner.safeMaterial(s));
+            return slot>=0 && HandInventory.hold(actor,slot,body.cargoSlot())>=0 ? InteractionHand.MAIN_HAND : null;
+        }
         if (item == null || item.equals(WorldAccess.item(actor.getMainHandItem())) && !PortableStorage.reserved(actor.getMainHandItem())) return InteractionHand.MAIN_HAND;
         if (item.equals(WorldAccess.item(actor.getOffhandItem())) && !PortableStorage.reserved(actor.getOffhandItem())) return InteractionHand.OFF_HAND;
         var inventory = actor.getInventory();

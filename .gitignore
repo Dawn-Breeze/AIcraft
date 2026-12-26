@@ -15,6 +15,10 @@ __pycache__/
 /world/
 /worlds/
 events.jsonl
+machine-debug*.jsonl
+aicraft-model.json
+/aicraft-*.jar
+/aicraft-*-sources.zip
 active-goal-v3.json
 routes-v1.json
 
@@ -24,6 +28,9 @@ routes-v1.json
 
 # 本地凭据
 *.key
+*.pem
+*.p12
+*.jks
 key.txt
 .env
 .env.*

@@ -57,7 +57,7 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
         if(section.equals("tasks")){
             if(ledger.goal!=null){
                 var g=ledger.goal;
-                if(g.has("decisionCooldown"))data.addProperty("cooldownSeconds",Math.max(0,Math.ceilDiv(g.get("decisionCooldown").getAsLong()-owner.level().getServer().overworld().getGameTime(),20)));
+                if(ledger.state().equals("active")&&g.has("decisionCooldown"))data.addProperty("cooldownSeconds",Math.max(0,Math.ceilDiv(g.get("decisionCooldown").getAsLong()-owner.level().getServer().overworld().getGameTime(),20)));
                 if(g.has("action")){
                     String pending=Warehouse.get(g.getAsJsonObject("action"),"tool","");
                     data.addProperty("pendingTool",pending);
@@ -111,7 +111,11 @@ record ControlService(Partner partner,RobotBody body,GoalLedger ledger,PortableS
             case "appearance" -> RobotLook.save(owner.level().getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("aicraft"),args);
             case "spawn" -> partner.spawn(owner);
             case "dismiss" -> partner.dismiss(owner);
-            case "stop" -> partner.stop(owner);
+            case "stop" -> {
+                if(!id.isEmpty()&&(ledger.goal==null||ledger.finished()||!id.equals(ledger.id())))
+                    throw new IllegalArgumentException("当前任务已切换，请刷新后再暂停。");
+                partner.stop(owner);
+            }
             case "resume" -> partner.resume(owner,id.isEmpty()?null:id);
             case "new" -> partner.newGoal(owner,Tools.string(args,"text",4000));
             case "queue","urgent" -> partner.enqueue(owner,Tools.string(args,"text",4000),action.equals("urgent"));

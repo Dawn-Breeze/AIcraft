@@ -1,8 +1,10 @@
 package dev.aicraft.v1;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.InteractionHand;
@@ -37,6 +39,15 @@ final class LocalSurvival {
     private int retrySwim, rescueTicks, shoreRetries;
     private boolean catchingBreath;
     private int swimFailures,releaseUntil;
+    private final WaterWork.Failures failedSteps=new WaterWork.Failures();
+    private net.minecraft.server.level.ServerLevel rescueLevel;
+    private boolean afloat;
+    boolean stranded(){return afloat;}
+    private void clearSwim(){
+        swimFailures=releaseUntil=shoreRetries=retrySwim=0;
+        afloat=catchingBreath=false;
+        failedSteps.clear();
+    }
 
     boolean rescueTick(RobotBody body,int tick,Runnable suspend,BiConsumer<String,Map<String,Object>> report) {
         if (body==null || !body.online() || !body.player().isAlive()) {
@@ -44,6 +55,16 @@ final class LocalSurvival {
             return false;
         }
         var actor=body.player();
+        if(rescueLevel!=actor.level()){
+            if(rescue!=null)rescue.cancel();
+            rescue=null;clearSwim();rescueLevel=actor.level();
+        }
+        if(rescue==null&&!catchingBreath&&!afloat&&swimFailures==0&&!WaterWork.danger(actor))return false;
+        if(rescue==null&&safeToStop(actor)){
+            if(catchingBreath)body.stop();
+            clearSwim();
+            return false;
+        }
         if (rescue==null && catchingBreath) {
             if (actor.isInWater() && !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)
                     && actor.getAirSupply()<260 && tick<retrySwim+55) {
@@ -53,13 +74,15 @@ final class LocalSurvival {
             catchingBreath=false;
             body.stop();
             if (actor.isInWater() && actor.getAirSupply()>=220 && shoreRetries++<1) {
-                rescue=WaterWork.rescue(body);
+                rescue=WaterWork.rescue(body,failedSteps);
                 rescueTicks=0;
             }
         }
         if (rescue==null) {
-            if (!WaterWork.danger(actor) || safeToStop(actor)){swimFailures=0;releaseUntil=0;return false;}
-            if(tick<releaseUntil){
+            // Breathing at the surface is not a landing. Keep the failed attempts
+            // across oxygen cycles, and leave planning free while buoyancy is held.
+            if(!WaterWork.danger(actor))return false;
+            if(tick<releaseUntil && actor.getAirSupply()>80){
                 if(actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER))body.input(0,0,false,false,true,false,false);
                 return false;
             }
@@ -72,7 +95,7 @@ final class LocalSurvival {
             shoreRetries=0;
             suspend.run();
             yieldToDefense();
-            rescue=WaterWork.rescue(body);
+            rescue=WaterWork.rescue(body,failedSteps);
             rescueTicks=0;
             report.accept("survival/water_escape",state(actor));
         }
@@ -83,13 +106,15 @@ final class LocalSurvival {
         retrySwim=tick+12;
         catchingBreath=actor.isInWater() && !actor.isEyeInFluid(net.minecraft.tags.FluidTags.WATER);
         String code=result==null?"WATER_ESCAPE_TIMEOUT":result.code();
-        if(!actor.isInWater())swimFailures=0;
+        boolean stable=safeToStop(actor);
+        if(stable)clearSwim();
         else if(++swimFailures>=3){
-            releaseUntil=tick+100;swimFailures=0;catchingBreath=false;
+            releaseUntil=tick+200;swimFailures=0;catchingBreath=false;afloat=true;
             if(!code.equals("WATER_INLET_UNSEALED"))code="WATER_ESCAPE_STALLED";
         }
         var evidence=result!=null && result.evidence() instanceof Map<?,?> m?m:Map.of();
-        report.accept("survival/water_result",Map.of("code",code,"body",state(actor),"dry",!actor.isInWater(),
+        report.accept("survival/water_result",Map.of("code",code,"body",state(actor),"dry",!actor.isInWater(),"stable",stable,
+                "cause",result==null?"WATER_ESCAPE_TIMEOUT":result.code(),"attempt",code.equals("WATER_ESCAPE_STALLED")?3:swimFailures,
                 "seal",evidence.containsKey("sealed")?evidence.get("sealed"):evidence.containsKey("inlet")?evidence.get("inlet"):""));
         return true;
     }
@@ -105,10 +130,12 @@ final class LocalSurvival {
         if (recovering!=null && recovering!=actor) reset();
         if (meal!=null) {
             if (meal.actor()==actor && actor.isUsingItem() && tick<meal.deadline() && safeToStop(actor)) return true;
-            boolean ate=meal.actor()==actor && uses(actor,meal.foodItem())>meal.uses();
+            var finished=meal;
+            int used=finished.actor()==actor?mealUseCount(finished.uses(),uses(actor,finished.foodItem())):0;
+            boolean ate=used>0;
             finishMeal();
             nextAttempt=tick+(ate?1:40);
-            if (ate) report.accept("gear/ate",state(actor));
+            if (ate) report.accept("gear/ate",gearAte(itemId(finished.foodItem()),used,state(actor)));
         }
         if (recovering!=null && actor.getHealth()>=Math.min(RESUME_AT,actor.getMaxHealth())) {
             recovering=null;
@@ -187,9 +214,7 @@ final class LocalSurvival {
     void reset() {
         if (rescue!=null) rescue.cancel();
         rescue=null;
-        retrySwim=0;
-        swimFailures=releaseUntil=0;
-        catchingBreath=false;
+        clearSwim();rescueLevel=null;
         yieldToDefense();
         recovering=null;
         nextAttempt=0;
@@ -229,6 +254,21 @@ final class LocalSurvival {
             if(!cargo.test(slot)&&edible(stack))total+=stack.getCount()*stack.get(net.minecraft.core.component.DataComponents.FOOD).nutrition();
         }
         return total;
+    }
+
+    static int mealUseCount(int before,int after){
+        return after-before;
+    }
+
+    static Map<String,Object> gearAte(String item,int count,Map<String,Object> actorState){
+        var event=new LinkedHashMap<String,Object>(actorState);
+        event.put("item",item);
+        event.put("count",count);
+        return event;
+    }
+
+    private static String itemId(net.minecraft.world.item.Item item){
+        return BuiltInRegistries.ITEM.getKey(item).toString();
     }
 
     private static int uses(ServerPlayer actor,net.minecraft.world.item.Item item) {

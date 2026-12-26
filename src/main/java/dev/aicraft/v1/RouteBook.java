@@ -80,12 +80,27 @@ final class RouteBook {
     private static BlockPos at(List<Integer> p) { return new BlockPos(p.get(0),p.get(1),p.get(2)); }
 
     void rememberMine(Location exit,Location lastWorked) {
+        if (!exit.dimension().equals(lastWorked.dimension())) return;
         var entry=new MineEntrance(exit,lastWorked);
+        // Returning to the surface or beginning a new attempt must not erase the lower landing.
+        for (var old:mineEntrances) if (old.exit().equals(exit)
+                && old.lastWorked().pos().getY()<exit.pos().getY()-5
+                && lastWorked.pos().getY()>=exit.pos().getY()-5) return;
         if (!mineEntrances.isEmpty() && mineEntrances.getLast().equals(entry)) return;
         mineEntrances.removeIf(old -> old.exit().equals(exit));
         mineEntrances.add(entry);
         while (mineEntrances.size()>24) mineEntrances.removeFirst();
         save();
+    }
+
+    List<BlockPos> mineWorkNear(net.minecraft.server.level.ServerPlayer actor) {
+        var dimension=WorldAccess.dimension(actor.level());
+        var feet=actor.blockPosition();
+        return mineEntrances.reversed().stream()
+                .filter(m->m.exit().dimension().equals(dimension) && m.lastWorked().dimension().equals(dimension))
+                .filter(m->m.exit().pos().distSqr(feet)<=96*96 || m.lastWorked().pos().distSqr(feet)<=96*96)
+                .map(m->m.lastWorked().pos()).filter(p->actor.level().getWorldBorder().isWithinBounds(p)
+                        && !actor.level().isOutsideBuildHeight(p)).distinct().toList();
     }
 
     List<Location> mineEntrancesNear(net.minecraft.server.level.ServerPlayer actor) {

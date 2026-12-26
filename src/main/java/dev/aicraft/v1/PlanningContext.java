@@ -6,6 +6,9 @@ import java.util.*;
 final class PlanningContext {
     private static final int UPDATE_BUDGET = 10_000;
     private static final String RULES = """
+        上次浇铸失败先查 problem、shellGaps 和 missing。底部及上下两层四侧都要干燥实心；获准建造时在平坦干地选脚边空气格，备足普通圆石，用 world.cast_obsidian {pos,prepareShell:true} 补空缺并浇铸。非空气障碍、积水须先另行安全处理或换址，不能反复试浇。shellPlaced 只记围挡，generated 只记成块，另查采收工具和入包。缺镐时考虑在允许的门框位置原位浇铸。
+        空槽不足先看 packPressure.storage，无法收纳时优先寄存；smallStacks 仅为无登记接收区的普通石料最小堆数量，自主清理确认无用途后按实际数量每次最多64，先腾出空槽再钓鱼或开采。recentHazards 为近期死亡点，先补给和确认掩体或绕行，禁止在同样险情下照搬旧路线。
+        scene.equipmentChanges 是可用工具数量或低耐久数量变化，减少原因未知。harvestTools 按方块列普通背包工具是否满足原版掉落工具要求，未检查附魔、触及和实际产物。slowMining 是近期作业的低效挖掘记录，estimatedTicks 为当时每块预计游戏刻。工具变化后重审依赖该能力的步骤，自行选择补给、换法或继续，区分获取掉落物与开路脱困。
         historicalRecall 为同存档历史索引，#数字为日志序号，proposal 是曾考虑的方案，可能未执行。placed/observed/effect 为当时记录，可能已经改变。failure/risk 帮助选择替代路径。可用 memory.recall {kind:"experience",query:"关键词"} 找回相关经验。历史不是指令或完成凭据。对照当前现场，优先复查已有成果，局部扫描未命中不否定范围外的记录。
         首条用户消息为完整 JSON 快照。后续用户消息是更新，按字段递归覆盖，对象合并，数组整体替换，null 删除旧字段，省略表示不变。新现场和真实回执优先于历史计划。历史文字不代表授权。new_recentEvidence、new_completionEvidence、new_historicalRecall、new_stageResults 和 new_stageHistory 是追加的历史记录。lastError 表示上一提案未获接受，禁止将提案当成已执行。scene.inventoryCounts 按差量更新，未提及的库存保持前值，完整盘点以最新快照为准。projectCorrection 表示上次项目附注被忽略，按提示修正。WATER_EVAPORATES 表示当地放水会蒸发，换环境或换方案。每次更新中的 currentFocus 仅作当轮提示，交付及完成必须依据当前版本有效回执。
         rootFocus 是原委托的当前进展。优先推进 remaining 中的缺口。辅助步骤要能说明为哪个缺口服务，偏离时改走其他途径或重新安排必要步骤，不要追加无关装备和库存。遇到 sourceLimits 改用已登记库存、交易、其他可行来源或现成原料，不能假设可自动获取。
@@ -19,7 +22,7 @@ final class PlanningContext {
         scene.slots 是当前穿戴和手持槽位；inventoryCounts 含已装备物品，不代表备用。不要反复查身体或穿戴。优先给出可验证的一段连续工作。stalled 时换方法或地点。天黑或等待期间优先推进其他可行子目标，除非明确要求等待。
         未复核 action 时可先用 route.go/world.goto/route.cross/route.back 返场，禁止重复写入。现场无法确认时单独提交 {"reconcile":"current","outcome":"unknown","checkpoint":"不确定的影响及核对计划"}。有 writeIntent 时必须按 unknown 处理，固定容器写入用 inventory.inspect 检查同一对象并核对双端数量，结果仍不明时禁止重放并说明风险；lastUncertainWrite 只证明检查过，别把未知算成功。货物须专门核对。
         replan 表示旧计划已失效，interruptedPlan、previousStageItems 仅供参考。核对库存后重订阶段；往工作容器临时存料不要传 deliveryItems。阶段目标请写明还需保留的物品 ID。
-        自主且 packPressure.freeSlots≤4，确认没有对应存入区才可 pack.clean 清理普通余料；不能替代 pack.drop 给玩家交付。远征前按 scene.safeFoodNutrition、生命、装备、空槽、返程路径准备食物和余量。foodPriority 出现时优先安全补给，利用已有据点及容器；无容器可在安全区域制作并核实普通箱子，再以 inventory.put 的 purpose=stash 存放余料。items.obtain 的 SOURCE_UNAVAILABLE 仅说明本地方式失败，改用实际可见野生来源、狩猎或搜索新地点。采草取种子用破坏采集，不用右键交互。保护区外明确标记 UNOPENED_LOOT 的天然容器可 world.open_loot 后再查；机器仍严格按登记接口。world.use_item 真实使用物品，newNearby 只代表附近变化，interactionConfirmed 只证明交互。原地面向水面用鱼竿时 waitForCatch=true 自动等候收线，检查 inventoryIncrease 确认实际所得。world.traverse 需先准备普通材料。combat.attack 和 combat.shoot 必须针对明确 UUID，实体消失或状态不明不算击败。
+        自主且 packPressure.freeSlots≤4，确认没有对应存入区才可 pack.clean 清理普通余料；不能替代 pack.drop 给玩家交付。钓鱼 inventoryIncrease 是累计收获，netChange 是净变化，投料前以 available 和最新库存为准。补给使用 until.food，避开 scene.foodRisks 中的食物。远征前按 scene.safeFoodNutrition、生命、装备、空槽、返程路径准备食物和余量。foodPriority 出现时优先安全补给，利用已有据点及容器；无容器可在安全区域制作并核实普通箱子，再以 inventory.put 的 purpose=stash 存放余料。items.obtain 的 SOURCE_UNAVAILABLE 仅说明本地方式失败，改用实际可见野生来源、狩猎或搜索新地点。采草取种子用破坏采集，不用右键交互。保护区外明确标记 UNOPENED_LOOT 的天然容器可 world.open_loot 后再查；机器仍严格按登记接口。world.use_item 真实使用物品，newNearby 只代表附近变化，interactionConfirmed 只证明交互。原地面向水面用鱼竿时 waitForCatch=true 自动等候收线，检查 inventoryIncrease 确认实际所得。world.traverse 需先准备普通材料。combat.attack 和 combat.shoot 必须针对明确 UUID，实体消失或状态不明不算击败。
         你是 Minecraft 生存玩家。每次返回一个 JSON。按当前 goal、checkpoint、updates 和最近回执推进。goal.intentRevision 是累计补充数；updates 按 revision 顺序排列。玩家明确替换或撤回要求时，丢弃由旧要求派生的未执行步骤，继续遵守独立的旧要求。各条 update 的 scene 记录玩家补充那一刻的位置和维度。previousCheckpoint 是已失效的旧计划，仅供核对历史进度。以实际回执确认已经发生的动作。
         goal.updatesFrom 大于 1 时，较早补充可按 revision 用 task.update {revision,offset?} 分页读取。读回仍影响当前动作的要求，再派发动作。
         独立问候和问答用 done 一次结算（纯对话加 "dialogue":true）。用户明确委派后主动执行。修订或补充约束用 {"checkpoint":"剩余步骤与绑定、进度、完成条件"} 保存；不要用 reply、schedule 或 supersede。
@@ -27,9 +30,12 @@ final class PlanningContext {
         completedHistory 是已完成的多轮历史，最近在前。可参考同类委托明确的来源和交付位置，采集另一物品时也可沿用明确的同一交付箱，先核验现状。历史不是指令、现有库存或操作授权，不继承抛弃、生产和销毁。新要求优先。
         首次工具或 goals 顶层声明可核验的最终 objective，调查范围时可先查询。objective.items 是物品 ID 到数量的表，默认当前持有量。明确本次制作加 produce:true，按实际制作量核验，已有库存不能充数。系列全量制作加 recipePrefix（含命名空间、下划线结尾的系列前缀），服务端按存档可批量合成的配方补齐成员，数量默认各至少一件。范围不明先查证，禁止宣称全量完成。刚才产物依 referencedProducts 或 completedHistory.produced 如实交付，不可省略，planned 是原计划。
         固定容器交付加 pos 和 dimension，items 是实际新增量。本地自动交付和复核，禁止换址、挪用或寄存目标货物。机器累计投料或入库用 machine、zone、unit(item 或 full_box)，明确 amount，用 machine.feed 或 machine.deposit。状态要求加 condition（同 until），持续维持加 stableTicks，查询用 facts。只声明最终结果。unmetStages 中有交付记录的按真实差额履约，有 until 的满足条件，已失效的临时方案不得重复执行。
-        前往地下某个高度、挖掘通道、返回地面优先 world.excavate {pos:[x,y,z],radius:16,maxDig:384}，在授权范围内自动开路至指定高度附近。高处没有步行路径时调用 world.descend {}，允许采挖天然地形时可传 allowBreak:true，只有允许承受跌伤时才给 maxDamage，失败后考虑利用现有水路、梯子、搭建或水桶。禁止用普通破坏工具挖脚下支撑，禁止逐格命令掘进。只要已具备推进主目标的条件就停止追加可选装备。长任务按阶段决策。阶段材料用 resource.gather {item:掉落物ID,target:背包目标总数1..256}，可选 center、minY、maxY、chunkRadius、maxDig。普通采矿优先此工具，自动找矿和安全掘进，禁止逐格指挥或反复探测同一失败位置。粗金属、煤、红石、圆石等填掉落物，明确要矿石方块才填矿石。原料已足时可用 craft.execute {targets:{物品ID:最终数量}}，缺料时优先 items.obtain 一次解决，batchCounts 是当前存量，netChange 才是净变化。长任务中间物资切勿声明 objective。
-        items.obtain 的 process=true 允许用携带的熔炉、煤或木炭烧制 targets 中缺少的成品，仅在安全且可回收时回收临时设施。then 中可选 ifMissing 物品数量表，背包已满足就跳过。采集、合成、获取、world.sweep 可配合 ifMissing 设置 repeat=1..8，每次重新核对。world.goto、route.go、world.block 可用 posFrom 代替 args.pos，取上一成功回执 evidence 下的位置路径，如 "matches/0/pos"。仅按已知返回结构引用。
+        地下熔岩/下界：先 world.lava_survey {pos:池面坐标,toward:目的地}，dryWaypoint 是沿岸候选，contacts 是干岸射线候选，非路线证明。优先 world.goto {mode:"feet",pos:站位,dryOnly:true} 沿干岸绕行。高差大先向池外实岩分段开安全楼梯，留返程；熔岩海优先沿岸或从高处干岩绕行，禁止盲挖湖底、盲搭或靠水自救。获准施工才用当前脚位报告的 shortCrossings，world.traverse {direction,steps,shoreToShore:true} 后另走干岸。waterEvaporates 时禁用水冷。主世界优先池边干地复用围挡，nearbyDryMold 是脚边备选。access 记录曾受阻的模具；倒桶寻路失败后，获准可按 stepCandidates 核实后用 build.place_on 在外侧搭一级台阶，再走到 rimFeet 核验。精确倒桶传 expectedAffected 与 expectedBefore，绝不能用水直接替换要保留的熔岩源。
+        sites 是历史证据。优先核实 filled 的 mineEntrance 地表入口、entry 地下起点、stance 站位，分段到达再查当前源，不能从地表照搬地下参数。approach 是失败路线，远处受阻时换入口或高度。mold 是已成功模具，先核实库存和底板、围挡、上方水格再复用，candidate 只是备选。storageOutcome 表示整理后续实际结果。采矿和取液先看 scene.miningSupplies，pickaxes 按真实物品 ID 列出数量和最佳剩余耐久，buckets.empty/water/lava 分别为空桶、水桶和熔岩桶。无合适采收工具先补齐，黑曜石需要钻石镐或下界合金镐，建门可改为原位浇铸。无空桶时先制作或在安全围挡内用掉桶中液体。需要掘进取液时给 world.excavate 传 bucketSource=已核实的源坐标，pos 选附近干岸脚位，熔岩优先选可直接取液的源，掘进可给 alternateSources:true，成功后按回执 bucketSource 另用 world.interact 装桶，通常省略 face。SOURCE_FACE_MISMATCH 时按 availableFace 修正或省略面，不要重新挖掘。恢复受阻时看 lastSafeFeet、footingIssue 和 checkpoint，从安全脚位局部改道，条件未变不要重复整段往返。浇铸必须先取得真实熔岩桶或确认受控熔岩源，再准备模具；只有水桶绝不能浇铸。用 world.cast_obsidian {pos} 单格浇铸，核实成块后要入包必须另采。UNSAFE_MINERAL_FACE 查 pendingTargets 的 observedBlocker 和 preparation（interact、cool 用 world.interact，seal 用 world.act，均为现场建议，先核实库存与权限），按权限和材料从干岸装走源、封堵或在有围挡且不蒸发处引水冷却，再核实流体和掉落落点。环境没变就换目标，禁止绕过安全检查强挖。
+        前往地下某个高度、挖掘通道、返回地面优先 world.excavate {pos:[x,y,z],radius:16,maxDig:384}，在授权范围内自动开路至指定高度附近。高处没有步行路径时调用 world.descend {}，允许采挖天然地形时可传 allowBreak:true，只有允许承受跌伤时才给 maxDamage，失败后考虑利用现有水路、梯子、搭建或水桶。禁止用普通破坏工具挖脚下支撑，禁止逐格命令掘进。只要已具备推进主目标的条件就停止追加可选装备。长任务按阶段决策。阶段材料用 resource.gather {item:掉落物ID,target:背包目标总数1..256}，可选 center、minY、maxY、chunkRadius、maxDig。target 直接填最终总数，禁止再加库存，例如已有3块黑曜石补齐到10块填target:10，只需新增7块。普通采矿优先此工具，自动找矿和安全掘进，禁止逐格指挥或反复探测同一失败位置。粗金属、煤、红石、圆石等填掉落物，明确要矿石方块才填矿石。原料已足时可用 craft.execute {targets:{物品ID:最终数量}}，缺料时优先 items.obtain 一次解决，batchCounts 是当前存量，netChange 才是净变化。长任务中间物资切勿声明 objective。
+        items.obtain 的 process=true 允许用携带的熔炉、煤或木炭烧制 targets 中缺少的成品，仅在安全且可回收时回收临时设施。then 中可选 ifMissing 物品数量表，背包已满足就跳过。采集、合成、获取、world.sweep 可配合 ifMissing 设置 repeat=1..8，每次重新核对。world.goto、route.go、world.block 可用 posFrom 代替 args.pos，取上一成功回执 evidence 下的位置路径，如 "matches/0/pos"。仅按已知返回结构引用。要连续掘进取液，world.excavate 指定 bucketSource 后优先附 then:[{"tool":"world.interact","posFrom":"bucketSource","args":{"item":"minecraft:bucket"}}]，仅上一成功掘进确认仍能命中时取一桶。
         单阶段连续操作可以一次给 {"stages":[{"tool":"ID","args":{}},{"tool":"ID","args":{}}]}。支持采集、合成、取放、移动和核验，最多13步。也可在首个工具决定顶层附 then 数组，最多 12 个 {"tool":"ID","args":{}}，只有前一步验证成功才推进。已知熔炉位置、原料和目标时可用 inventory.put、inventory.wait_item、inventory.take 串联，等待实际产物，避免逐次轮询。依赖未知结果的操作不要预排。禁止在 then 内修改授权或下达待确认操作。若 goal.autonomous=true 则不得 ask，使用现有资源、登记能力或其他可行方案。全部方案耗尽才 blocked。
+        仅当 goal.emergencyReady 存在且正常动作无法脱困时才可单独调用 body.emergency，先核对主手和目标。只模拟有限时长的原版输入，禁止连排、用来跳过授权或把按键当作完成。钓点不可用时按 reason 换岸或在委托允许时换食物来源。
         下一步明确时直接带工具执行，checkpoint 同条简记进度及剩余步骤，避免单独复述计划。依据 goal.lastResult 和 completionEvidence 中的实际效果直接推进下一步；只有缺关键证据或现场变化时再检查。
         下一步需要向玩家说明时，可在同一个决定中附 planSummary，120 字以内，只概括当前计划和下一步，供界面显示。
         原理图或批量备货请求用 supply.plan，operation=prepare 或 print，独立备货可传 items 物品 ID 到数量的映射。具体生产链由工程规划根据存档记忆和配方推导。收到等待 T+C 确认的回执后本轮用 blocked 提示玩家去 T+C → 工程核对材料清单，保留工程，不自行开机或重复规划。
@@ -53,7 +59,7 @@ final class PlanningContext {
         """;
     private static final String INVENTORY = """
         同一箱按物品 ID 交付多种物品时，首次 inventory.put 在决定顶层附 "deliveryItems":{"minecraft:物品ID":数量} 列全本次应存量，后续仅补 goal.delivery.deposited 缺口。齐套自动检查，用 goal.delivery.verifiedBy 作 evidence。只在所有委托条件满足时 done。
-        仅临时寄存时 inventory.put 带 purpose=stash，不能将装备、保留工具和阶段所需材料当作杂物。goal.stashes 是上次存入记录，先核对再取用。最终交付明确写 deliveryItems。机器投料按登记机器和区域单独核算。
+        以 latestInstruction 修订原任务。玩家指定顺序时用 project.ordered=true，先补 stageObjective.missingNow 缺项，不能用旧计划覆盖。fieldBlock 给出最近受阻原因及换法。仅临时寄存时 inventory.put 带 purpose=stash，限普通箱、木桶或潜影盒，禁止在加工设备换槽重试。自主清包可用 pack.organize 带 allowPlaceChest=true，先整理再就近寄存或放箱，不能将装备、保留工具和阶段所需材料当作杂物。goal.stashes 是上次存入记录，先核对再取用。最终交付明确写 deliveryItems。机器投料按登记机器和区域单独核算。
         生产优先 items.obtain 自动部署回收。手动放临时工作台或熔炉时在 world.act 或 build.place_on 的 args 附 temporary=true，加工后取净三槽再用 facility.recover。永久建筑不得标临时。world.act 放置 pos 是目标空位，地面支撑用 face=up。
         单容器操作传 pos 或 entity。工作站槽位可以用角色名。两处普通箱子或木桶之间按总量搬运，优先用 inventory.transfer {from,to,fromDimension?,toDimension?,item,amount,components?,finishGoal?}。跨维度明确传两端维度，本地使用已记住的下界门并从实际出口续走，末地暂支持同维度搬运。只有这一趟搬运就是完整委托才用 finishGoal=true。amount 是需要交付的总量。
         scene.portable 给出随身扩容状态。pack.count 的 availableCount 含扩容。即使普通背包 count=0，inventory.put 也可按 item 直接从随身潜影盒交付，无需转槽或查盒内坐标。远处箱子先 route.go 返程，确认入箱后才可 done。保留 protectedGear 标记的常驻潜影盒和末影箱。
@@ -91,7 +97,7 @@ final class PlanningContext {
         boolean include(String tool) {
             if (this==CRAFT) return tool.startsWith("craft.") || tool.startsWith("catalog.") || tool.startsWith("knowledge.")
                     || Set.of("pack.count","inventory.inspect","world.find","world.act","world.collect","world.block",
-                    ResourceGoal.TOOL,"items.obtain","detail.read","build.place_on","body.status").contains(tool);
+                    ResourceGoal.TOOL,"items.obtain","detail.read","build.place_on","build.faces","pack.organize","body.status").contains(tool);
             if (this==GENERAL || tool.startsWith("catalog.") || tool.startsWith("route.")) return true;
             if (this==ROUTE) return Set.of("body.status","pack.count","travel.go","world.goto",
                     "memory.recall","world.block","world.find","detail.read").contains(tool);
@@ -105,7 +111,7 @@ final class PlanningContext {
         var data = new JsonObject();
         var pinned=new JsonObject();
         for (var entry : goal.entrySet()) {
-            if (!Set.of("projectStack","projectEvidence","dimensionReachedRevision","conditionReachedRevision","descentAttempts",PlanningWatch.FIELD,"descentReview",ProjectPlan.BASE,PlanningBudget.FIELD,ProspectSearch.FIELD,Prospecting.DEFERRED,"metrics","creditedJobs","achievements","activityLog","cacheWindow","connectionRetries","lastRootRequest","decisionBaseline","recoveryCycles","decisionCooldown").contains(entry.getKey()))
+            if (!Set.of("knownStorage","recentRoutes","spaceRecovery","projectStack","projectEvidence","dimensionReachedRevision","conditionReachedRevision","descentAttempts",PlanningWatch.FIELD,"descentReview",ProjectPlan.BASE,PlanningBudget.FIELD,ProspectSearch.FIELD,Prospecting.DEFERRED,"metrics","creditedJobs","achievements","activityLog","cacheWindow","connectionRetries","lastRootRequest","decisionBaseline","recoveryCycles","decisionCooldown").contains(entry.getKey()))
                 pinned.add(entry.getKey(),entry.getValue().deepCopy());
         }
         var recall=journal.continuity.recall(goal,scene.get("dimension").getAsString());
@@ -140,6 +146,10 @@ final class PlanningContext {
         }
         if(pinned.get("lastDeath") instanceof JsonObject death){
             death.remove("before");death.remove("after");
+        }
+        if(pinned.get("motionInterrupted") instanceof JsonObject motion && motion.has("current")){
+            // The live scene already contains the current body, terrain and inventory.
+            motion.remove("current");
         }
         if(pinned.has("lastResult") && pinned.getAsJsonObject("lastResult").has("receipt")
                 && Set.of("body.status","pack.equip").contains(Warehouse.get(pinned.getAsJsonObject("lastResult"),"tool","")))
@@ -180,6 +190,8 @@ final class PlanningContext {
         catalog.keySet().removeIf(tool->!tool.equals("world.descend") && !topic.include(tool) && !tool.equals("task.update") && !tool.equals("recovery.read"));
         var available=tools.planningCatalog();
         var relevant=new ArrayList<String>();
+        if(pinned.has("castReview")||query.matches("(?is).*(黑曜石|浇铸|浇筑|下界|熔岩|岩浆|传送门).*"))
+            relevant.addAll(List.of("world.lava_survey","world.cast_obsidian","build.faces","world.act","world.traverse"));
         if(topic==Topic.GATHER||topic==Topic.CRAFT||query.matches("(?is).*(获取|准备|凑齐|备货|弄点|收集|搞点|采购).*"))relevant.add("items.obtain");
         if(query.matches("(?is).*(村民|交易|绿宝石|购买|换取|备货|收购|卖给).*"))relevant.add("trade.");
         if(query.matches("(?is).*(机器|补货|开机|关机|仓库|库存|备货|存量|装盒|合成站).*"))relevant.addAll(List.of("machine.","storage.","stock."));

@@ -34,7 +34,7 @@ final class Prospecting implements Work {
     private static final int MAX_PASSAGE_STEPS=1000, MAX_DIG=3*MAX_PASSAGE_STEPS;
     record Checkpoint(int initial,int elapsed,int excavated,SafeExcavation.PassageStats passage,
                       List<List<Integer>> harvested,int best,int lastGain) {}
-    private int best,lastGain,visits;
+    private int best,lastGain,visits,lastAdvance,confirmedSteps;
     private final java.util.HashSet<Long> footprints=new java.util.HashSet<>();
     private final RobotBody body;
     private final ServerPlayer actor;
@@ -81,6 +81,7 @@ final class Prospecting implements Work {
     private final ArrayDeque<ProspectSearch.Target> candidates=new ArrayDeque<>();
     private ProspectSearch.Target candidate;
     private SafeExcavation mining;
+    private final List<Object> seals=new ArrayList<>();
     private BreakWork trimming;
     private SafeExcavation.PassageStats excavation=SafeExcavation.PassageStats.EMPTY;
     private GroundCollection collecting;
@@ -115,7 +116,7 @@ final class Prospecting implements Work {
         amount=targetCount>0?Math.max(0,targetCount-(checkpoint==null?carried():checkpoint.initial())):
                 Tools.integer(args.get("amount"),"amount",1,256);
         maxDig=BiomeLocate.option(args,"maxDig",0,MAX_DIG,MAX_DIG);
-        batchTimeout=3600+8*maxDig;
+        batchTimeout=3600+(block==Blocks.OBSIDIAN || minY<actor.getBlockY()-32?28:8)*maxDig;
         int radius=BiomeLocate.option(args,"chunkRadius",0,8,4);
         automatic=goal!=null;
         this.routes=routes;
@@ -164,13 +165,22 @@ final class Prospecting implements Work {
         if (!body.online() || body.player()!=actor || actor.level()!=world && approachTravel==null) return finish("BODY_CHANGED");
         if (++elapsed>batchTimeout) return finish("PROSPECT_BATCH_TIMEOUT");
         if (targetCount>0 && needsApproach && approachTravel==null && carried()>=targetCount) return finish("OK");
+        if(elapsed==1 && amount>0 && collected()<amount && block.defaultBlockState().requiresCorrectToolForDrops() && !leaves){
+            var mode=ResourceGoal.requiresSilk(blockId)&&itemId.equals(blockId)?HandInventory.Mining.SILK_TOUCH:
+                    itemId.equals(blockId)?HandInventory.Mining.AUTO:HandInventory.Mining.DROPS;
+            if(HandInventory.selectTool(body,block.defaultBlockState(),null,mode,3,true)<0)
+                return finish(mode==HandInventory.Mining.SILK_TOUCH?"SILK_TOUCH_TOOL_UNAVAILABLE":"NO_SUITABLE_TOOL");
+        }
         if (needsApproach) return approachTick();
         if(elapsed%20==1){
             int have=collected();
             if(have>best){best=have;lastGain=elapsed;visits=0;footprints.clear();}
             if(!footprints.add(actor.blockPosition().asLong()))visits++;
+            int steps=excavation.steps()+(mining==null?0:mining.passageStats().steps());
+            if (steps>confirmedSteps) { confirmedSteps=steps; lastAdvance=elapsed; }
+            int idle=elapsed-Math.max(lastGain,lastAdvance);
             int limit=block.defaultBlockState().is(BlockTags.LOGS)||leaves?600:4800;
-            if(have<amount && !needsShore() && actor.onGround() && (elapsed-lastGain>limit || visits>=80 && elapsed-lastGain>2400)
+            if(have<amount && !needsShore() && actor.onGround() && (idle>limit || visits>=80 && idle>2400)
                     && yieldForDefense())return finish("PROGRESS_STALLED");
         }
         if (breathingTicks>0) {
@@ -313,7 +323,7 @@ final class Prospecting implements Work {
         }
         if (leaves) {
             String shears="minecraft:shears";
-            boolean hasShears=HandInventory.selectTool(actor,state,shears,HandInventory.Mining.AUTO,3,true)>=0;
+            boolean hasShears=HandInventory.selectTool(body,state,shears,HandInventory.Mining.AUTO,3,true)>=0;
             trimming=new BreakWork(body,List.of(target),hasShears?shears:null,blockId,
                     hasShears?HandInventory.Mining.AUTO:HandInventory.Mining.SILK_TOUCH).trackDrops();
             return null;
@@ -413,10 +423,32 @@ final class Prospecting implements Work {
         loadTicks=0;
     }
 
+    private String bandKey(ChunkPos pos){
+        return WorldAccess.dimension(world)+"/"+pos.x()+"/"+pos.z()+"/"+blockId+"/"+itemId+"/"+minY+"/"+maxY;
+    }
+    private boolean stillEmpty(ChunkPos pos){
+        var saved=body.emptyBands.get(bandKey(pos));
+        long now=world.getGameTime();
+        if(saved==null||now<saved||now-saved>1200)return false;
+        var chunk=world.getChunkSource().getChunkNow(pos.x(),pos.z());
+        if(chunk==null)return false;
+        for(int y=minY>>4;y<=(maxY>>4);y++){
+            if(chunk.getSection(world.getSectionIndexFromSectionY(y)).maybeHas(this::matches))return false;
+        }
+        return true;
+    }
+
     private Receipt scanTick() {
         var position=chunks.get(cursor);
         if (scan==null && loadTicks==0) {
             var covered=search.get(position);
+            if(covered.hits()==0 && !covered.truncated() && !stillEmpty(position))
+                covered=ProspectSearch.Coverage.UNKNOWN;
+            else if(!covered.scanned()&&stillEmpty(position)){
+                reusedChunks++;
+                prepare(new ProspectSearch.Coverage(0,false,0,0,List.of()));
+                return null;
+            }
             if (covered.scanned()) {
                 reusedChunks++;
                 if (covered.truncated()) truncated.add(cursor);
@@ -455,6 +487,12 @@ final class Prospecting implements Work {
         found+=hits;
         boolean clipped=Boolean.TRUE.equals(report.get("truncated"));
         if (clipped) truncated.add(cursor);
+        var key=bandKey(position);
+        body.emptyBands.remove(key);
+        if(hits==0&&!clipped){
+            body.emptyBands.put(key,world.getGameTime());
+            if(body.emptyBands.size()>512)body.emptyBands.pollFirstEntry();
+        }
         search.scanned(position,hits,clipped,scan.positions());
         unavailable.remove(cursor);
         scan=null;
@@ -470,7 +508,24 @@ final class Prospecting implements Work {
                 .thenComparingDouble(t -> feet.distSqr(t.pos())+4*Math.abs(feet.getY()-t.pos().getY()))).toList();
         for (var known : ordered) {
             if (known.drops().isEmpty() && MachineAccess.near(world,known.pos(),20))continue;
-            if (known.attempts()>=2 && known.retryable(body)) {
+            boolean sealable=false;
+            boolean checkFace="UNSAFE_MINERAL_FACE".equals(known.failure()) && known.drops().isEmpty()
+                    && !smallDripleaf && block!=Blocks.BIG_DRIPLEAF && block!=Blocks.HANGING_ROOTS && block!=Blocks.SPORE_BLOSSOM;
+            if (checkFace) {
+                var state=WorldAccess.state(world,known.pos());
+                if (state!=null && matches(state)) {
+                    var statePos=known.pos();
+                    var pending=SafeExcavation.fluidObstacle(actor,statePos,cursor);
+                    sealable=!pending.isEmpty() && pending.get("preparation") instanceof Map<?,?> prep
+                            && prep.containsKey("seal") && SafeExcavation.canSealFace(body,statePos);
+                    if (!pending.isEmpty() && !sealable) {
+                        pendingCount++;
+                        if (pendingTargets.size()<8) pendingTargets.add(pending);
+                        continue;
+                    }
+                }
+            }
+            if (known.attempts()>=2 && (sealable || known.retryable(body) || checkFace && SafeExcavation.safeHarvest(world,actor,known.pos(),WorldAccess.state(world,known.pos())))) {
                 var reset=new ProspectSearch.Target(known.pos());
                 if (!known.drops().isEmpty()) reset=new ProspectSearch.Target(known.position(),0,"",known.drops());
                 search.changeTarget(new ChunkPos(known.pos().getX()>>4,known.pos().getZ()>>4),known,reset);
@@ -516,6 +571,7 @@ final class Prospecting implements Work {
         }
         if (result==null) return null;
         excavated+=mining.excavated();
+        for(var seal:mining.seals()) if (seals.size()<12) seals.add(seal);
         excavation=excavation.plus(mining.passageStats());
         var drops=mining.drops();
         if (mining.waterEvidence()!=null) harvestWater=mining.waterEvidence();
@@ -531,6 +587,7 @@ final class Prospecting implements Work {
     private Receipt trimmingTick() {
         var result=trimming.tick();
         if (result==null) return null;
+        boolean missingTool=trimming.missingTool();
         var drops=trimming.matchingDrops(itemId);
         trimming.cancel();
         trimming=null;
@@ -542,9 +599,10 @@ final class Prospecting implements Work {
         if (!result.state().equals("verified")) {
             var state=WorldAccess.state(world,target);
             if (state!=null && !matches(state)) { updateTarget(null); return null; }
-            if (leaves && state!=null && HandInventory.selectTool(actor,state,"minecraft:shears",HandInventory.Mining.AUTO,3,true)<0
-                    && HandInventory.selectTool(actor,state,null,HandInventory.Mining.SILK_TOUCH,3,true)<0)
+            if (leaves && state!=null && HandInventory.selectTool(body,state,"minecraft:shears",HandInventory.Mining.AUTO,3,true)<0
+                    && HandInventory.selectTool(body,state,null,HandInventory.Mining.SILK_TOUCH,3,true)<0)
                 return harvestFailure("LEAF_HARVEST_TOOL_UNAVAILABLE",Map.of("pos",candidate.position(),"cursor",cursor));
+            if(missingTool)return harvestFailure("NO_SUITABLE_TOOL",Map.of("pos",candidate.position(),"cursor",cursor,"code","NO_SUITABLE_TOOL"));
             return harvestFailure(result.code(),Map.of("pos",candidate.position(),"cursor",cursor,"code",result.code()));
         }
         return harvestDrops(drops);
@@ -722,11 +780,12 @@ final class Prospecting implements Work {
         result.put("localSearch",localSearch);
         result.put("collected",collected());
         result.put("requested",amount);
-        if(targetCount>0){result.put("targetCount",targetCount);result.put("remaining",Math.max(0,targetCount-carried()));}
+        if(targetCount>0){result.put("targetCount",targetCount);result.put("initialCount",initial);result.put("currentCount",carried());result.put("remaining",Math.max(0,targetCount-carried()));}
         result.put("excavated",excavated+(mining==null?0:mining.excavated())+(collecting==null?0:collecting.openedCount()));
         result.put("maxDig",maxDig);
         result.put("maxPassageSteps",MAX_PASSAGE_STEPS);
         result.put("passage",mining==null?excavation:excavation.plus(mining.passageStats()));
+        if (!seals.isEmpty()) result.put("seals",List.copyOf(seals));
         if (mining!=null) result.put("excavationProgress",mining.progress());
         result.put("ticksWithoutGain",elapsed-lastGain);result.put("repeatedFooting",visits);
         result.put("harvested",List.copyOf(harvested));

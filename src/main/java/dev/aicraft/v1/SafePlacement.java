@@ -16,6 +16,8 @@ final class SafePlacement implements Work {
     private final ServerPlayer p;
     private final Direction dir;
     private final int steps;
+    private final boolean shoreToShore;
+    private final BlockPos landing;
     private final List<List<Integer>> placed=new ArrayList<>();
     private BlockPos from;
     private int elapsed;
@@ -27,6 +29,9 @@ final class SafePlacement implements Work {
         dir=Direction.valueOf(Tools.string(a,"direction",8).toUpperCase(Locale.ROOT));
         if(dir==Direction.DOWN)throw new IllegalArgumentException("EXPECTED_HORIZONTAL_OR_UP");
         steps=Tools.integer(a.get("steps"),"steps",1,8);
+        shoreToShore=a.has("shoreToShore")&&Tools.bool(a,"shoreToShore");
+        if(shoreToShore && dir==Direction.UP)throw new IllegalArgumentException("BRIDGE_REQUIRES_HORIZONTAL");
+        landing=from.relative(dir,steps+1);
     }
     static int slot(RobotBody b,BlockPos pos){
         var p=b.player();var partner=AICraft.partner(p);
@@ -61,7 +66,36 @@ final class SafePlacement implements Work {
         var box=new AABB(pos).deflate(.001);
         return !box.intersects(p.getBoundingBox()) && p.level().getEntities(p,box,net.minecraft.world.entity.Entity::isAlive).isEmpty();
     }
-    private Receipt stop(String code){return placed.isEmpty()?Receipt.blocked(code,progress()):Receipt.partial(code,progress());}
+    // Only plan elevated straight spans. No fluid displacement, no bridge ending in open air.
+    static String crossingIssue(RobotBody body,BlockPos start,Direction dir,int steps){
+        var p=body.player();
+        if(!LavaSurvey.dryLanding(p,start)||!anchor(p,start.below(),dir))return "UNSAFE_BRIDGE_START";
+        if(!LavaSurvey.dryLanding(p,start.relative(dir,steps+1)))return "NO_DRY_LANDING";
+        for(int i=1;i<=steps;i++){
+            var feet=start.relative(dir,i);
+            var below=feet.below();
+            if(!allowed(p,below)||!clear(p,below))return "UNSAFE_BRIDGE_GAP";
+            for(var at:List.of(feet,feet.above())){
+                var state=WorldAccess.state(p.level(),at);
+                if(state==null||!state.isAir()||!clear(p,at))return "BRIDGE_CORRIDOR_BLOCKED";
+                for(var side:Direction.Plane.HORIZONTAL)
+                    if(!SafeExcavation.dry(WorldAccess.state(p.level(),at.relative(side))))return "BRIDGE_SIDE_HAZARD";
+            }
+        }
+        return null;
+    }
+    private boolean enough(int needed){
+        int count=0;
+        var partner=AICraft.partner(p);
+        if(partner==null)return false;
+        for(int i=0;i<36;i++){
+            var s=p.getInventory().getItem(i);
+            if(!body.cargoSlot().test(i)&&CraftBatch.usable(s)&&s.getItem() instanceof BlockItem bi
+                    &&FILL.contains(bi.getBlock())&&partner.safeMaterial(s))count+=s.getCount();
+        }
+        return count>=needed;
+    }
+    private Receipt stop(String code){body.stop();return placed.isEmpty()?Receipt.blocked(code,progress()):Receipt.partial(code,progress());}
     public Receipt tick(){
         if(++elapsed>100)return stop("TRAVERSE_STEP_TIMEOUT");
         var w=p.level();var to=from.relative(dir);var pos=to.below();var base=from.below();
@@ -71,6 +105,19 @@ final class SafePlacement implements Work {
         for(int i=1;i<=2;i++){
             var space=WorldAccess.state(w,pos.above(i));
             if(space==null||!space.isAir())return stop("HEADROOM_BLOCKED");
+        }
+        if(shoreToShore){
+            if(!LavaSurvey.dryLanding(p,landing))return stop("NO_DRY_LANDING");
+            if(!crossing&&elapsed==1){
+                if(!p.onGround()||!p.blockPosition().equals(from))return stop("FOOTING_CHANGED");
+                var issue=crossingIssue(body,from,dir,steps-placed.size());
+                if(issue!=null)return stop(issue);
+                if(!enough(steps-placed.size()))return stop("NEED_BRIDGE_MATERIALS");
+            }
+            for(var side:Direction.Plane.HORIZONTAL){
+                if(!SafeExcavation.dry(WorldAccess.state(w,to.relative(side)))
+                        || !SafeExcavation.dry(WorldAccess.state(w,to.above().relative(side))))return stop("BRIDGE_SIDE_HAZARD");
+            }
         }
         if(crossing){
             if(!anchor(p,pos,Direction.UP))return stop("SUPPORT_CHANGED");
@@ -109,7 +156,10 @@ final class SafePlacement implements Work {
         body.lookAt(Vec3.atCenterOf(to).add(0,p.getEyeHeight()-.5,0));
         body.input(1,0,false,true,false,false,false);
     }
-    public Object progress(){return Map.of("placed",List.copyOf(placed),"requested",steps,"feet",WorldAccess.coords(p.blockPosition()));}
+    public Object progress(){
+        if(shoreToShore)return Map.of("placed",List.copyOf(placed),"requested",steps,"feet",WorldAccess.coords(p.blockPosition()),
+                "landing",WorldAccess.coords(landing),"onFarBank",landing.equals(p.blockPosition()));
+        return Map.of("placed",List.copyOf(placed),"requested",steps,"feet",WorldAccess.coords(p.blockPosition()));}
     public List<List<Integer>> recoveryTargets(){
         var targets=new ArrayList<List<Integer>>();
         for(int i=1;i<=steps;i++)targets.add(WorldAccess.coords(from.relative(dir,i).below()));

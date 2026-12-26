@@ -96,7 +96,7 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         server.execute(()->{
             MachineRecording.Result captured=null;String error="";
             try{captured=MachineRecording.finish(server.getPlayerList().getPlayer(uuid));}
-            catch(Exception ex){error=ex.getMessage();}
+            catch(Exception ex){error=friendlyError(ex,"");}
             String result=captured==null?"":captured.steps(),msg=error;
             var inlet=captured==null?null:captured.inlet();
             var station=captured==null?Map.<String,String>of():captured.station();
@@ -238,7 +238,7 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
                     case "paused"->api.partner().resume(p,api.ledger().id());
                     default->AICraft.reply(p,"当前没有可暂停或恢复的任务");
                 }
-            }catch(Exception ex){AICraft.reply(p,ex.getMessage());}
+            }catch(Exception ex){AICraft.reply(p,friendlyError(ex,""));}
         });
         return true;
     }
@@ -294,9 +294,36 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
             }catch(Exception ex){mc.execute(()->{busy=false;fail(ex);});}
         });
     }
+    private String friendlyError(Exception e){return friendlyError(e,secret);}
+    private static String friendlyError(Exception e,String sensitive){
+        if(e instanceof NumberFormatException)return "请输入有效数字";
+        if(e instanceof ArithmeticException)return "数值超出允许范围";
+        String message=e.getMessage();
+        if(message==null||message.isBlank())return "操作未完成，请稍后重试";
+        if(sensitive!=null&&sensitive.length()>=4)message=message.replace(sensitive,"已隐藏");
+        message=message.replaceAll("(?i)(sk-[a-z0-9_-]{6,}|bearer\\s+\\S+)","已隐藏");
+        message=message.replaceAll("[\\p{Cntrl}]+"," ").strip();
+        int colon=message.lastIndexOf(": ");
+        if(colon>0){
+            String head=message.substring(0,colon).toLowerCase(Locale.ROOT);
+            if(head.contains("exception")||head.contains("error"))message=message.substring(colon+2).strip();
+        }
+        if(message.isBlank())return "操作未完成，请稍后重试";
+        if(message.length()>240)message=message.substring(0,240)+"…";
+        boolean chinese=message.codePoints().anyMatch(cp->Character.UnicodeScript.of(cp)==Character.UnicodeScript.HAN);
+        if(chinese)return message;
+        String lower=message.toLowerCase(Locale.ROOT);
+        if(lower.contains("timeout")||lower.contains("timed out"))return "操作超时，请稍后重试";
+        if(lower.contains("offline"))return "存档主人已离线，请返回游戏重试";
+        if(lower.contains("permission")||lower.contains("denied")||lower.contains("forbidden"))return "当前没有执行此操作的权限";
+        if(lower.contains("not found")||lower.contains("no such")||lower.contains("missing"))return "未找到对应数据，请刷新后重试";
+        if(lower.contains("connection")||lower.contains("network")||lower.contains("unavailable"))return "本地服务暂不可用，请稍后重试";
+        return "操作未完成，请稍后重试";
+    }
     private void fail(Exception e){
-        notice="未完成 · "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
+        notice="未完成 · "+friendlyError(e);
         if(data!=null&&cw>0&&font.width(notice)>cw-4&&minecraft.gui.screen()==this&&!page.equals("report"))details(notice);
+        else if(minecraft!=null&&minecraft.gui.screen()==this)rebuildWidgets();
     }
     private void run(Runnable fn){
         try{fn.run();}catch(RuntimeException e){fail(e);}
@@ -350,8 +377,18 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
     @Override public void onClose(){back();}
     @Override public void removed(){drag=false;super.removed();}
     @Override public boolean isPauseScreen(){return false;}
+    private int noticeAge;
+    private String lastNotice="";
     @Override public void tick(){
         super.tick();
+        if(!notice.equals(lastNotice)){
+            lastNotice=notice;
+            noticeAge=0;
+        }
+        if(notice.equals("已更新")&&++noticeAge>=80){
+            notice="";
+            rebuildWidgets();
+        }
         if(data!=null&&section.equals("events")&&page.isEmpty()&&!(getFocused() instanceof EditBox)
                 &&at==0&&eventRevision!=SessionFeed.eventRevision())rebuildWidgets();
         if(++watch%40==0&&dropdown.isEmpty()&&!(getFocused() instanceof EditBox)&&!busy&&!dirty&&((page.isEmpty()&&Set.of("home","tasks","inventory","body").contains(section))||(section.equals("body")&&page.equals("pocket"))))load();
@@ -418,7 +455,14 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         return o!=null&&o.has(k)&&!o.get(k).isJsonNull()?o.get(k).getAsString():fallback;
     }
     private String str(String k){return value(data,k,"");}
-    private boolean flag(String k){return data.has(k)&&data.get(k).getAsBoolean();}
+    private boolean flag(String k){return data!=null&&flag(data,k);}
+    private boolean flag(JsonObject o,String k){
+        if(o==null||!o.has(k)||o.get(k).isJsonNull())return false;
+        var v=o.get(k);
+        if(v.isJsonPrimitive()&&v.getAsJsonPrimitive().isBoolean())return v.getAsBoolean();
+        if(v.isJsonPrimitive()&&v.getAsJsonPrimitive().isString())return "true".equalsIgnoreCase(v.getAsString().strip());
+        return false;
+    }
     private JsonObject obj(String k){return data.getAsJsonObject(k);}
     private JsonObject args(Object... keys){
         var result=new JsonObject();
@@ -535,10 +579,11 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         var a=new JsonArray();for(String n:parts)a.add(Integer.parseInt(n));return a;
     }
     private static String state(String key){
+        if(key==null||key.isBlank())return "未知";
         return switch(key){
             case "active"->"进行中";case "urgent"->"紧急";case "suspended"->"挂起";
             case "complete"->"已完成";case "cancelled"->"已取消";case "starting"->"开机中";case "stopping"->"关机中";case "running"->"已开机";case "stopped"->"已停机";
-            case "waiting_input"->"等待补充";case "queued"->"排队中";case "paused"->"已暂停";
+            case "waiting_input"->"等待答复";case "queued"->"排队中";case "paused"->"已暂停";
             case "idle"->"空闲";case "unknown"->"未知";case "inactive"->"未触发";default->key;
         };
     }
@@ -587,16 +632,18 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         boolean main=section.equals("home")&&page.isEmpty();
         cw=Math.min(room,switch(section){
             case "model"->366;
-            case "home","events"->612;
-            case "tasks"->534;
+            case "home","tasks","events"->612;
             case "body"->preferences()?366:420;
             default->478;
         });
-        boolean sidebar=room>=440&&height>=224&&!preferences()&&
-                (section.equals("tasks")&&(page.isEmpty()||page.equals("task"))||section.equals("body")&&page.isEmpty());
+        boolean sidebar=room>=440&&height>=224&&!preferences()&&section.equals("body")&&page.isEmpty();
         rail=sidebar?width-119:0;
         scrollRight=sidebar?rail-10:width-10;
         if(sidebar)cw=scrollRight-cx-13;
+        if(section.equals("tasks")&&width>cw+36){
+            cx=(width-cw)/2;
+            scrollRight=cx+cw+13;
+        }
         int top=24;
         if(parent instanceof SettingsScreen settings){
             top=tabs(26,SettingsScreen.tabs(),section.equals("model")?2:1,i->leave(()->settings.openTab(i)));
@@ -609,7 +656,7 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         }
         viewTop=top+9;viewBottom=height-21;
         space=viewBottom-viewTop;
-        try{frame();}catch(RuntimeException e){notice=String.valueOf(e.getMessage());line("读取页面失败，请刷新或返回列表",RED);}
+        try{frame();}catch(RuntimeException e){notice=friendlyError(e);line("读取页面失败，请刷新或返回列表",RED);}
         if(lines.stream().limit(fixed).mapToInt(Line::height).sum()>space-55)fixed=0;
         for(int i=0;i<fixed;i++){
             var entry=lines.get(i);entry.draw().accept(viewTop);viewTop+=entry.height();
@@ -630,6 +677,11 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         }));
         if(!main)button(section.equals("events")?width-53:width-96,4,41,"返回",0,this::back);
         else if(data==null&&!busy)button(width-57,4,45,"重试",0,this::load);
+        if(!notice.isEmpty()){
+            int clearWidth=Math.min(44,Math.max(28,width/4));
+            widget(new PanelButton(Math.max(4,width-clearWidth-6),height-20,clearWidth,18,"清除",6,null,
+                    ()->{notice="";rebuildWidgets();}));
+        }
     }
     private void scrollTo(int n){
         at=Math.clamp(n,0,scrollMax);pages.put(key(),at);
@@ -663,6 +715,8 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
     }
     @Override public void extractBackground(GuiGraphicsExtractor g,int mouseX,int mouseY,float dt){
         g.fill(0,0,width,height,0xb0000000);
+        if(section.equals("tasks"))g.fill(cx-6,viewTop-3,cx+cw+4,viewBottom+1,0x980b1217);
+        if(!notice.isEmpty())g.fill(0,height-20,width,height,0xcd10161b);
     }
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float dt){
         super.extractRenderState(g,mx,my,dt);
@@ -682,7 +736,8 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
             g.fill(scrollRight-8,top,scrollRight-2,top+thumb(),0xffffffff);
         }
         String msg=!notice.isEmpty()?notice:dirty||editingStep?"有未保存的更改":"";
-        if(!msg.isEmpty())g.text(font,font.plainSubstrByWidth(msg,width-22),cx,height-14,notice.isEmpty()?SUB:GOLD,true);
+        int clearReserve=notice.isEmpty()?0:Math.min(52,width/3);
+        if(!msg.isEmpty())g.text(font,font.plainSubstrByWidth(msg,Math.max(20,width-cx-10-clearReserve)),cx,height-14,notice.isEmpty()?SUB:GOLD,true);
     }
     private void info(String key,String value,int color){info(key,value,color,null);}
     private void info(String key,String value,int color,Action action){
@@ -759,12 +814,13 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
             String caption=active==null?(tasks.isEmpty()?"暂无任务":"待调度  "+tasks.size()+" 项"):taskPreview(active,room);
             labels.add(new Text(summary,y+66,caption,INK,room));
             String progress=str("progress"),plan=SessionFeed.plan();
-            if(active!=null&&!progress.isBlank()&&!progress.equals(str("currentStage")))labels.add(new Text(summary,y+80,shorten("行动  "+progress,room),SUB,room));
+            if(active!=null&&!progress.isBlank()&&!progress.equals(str("currentStage"))&&!progress.equals(status))
+                labels.add(new Text(summary,y+80,shorten("行动  "+progress,room),SUB,room));
             if(active!=null&&!plan.isBlank()&&!plan.equals(progress))
                 labels.add(new Text(summary,y+93,shorten("计划  "+plan,room),SUB,room));
             if(active!=null){
                 button(summary,y+108,68,"任务详情",0,()->openFromHome("task",current));
-                if(status.equals("active"))button(summary+71,y+108,58,"暂停",0,()->quick("stop"));
+                if(status.equals("active"))button(summary+71,y+108,58,"暂停",0,()->send("stop",args("id",str("current")),null));
                 if(status.equals("paused"))button(summary+71,y+108,58,"继续",0,()->send("resume",args("id",current),null));
             }
         }));
@@ -813,71 +869,163 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         }
         if(page.isEmpty()){
             var queue=new ArrayList<JsonObject>();var waiting=new ArrayList<JsonObject>();JsonObject current=null;
-            for(var el:data.getAsJsonArray("tasks")){
+            var rows=data.getAsJsonArray("tasks");
+            if(rows!=null)for(var el:rows){
                 var t=el.getAsJsonObject();
                 if(str("current").equals(value(t,"id","")))current=t;
-                else if(Set.of("paused","waiting_input").contains(value(t,"state","")))waiting.add(t);
+                else if(pausedTask(taskRawState(t))||taskRawState(t).equals("waiting_input"))waiting.add(t);
                 else queue.add(t);
             }
-            if(current!=null){
-                var k=value(current,"id","");String status=value(current,"state","");
-                boolean paused=status.equals("paused"),reply=status.equals("waiting_input");
-                info(reply?"待回复":paused?"已暂停":"正在执行",taskPreview(current,cw-180),paused||reply?GOLD:INK,action("详情",()->go("task",k)));
-                String progress=reply?value(obj("questions"),k,"等待回复"):str("progress");
-                info(reply?"需要补充":"当前进度",progress.isBlank()?state(status):progress,paused||reply?GOLD:MINT);
-                if(data.has("cooldownSeconds"))line("连续决策失败，约 "+str("cooldownSeconds")+" 秒后重新规划",GOLD);
-                if(!SessionFeed.plan().isBlank())info("当前计划",SessionFeed.plan(),SUB);
-                actions(primary("新任务",()->go("compose","")),reply?action("回复",()->go("task",k)):
-                    paused?action("继续",()->send("resume",args("id",k),null)):action("暂停",()->quick("stop")),
-                    deleteTask(k,true));
-            }else{
+            row(primary("新任务",()->go("compose","")));
+            if(current!=null)taskCard(current,true,0);
+            else{
                 line("当前空闲   ·   "+queue.size()+" 项排队",MINT);
-                actions(primary("新任务",()->go("compose","")),action("继续队列",()->quick("resume")));
+                if(!queue.isEmpty())row(action("继续队列",()->quick("resume")));
             }
-            if(space>112)fixed=lines.size();
             if(!waiting.isEmpty()){
                 line("需要你处理    "+waiting.size(),GOLD);
-                for(var t:waiting)taskRow(t,0);
+                for(var t:waiting)taskCard(t,false,0);
             }
-            line("执行队列    "+queue.size()+"    ·    按执行顺序",MINT);
-            for(int i=0;i<queue.size();i++)taskRow(queue.get(i),i+1);
+            if(!queue.isEmpty())line("执行队列    "+queue.size()+"    ·    按执行顺序",MINT);
+            for(int i=0;i<queue.size();i++)taskCard(queue.get(i),false,i+1);
             if(queue.isEmpty())hint("没有排队任务");
             if(!str("transfer").isBlank())row(action("调整搬运数量或终点",()->go("transfer","")));
             var recent=data.getAsJsonArray("recent");
-            if(!recent.isEmpty()){
+            if(recent!=null&&!recent.isEmpty()){
                 row(action("最近完成  ·  "+recent.size()+"   ▼",()->{dropdown=dropdown.equals("recent")?"":"recent";rebuildWidgets();}));
                 if(dropdown.equals("recent"))for(var t:recent)line(t.getAsString(),SUB);
             }
             return;
         }
-        for(var element:data.getAsJsonArray("tasks")){
-            var t=element.getAsJsonObject();String k=value(t,"id",""),text=value(t,"instruction","");
-            boolean current=k.equals(str("current"));
-            String status=state(value(t,"state",""));
-            if(k.equals(id)){
-                info("执行状态",status,MINT);
-                titleText+="  /  任务详情";
-                info("任务目标",shorten(text,cw-180),INK,action("任务原文",()->details(text)));
-                if(current){
-                    if(!str("currentStage").isBlank())info("当前阶段",str("currentStage"),INK);
-                    if(!str("progress").isBlank())info("当前进度",str("progress"),INK);
-                    if(!SessionFeed.plan().isBlank())info("当前计划",SessionFeed.plan(),SUB);
-                }
-                if(obj("questions").has(k)){line("机器人正在等你回复",GOLD);hint(value(obj("questions"),k,""));}
-                actions(primary("继续执行",()->execute("resume",args("id",id))),
-                        current?action("暂停",()->execute("stop",args())):action("提升优先级",()->execute("promote",args("id",id))),
-                        deleteTask(k,current));
-                if(current&&data.has("taskMetrics")){
-                    row(action(dropdown.equals("metrics")?"收起执行统计":"执行统计",()->{
-                        dropdown=dropdown.equals("metrics")?"":"metrics";rebuildWidgets();
-                    }));
-                    if(dropdown.equals("metrics"))taskMetrics();
-                }else if(current)taskMetrics();
-                multi("text","补充信息或回复机器人","",4000);
-                row(primary("发送回复",()->execute("reply",args("id",id,"text",val("text")))));
-            }
+        JsonObject selected=null;
+        var rows=data.getAsJsonArray("tasks");
+        if(rows!=null)for(var element:rows){
+            var t=element.getAsJsonObject();
+            if(id.equals(value(t,"id","")))selected=t;
         }
-        if(data.getAsJsonArray("tasks").asList().stream().noneMatch(t->id.equals(value(t.getAsJsonObject(),"id",""))))hint("此任务已结束");
+        if(selected==null){hint("此任务已结束");return;}
+        var t=selected;String text=taskGoal(t);boolean current=id.equals(str("current"));
+        String raw=taskRawState(t),status=state(raw);
+        titleText+="  /  任务详情";
+        info("状态",status+(flag(t,"priority")?"  ·  优先":""),flag(t,"priority")&&raw.equals("queued")?GOLD:taskColor(raw));
+        info("任务目标",shorten(text,Math.max(72,cw-180)),INK,action("任务原文",()->details(text)));
+        taskFields(t,current);
+        taskDetailActions(t,current);
+        if(current&&data.has("taskMetrics")){
+            row(action(dropdown.equals("metrics")?"收起执行统计":"执行统计",()->{
+                dropdown=dropdown.equals("metrics")?"":"metrics";rebuildWidgets();
+            }));
+            if(dropdown.equals("metrics"))taskMetrics();
+        }else if(current)taskMetrics();
+        multi("text","补充信息或回复机器人","",4000);
+        row(primary("发送回复",()->execute("reply",args("id",id,"text",val("text")))));
+    }
+    private String taskGoal(JsonObject t){
+        String goal=value(t,"instruction","").strip();
+        return goal.isEmpty()?"（未填写任务目标）":goal;
+    }
+    private String taskRawState(JsonObject t){
+        String raw=value(t,"state","").strip();
+        if(raw.isEmpty()&&value(t,"id","").equals(str("current")))raw=str("state").strip();
+        return raw;
+    }
+    private static boolean pausedTask(String raw){return raw.equals("paused");}
+    private String taskStage(JsonObject t,boolean current){
+        String stage=value(t,"stage","").strip();
+        if(stage.isEmpty())stage=value(t,"currentStage","").strip();
+        if(stage.isEmpty()&&current)stage=str("currentStage").strip();
+        return stage;
+    }
+    private String taskReason(JsonObject t){
+        if(!taskRawState(t).equals("paused"))return "";
+        String reason=value(t,"reason","").strip(),code=value(t,"pauseCode","").strip();
+        if(code.equals("PLAYER_STOP"))return "由玩家手动暂停";
+        if(code.equals("EXECUTION_ERROR"))return "执行出现异常，请核对现场后继续";
+        if(!reason.isEmpty())return reason;
+        return switch(code){
+            case "NO_PROGRESS"->"规划未取得可验证进展，请补充指令或继续";
+            case "THREAT_PERSISTS"->"附近仍有威胁";
+            case "WRITE_PROOF_REQUIRED","REVIEW_REQUIRED"->"请先核对上次操作";
+            case "MODEL_CONNECTION","MODEL_UNAVAILABLE"->"请检查模型连接与设置";
+            default->"请核对任务现场后再继续";
+        };
+    }
+    private int taskColor(String raw){
+        return switch(raw){
+            case "active","running","complete"->MINT;
+            case "paused","waiting_input","urgent","suspended"->GOLD;
+            case "cancelled","stopped","queued"->SUB;
+            default->INK;
+        };
+    }
+    private boolean duplicatesProgress(String progress,JsonObject t,boolean current){
+        String raw=taskRawState(t);
+        return progress.equals(raw)||progress.equals(state(raw))
+                ||progress.equals(value(t,"stage","").strip())
+                ||progress.equals(value(t,"currentStage","").strip())
+                ||progress.equals(value(t,"recentAction","").strip())
+                ||(current&&progress.equals(str("currentStage").strip()));
+    }
+    private void showTaskProgress(JsonObject t,boolean current){
+        String progress=current?str("progress").strip():value(t,"progress","").strip();
+        if(progress.isEmpty()||duplicatesProgress(progress,t,current))return;
+        info("当前进度",progress,MINT);
+    }
+    private void taskFields(JsonObject t,boolean current){
+        String k=value(t,"id",""),stage=taskStage(t,current),reason=taskReason(t);
+        if(!stage.isBlank())info("当前阶段",stage,INK);
+        String recentAction=value(t,"recentAction","").strip();
+        if(!recentAction.isEmpty())info("最近操作",recentAction,SUB);
+        showTaskProgress(t,current);
+        if(!reason.isEmpty())info("暂停原因",reason,GOLD);
+
+        if(current&&data.has("cooldownSeconds"))info("调度状态","冷却中，约 "+str("cooldownSeconds")+" 秒后重新规划",GOLD);
+        if(current){
+            String plan=SessionFeed.plan().strip();
+            if(!plan.isEmpty()&&!plan.equals(str("progress").strip())&&!duplicatesProgress(plan,t,current))info("当前计划",plan,SUB);
+        }
+        var questions=obj("questions");
+        if(questions!=null&&questions.has(k)){
+            String answer=value(questions,k,"").strip();
+            info("等待答复",answer.isEmpty()?"机器人正在等你回复":"机器人正在等你回复  ·  "+answer,GOLD);
+        }
+    }
+    private void taskActionRow(JsonObject t,boolean current,boolean queued){
+        String k=value(t,"id",""),raw=taskRawState(t);
+        boolean paused=pausedTask(raw),waiting=raw.equals("waiting_input");
+        var items=new ArrayList<Action>();
+        if(current){
+            if(waiting)items.add(primary("回复",()->go("task",k)));
+            else if(paused)items.add(primary("继续",()->send("resume",args("id",k),null)));
+            if(raw.equals("active"))items.add(action("暂停",()->send("stop",args("id",k),null)));
+        }else{
+            if(waiting)items.add(primary("回复",()->go("task",k)));
+            else if(paused)items.add(primary("继续",()->send("resume",args("id",k),null)));
+            else if(queued&&!flag(t,"priority"))items.add(primary("插队",()->send("promote",args("id",k),null)));
+        }
+        items.add(action("详情",()->go("task",k)));
+        items.add(deleteTask(k,current));
+        row(items.toArray(Action[]::new));
+    }
+    private void taskCard(JsonObject t,boolean current,int position){
+        String raw=taskRawState(t);
+        String role=current?"当前任务":position>0?String.format("排队 %02d",position):"需要处理";
+        line(role,current?MINT:GOLD);
+        info("任务目标",shorten(taskGoal(t),Math.max(80,cw-100)),INK);
+        info("状态",state(raw)+(flag(t,"priority")?"  ·  优先":""),flag(t,"priority")&&raw.equals("queued")?GOLD:taskColor(raw));
+        taskFields(t,current);
+        taskActionRow(t,current,position>0);
+        lines.add(new Line(8,top->{}));
+    }
+    private void taskDetailActions(JsonObject t,boolean current){
+        String raw=taskRawState(t);
+        boolean paused=pausedTask(raw),waiting=raw.equals("waiting_input");
+        var items=new ArrayList<Action>();
+        if(paused||!current&&!waiting)items.add(primary("继续执行",()->execute("resume",args("id",id))));
+        else if(current&&!waiting)items.add(action("暂停",()->execute("stop",args("id",id))));
+        if(!current&&!paused&&!waiting&&!flag(t,"priority"))items.add(primary("提升优先级",()->execute("promote",args("id",id))));
+        items.add(deleteTask(id,current));
+        row(items.toArray(Action[]::new));
     }
     private void taskMetrics(){
         if(!str("pendingTool").isBlank())hint("当前操作    "+SHORTCUTS.getOrDefault(str("pendingTool"),str("pendingLabel")));
@@ -894,22 +1042,10 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
     }
     private Action deleteTask(String k,boolean current){
         String title=k;
-        for(var entry:data.getAsJsonArray("tasks"))if(k.equals(value(entry.getAsJsonObject(),"id","")))title=value(entry.getAsJsonObject(),"instruction",k);
+        var rows=data.getAsJsonArray("tasks");
+        if(rows!=null)for(var entry:rows)if(k.equals(value(entry.getAsJsonObject(),"id","")))title=value(entry.getAsJsonObject(),"instruction",k);
         String message="删除任务「"+title+"」？"+(current&&!str("transfer").isBlank()?" 在途货物留在背包。":"");
         return new Action("删除",2,()->ask(message,()->execute("removeTask",args("id",k))));
-    }
-    private void taskRow(JsonObject t,int n){
-        String k=value(t,"id",""),status=value(t,"state",""),title=value(t,"instruction","");
-        lines.add(new Line(22,top->{
-            int a=Math.min(46,cw/5),b=Math.min(36,cw/6);
-            String prefix=n==0?state(status):String.format("%02d",n)+(status.equals("queued")?"":" "+state(status));
-            button(cx,top,cw-a-b-8,prefix+"   "+title,n==0?4:3,()->go("task",k));
-            button(cx+cw-a-b-6,top,a,n>0?"插队":status.equals("paused")?"继续":"回复",0,()->{
-                if(n>0)send("promote",args("id",k),null);
-                else if(status.equals("paused"))send("resume",args("id",k),null);else go("task",k);
-            });
-            button(cx+cw-b-4,top,b,"删除",2,deleteTask(k,false).run());
-        }));
     }
     private void model(){
         if(model==null)model=Model.currentConfig();
@@ -1684,7 +1820,7 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
     @Override public void onFilesDrop(List<java.nio.file.Path> files){
         if(!section.equals("body")||!page.equals("appearance")||busy||files.size()!=1)return;
         try{saveLook(RobotLook.importFile(files.getFirst()));}
-        catch(RuntimeException e){notice=e.getMessage();}
+        catch(RuntimeException e){notice="未完成 · "+friendlyError(e);}
     }
     private void body(){
         if(page.isEmpty()&&parent instanceof dev.aicraft.v1.client.SettingsScreen){
@@ -1705,7 +1841,7 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
             row(primary("保存外观",()->{
                 String file=val("pngFile").strip().replace("\"","");
                 try{saveLook(file.isEmpty()?null:RobotLook.importFile(java.nio.file.Path.of(file)));}
-                catch(RuntimeException bad){notice=bad.getMessage();}
+                catch(RuntimeException bad){notice="未完成 · "+friendlyError(bad);}
             }),action("恢复默认皮肤",()->saveLook("")));
             return;
         }
@@ -1904,7 +2040,7 @@ public final class ControlScreen extends Screen implements PanelSession.Panel {
         switch(id){
             case "resource.gather","pack.give","pack.drop" -> {
                 itemField("supplyItem","");
-                field("quantity",id.equals("resource.gather")?"采集数 1–256":"数量","1");
+                field("quantity",id.equals("resource.gather")?"背包目标总数 1–256":"数量","1");
             }
             case "items.obtain" -> {
                 itemField("supplyItem","");

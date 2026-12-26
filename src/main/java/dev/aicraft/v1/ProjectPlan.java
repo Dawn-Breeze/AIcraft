@@ -13,11 +13,12 @@ final class ProjectPlan {
     static final String FIELD="project", BASE="projectBaseline";
     private static final String GUIDE="""
             长期探索或反复改道时，在 tool/goals/stages 同级附 "project":{"milestones":["当前成果","下一成果"],"checks":["当前步骤"],"exit":"阶段退出条件","method":"做法"}。之后只传变动字段。清单列待办，各至多8项，每项96字，首项当前，数组整换。暂离用 detour 写原因和返回条件，自动记下离开点，恢复传空串。完成首项里程碑传 project.achieved 为本任务对应的已验证 job，自动移除首项。最后完成直接 done 加证据。计划不作验收。最终目标可在行动前声明 objective.defeat 为须亲自击败的实体类型ID，objective.atDimension 为结算时所在维度ID。
+            用户明确指定先后顺序时，按原意列出全部必需成果作为 milestones，并在首次声明时设 project.ordered=true。若首项为物品，附 objectiveScope="stage" 和 objective.items 完整数量，套装逐件列出。不得跳过未满足的首项，临时工作用 checks、method、detour，不改动顺序。完成用 achieved 逐项推进，可同时声明下一项阶段条件。最终一项仍按原任务验收。
             玩家补充后区分局部建议、临时支线和替换任务。在 project 内传 revisionMode。continue 表示沿用原方案，detour 表示先执行新支线，replace 表示目标已经替换。只续接描述，不能续接授权、旧动作或验收。未明确时保留历史供参考。
             resumeHint 保存暂离项目。临时困难解除时，先检查最新指令是否兼容，再把 next 原文作为 milestones 首项续接，结合 root 保留长期目的。priorRevision 只供参考，须按最新指令重新决定，禁止照搬旧动作或授权。
             project 可随 checkpoint 更新，复核时只传复核字段。长期项目的临时持有和生产量默认只作阶段目标 stageObjective，生产量按本阶段新增计；尽早声明可验证的最终 objective，原委托最终持有或生产要求须明确 objectiveScope="final"。仅真正离开当前项目时提供 detour。revisionMode 只用于尚未处理的玩家修订。按最新事实淘汰已失效前置步骤。achieved 须用直接证明首项的唯一回执，盘点用 pack.count，禁止借用无关作业。阶段完成后继续原委托，禁止把阶段物资当作整个任务的完成证据。
             """.strip();
-    private static final Set<String> KEYS=Set.of("milestones","checks","exit","method","detour","achieved","revisionMode");
+    private static final Set<String> KEYS=Set.of("milestones","checks","exit","method","detour","achieved","revisionMode","ordered");
     private static final List<String> COUNTERS=List.of("requests","goalsMet","goalsBlocked","effects",
             "exceptions","executionTicks","objectiveAdvances","deaths","arrivals");
 
@@ -54,12 +55,12 @@ final class ProjectPlan {
         if(!(reply.get(FIELD) instanceof JsonObject patch)||patch.isEmpty()||!KEYS.containsAll(patch.keySet())
                 ||!(reply.has("tool")||reply.has("goals")||reply.has("checkpoint"))||reply.has("done")||reply.has("ask")||reply.has("blocked")
                 ||reply.has("reconcile")||reply.has("resumeTransfer")||reply.has("transferAmount")||reply.has("transferTo"))
-            throw new IllegalArgumentException("PROJECT_WITH_TOOL_GOALS_OR_CHECKPOINT 仅传 milestones/checks/exit/method/detour/achieved/revisionMode");
+            throw new IllegalArgumentException("PROJECT_WITH_TOOL_GOALS_OR_CHECKPOINT 仅传 milestones/checks/exit/method/detour/achieved/revisionMode/ordered");
         var old=goal.getAsJsonObject(FIELD);
         var plan=old==null?new JsonObject():old.deepCopy();
         if(patch.has("revisionMode")){
             String mode=Tools.string(patch,"revisionMode",12);
-            if(!Set.of("continue","detour","replace").contains(mode)||patch.has("achieved"))
+            if(old!=null&&old.has("ordered")||!Set.of("continue","detour","replace").contains(mode)||patch.has("achieved"))
                 throw new IllegalArgumentException("PROJECT_REVISION_NOT_PENDING");
             var archive=goal.getAsJsonArray("projectStack");
             String revisionPrefix=goal.getAsJsonArray("updates").size()+"/";
@@ -74,6 +75,11 @@ final class ProjectPlan {
                 plan.remove("returnTo");
             }
             if(pending)plan.addProperty("_revisionMode",mode);
+        }
+        if(patch.has("ordered")){
+            if(!Tools.bool(patch,"ordered")||!patch.has("milestones")||patch.has("achieved")
+                    ||lines(patch,"milestones").size()<2)throw new IllegalArgumentException("ORDER_REQUIRES_MULTIPLE_MILESTONES");
+            plan.addProperty("ordered",true);
         }
         String current=first(plan,"milestones");
         if(patch.has("achieved")){
@@ -94,7 +100,14 @@ final class ProjectPlan {
             completed.add(item);
             if(completed.size()>8)completed.remove(0);
         }
-        if(patch.has("milestones"))plan.add("milestones",lines(patch,"milestones"));
+        if(patch.has("milestones")){
+            var proposed=lines(patch,"milestones");
+            if(old!=null&&old.has("ordered")&&!proposed.equals(plan.get("milestones")))
+                throw new IllegalArgumentException("ORDERED_STAGE_PENDING 保留原顺序，改用 detour 或 checks，凭 achieved 推进");
+            plan.add("milestones",proposed);
+        }
+        if(plan.has("ordered")&&first(plan,"milestones").isEmpty())
+            throw new IllegalArgumentException("ORDERED_FINAL_USE_DONE");
         if(patch.has("achieved")&&!patch.has("milestones")&&first(plan,"milestones").isEmpty()
                 &&goal.get("projectStack") instanceof JsonArray stack&&!stack.isEmpty()){
             var suspended=stack.get(stack.size()-1).getAsJsonObject();
@@ -203,13 +216,17 @@ final class ProjectPlan {
             hint(goal,stack);
         }else if(prior!=null&&!achieved&&plan.has("detour")&&!first(prior,"milestones").equals(next))suspend(goal,false);
         goal.add(FIELD,plan);
+        if(achieved&&plan.has("ordered"))goal.remove("stageObjective");
         if(achieved&&plan.get("completed") instanceof JsonArray completed&&!completed.isEmpty()){
             var used=goal.getAsJsonArray("projectEvidence");
             if(used==null)goal.add("projectEvidence",used=new JsonArray());
             var job=completed.get(completed.size()-1).getAsJsonObject().get("job");
             if(job!=null&&!used.contains(job)){
                 used.add(job.deepCopy());if(used.size()>128)used.remove(0);
-                PlanningWatch.stageAdvanced(goal);
+                if(!goal.has(TaskPlan.FIELD)&&!goal.has("stageObjective")
+                        &&GoalScheduler.metric(goal,"requests")>TaskPlan.value(goal,"lastRootRequest"))
+                    GoalScheduler.advanceRoot(goal);
+                else PlanningWatch.stageAdvanced(goal);
             }
         }
     }
@@ -221,6 +238,30 @@ final class ProjectPlan {
         suspend(task,true);
         task.remove(FIELD);task.remove(BASE);task.remove("defeatProof");
         task.remove("stageObjective");
+    }
+
+    static JsonObject missing(JsonObject goal,net.minecraft.server.level.ServerPlayer actor){
+        var result=new JsonObject();
+        if(!(goal.get("stageObjective") instanceof JsonObject stage)||!stage.has("items"))return result;
+        var held=Progress.inventory(actor);
+        for(var entry:stage.getAsJsonObject("items").entrySet()){
+            var id=entry.getKey();
+            int actual=stage.has("produce")?Math.max(0,TaskPlan.value(goal.getAsJsonObject("produced"),id)
+                    -TaskPlan.value(stage.getAsJsonObject("baseline"),id)):held.getOrDefault(id,0);
+            int left=entry.getValue().getAsInt()-actual;
+            if(left>0)result.addProperty(id,left);
+        }
+        return result;
+    }
+    static void checkOrder(JsonObject goal,JsonObject next,JsonObject stage,boolean done,net.minecraft.server.level.ServerPlayer actor){
+        var old=goal.getAsJsonObject(FIELD);
+        if(old==null||!old.has("ordered"))return;
+        boolean advance=next!=null&&!Objects.equals(old.get("completed"),next.get("completed"));
+        if(done&&old.getAsJsonArray("milestones").size()>1)throw new IllegalArgumentException("ORDERED_STAGES_REMAIN");
+        if((advance||done)&&!missing(goal,actor).isEmpty())
+            throw new IllegalArgumentException("ORDERED_STAGE_SHORT "+missing(goal,actor));
+        if(!advance&&stage!=null&&goal.has("stageObjective")&&!stage.equals(goal.get("stageObjective")))
+            throw new IllegalArgumentException("ORDERED_STAGE_PENDING 使用已有阶段条件，前置材料用工具参数");
     }
 
     // Stage stock and stage production are independent of final delivery and event proofs.

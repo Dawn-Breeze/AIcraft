@@ -51,6 +51,19 @@ final class RespawnDescent {
         landings.sort(Comparator.comparingDouble(feet::distSqr));
         return landings.stream().limit(32).toList();
     }
+    // Leaves are temporary footholds only. Never credit them as a final landing
+    // unless they independently pass the normal safeStanding check.
+    static boolean canopy(net.minecraft.server.level.ServerLevel world,net.minecraft.server.level.ServerPlayer actor,BlockPos at){
+        var floor=at.below();
+        var state=WorldAccess.state(world,floor);
+        if(state==null||!state.is(net.minecraft.tags.BlockTags.LEAVES)||!SafeExcavation.dry(state)
+                ||!SafeExcavation.dry(WorldAccess.state(world,at))||!SafeExcavation.dry(WorldAccess.state(world,at.above()))
+                ||MachineAccess.protectedAt(world,at)||!WorldGuard.risk(world,floor).isEmpty())return false;
+        var shape=state.getCollisionShape(world,floor);
+        return !shape.isEmpty() && net.minecraft.world.level.block.Block.isShapeFullBlock(shape)
+                &&world.noCollision(actor,actor.getDimensions(net.minecraft.world.entity.Pose.STANDING)
+                        .makeBoundingBox(net.minecraft.world.phys.Vec3.atBottomCenterOf(at)));
+    }
     static Navigation walk(RobotBody body,List<BlockPos> sites){
         var goal=new GoalComposite(sites.stream().map(GoalBlock::new).toArray(Goal[]::new));
         return new Navigation(body,sites.getFirst(),Navigation.Mode.FEET,null).goal(goal).descent();

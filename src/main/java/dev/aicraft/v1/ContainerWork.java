@@ -17,7 +17,7 @@ import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.*;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.CrafterBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -179,9 +179,12 @@ final class ContainerWork implements Work {
                 new Move(false, slot, true, null, amount, item, components,true), null);
     }
 
-    static Work put(RobotBody body, BlockPos position, UUID entityId, JsonElement slot, int amount, String item, JsonObject components) {
-        return new ContainerWork(body, position, entityId,
+    private boolean stash;
+    static Work put(RobotBody body, boolean stash, BlockPos position, UUID entityId, JsonElement slot, int amount, String item, JsonObject components) {
+        var work=new ContainerWork(body, position, entityId,
                 new Move(true, null, false, slot, amount, item, components,true), null);
+        work.stash=stash;
+        return work;
     }
 
     static Work configure(RobotBody body, BlockPos position, UUID entityId, int[] slots, boolean disabled) {
@@ -201,6 +204,9 @@ final class ContainerWork implements Work {
                 approached=identities;
             }
         }
+        if(stash && position==null)return Receipt.blocked("STASH_EXPECTS_ITEM_AND_POS");
+        if(stash && world.isLoaded(position) && !InventoryRoles.storage(world.getBlockState(position)))
+            return InventoryRoles.invalidStash(world.getBlockState(position));
         if (position != null && !MachineAccess.close(actor,position)) {
             var approach = navigation.tick();
             if (approach == null || !approach.state().equals("verified")) return approach;
@@ -226,6 +232,7 @@ final class ContainerWork implements Work {
             var denied=body.operations.container(world,position,mode,move==null?null:move.item());
             if(denied!=null)return Receipt.blocked(denied);
         }
+        if(stash&&!InventoryRoles.storage(world.getBlockState(position)))return InventoryRoles.invalidStash(world.getBlockState(position));
         if (slots != null) return configure(world, target);
         if (move == null) return Receipt.verified(snapshot(world, target));
         if(body.operations!=null&&move.item()!=null){
@@ -446,7 +453,7 @@ final class ContainerWork implements Work {
             for(Container dst:to)for(int j=0;j<ProjectStock.limit(dst)&&n<move.amount()&&!src.getItem(i).isEmpty();j++){
                 if(dst==actor.getInventory()&&body.cargoSlot().test(j)||dst instanceof CrafterBlockEntity crafter&&crafter.isSlotDisabled(j))continue;
                 var present=dst.getItem(j);
-                if(!present.isEmpty()&&!ItemStack.isSameItemSameComponents(present,s)||!dst.canPlaceItem(j,s))continue;
+                if(!present.isEmpty()&&!ItemStack.isSameItemSameComponents(present,s)||!dst.canPlaceItem(j,s)||!validInput(dst,j,s))continue;
                 int cnt=Math.min(move.amount()-n,Math.min(src.getItem(i).getCount(),PortableStorage.capacity(dst,present,s)));
                 if(cnt<1)continue;
                 var r=shift(actor,new PortableStorage.Slot(src,i,PortableStorage.scope(src)),
@@ -484,7 +491,12 @@ final class ContainerWork implements Work {
             var stored = expansion.source(actor,move.item(),move.components(),move.amount());
             if (stored != null) sourceSlot = stored;
         }
-        if (sourceSlot == null) return Receipt.blocked("SOURCE_SLOT_NOT_FOUND", Map.of("side", move.fromPack() ? "backpack" : target.kind));
+        if (sourceSlot == null) {
+            var evidence = new LinkedHashMap<String, Object>();
+            evidence.put("side", move.fromPack() ? "backpack" : target.kind);
+            evidence.putAll(automaticBackpackFailure(world, inventory));
+            return Receipt.blocked("SOURCE_SLOT_NOT_FOUND", evidence);
+        }
         if(sourceSlot.container()==inventory&&body.cargoSlot().test(from))return Receipt.blocked("TRANSFER_CARGO_RESERVED");
         ItemStack source = sourceSlot.stack();
         if (source.isEmpty()) return Receipt.blocked("SOURCE_EMPTY", Map.of("slot", from, "side", move.fromPack() ? "backpack" : target.kind));
@@ -519,11 +531,17 @@ final class ContainerWork implements Work {
         }
         int capacity = PortableStorage.capacity(destinationSlot.container(),destination,source);
         if (move.amount > source.getCount()) {
-            return Receipt.blocked("SOURCE_TOO_SMALL", Map.of("source", ItemFacts.stack(world, source), "amount", move.amount));
+            var evidence = new LinkedHashMap<String, Object>();
+            evidence.put("source", ItemFacts.stack(world, source));
+            evidence.put("amount", move.amount());
+            evidence.putAll(automaticBackpackFailure(world, inventory));
+            return Receipt.blocked("SOURCE_TOO_SMALL", evidence);
         }
         if (move.amount > capacity) {
             return Receipt.blocked("DESTINATION_FULL", Map.of("destination", ItemFacts.stack(world, destination), "capacity", capacity));
         }
+        if(!move.toPack()&&!validInput(container,to,source))
+            return Receipt.blocked("NO_PROCESSING_RECIPE",Map.of("kind",target.kind,"item",WorldAccess.item(source),"moved",0));
         if (!destinationSlot.container().canPlaceItem(destinationSlot.index(), source)) {
             return Receipt.blocked("DESTINATION_REJECTS_ITEM", Map.of("slot", to, "item", WorldAccess.item(source)));
         }
@@ -620,6 +638,45 @@ final class ContainerWork implements Work {
         return ItemStack.isSameItemSameComponents(stack, reference) ? stack.getCount() : 0;
     }
 
+    static Map<String, Object> automaticBackpackFailure(String item, int requested, int[] matchingCounts) {
+        int availableCount = 0;
+        int largestStackCount = 0;
+        int matchingStacks = 0;
+        for (int count : matchingCounts) {
+            if (count <= 0) continue;
+            availableCount += count;
+            matchingStacks++;
+            if (count > largestStackCount) largestStackCount = count;
+        }
+        boolean singleStackSufficient = requested <= largestStackCount;
+        var evidence = new LinkedHashMap<String, Object>();
+        evidence.put("item", item);
+        evidence.put("requested", requested);
+        evidence.put("availableCount", availableCount);
+        evidence.put("missingCount", Math.max(0, requested - availableCount));
+        evidence.put("matchingStacks", matchingStacks);
+        evidence.put("largestStackCount", largestStackCount);
+        evidence.put("singleStackSufficient", singleStackSufficient);
+        evidence.put("distributedAcrossStacks", matchingStacks > 1 && !singleStackSufficient);
+        evidence.put("availableScope",
+                "backpack[0..35], matching, unreserved; excludes target container, offhand, and portable storage");
+        return evidence;
+    }
+
+    private Map<String, Object> automaticBackpackFailure(ServerLevel world,
+            net.minecraft.world.entity.player.Inventory inventory) {
+        if (!move.fromPack() || move.from() != null || move.item() == null) return Map.of();
+        var matchingCounts = new int[BACKPACK_SIZE];
+        for (int i = 0; i < BACKPACK_SIZE; i++) {
+            var stack = inventory.getItem(i);
+            if (stack.isEmpty() || body.cargoSlot().test(i) || PortableStorage.reserved(stack)
+                    || !move.item().equals(WorldAccess.item(stack))
+                    || !ItemFacts.matches(world, stack, move.components())) continue;
+            matchingCounts[i] = stack.getCount();
+        }
+        return automaticBackpackFailure(move.item(), move.amount(), matchingCounts);
+    }
+
     private int sourceSlot(ServerLevel world, net.minecraft.world.entity.player.Inventory inventory, Container container) {
         boolean pack = move.fromPack();
         int limit = pack ? BACKPACK_SIZE : container.getContainerSize();
@@ -631,6 +688,21 @@ final class ContainerWork implements Work {
         return -1;
     }
 
+    // Vanilla furnace input accepts arbitrary stacks. Validate against the live recipe manager.
+    private boolean validInput(Container container,int slot,ItemStack stack){
+        if(slot!=0||!(container instanceof AbstractFurnaceBlockEntity))return true;
+        var level=body.player().level();
+        var input=new net.minecraft.world.item.crafting.SingleRecipeInput(stack);
+        for(var h:level.recipeAccess().getRecipes()){
+            if(!(h.value() instanceof net.minecraft.world.item.crafting.AbstractCookingRecipe r))continue;
+            if(container instanceof BlastFurnaceBlockEntity ? r instanceof net.minecraft.world.item.crafting.BlastingRecipe :
+                    container instanceof SmokerBlockEntity ? r instanceof net.minecraft.world.item.crafting.SmokingRecipe :
+                    r instanceof net.minecraft.world.item.crafting.SmeltingRecipe)
+                if(r.matches(input,level))return true;
+        }
+        return false;
+    }
+
     private int destinationSlot(net.minecraft.world.entity.player.Inventory inventory, Container container,
                                 ItemStack source, int from) {
         boolean pack = move.toPack();
@@ -640,7 +712,7 @@ final class ContainerWork implements Work {
         for (int i = 0; i < limit; i++) {
             if (pack == move.fromPack() && i == from) continue;
             if (!pack && (container instanceof CrafterBlockEntity crafter && crafter.isSlotDisabled(i)
-                    || !container.canPlaceItem(i, source))) continue;
+                    || !container.canPlaceItem(i, source)||!validInput(container,i,source))) continue;
             var stack = read(inventory, container, pack, i);
             if (maxStack - stack.getCount() < move.amount) continue;
             if (ItemStack.isSameItemSameComponents(stack, source)) return i;

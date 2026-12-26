@@ -167,7 +167,7 @@ final class Model {
         var builder=HttpRequest.newBuilder(URI.create(cfg.go ?
                     "https://opencode.ai/inference/go/openai/v1/chat/completions":"https://api.deepseek.com/chat/completions"))
                 .timeout(Duration.ofSeconds(timeout)).header("Authorization","Bearer "+key(cfg))
-                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.3.2");
+                .header("Content-Type","application/json; charset=utf-8").header("User-Agent","AICraft/5.3.12");
         if(cfg.go) builder.header("x-opencode-session",session);
         var request=builder.POST(HttpRequest.BodyPublishers.ofString(AICraft.JSON.toJson(payload))).build();
         var result=HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {

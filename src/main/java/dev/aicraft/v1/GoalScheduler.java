@@ -13,6 +13,8 @@ final class GoalScheduler {
         return m!=null&&m.has(name)?m.get(name).getAsLong():0;
     }
     static void advanceRoot(JsonObject g){
+        g.remove("castReview");
+        PlanningWatch.stageAdvanced(g);
         g.addProperty("lastRootRequest",metric(g,"requests"));
         TaskPlan.count(g,"milestones",1);
         g.remove("recoveryCycles");
@@ -164,7 +166,7 @@ final class GoalScheduler {
         var entry=goal.remove(ACTIVE).getAsJsonObject();
         entry.remove("fallback");
         entry.addProperty("state",state);entry.addProperty("code",code);
-        if(!goal.has(TaskPlan.FIELD)&&state.equals("verified")&&"required".equals(Warehouse.get(entry,"priority",""))
+        if(!goal.has(TaskPlan.FIELD)&&!goal.has("stageObjective")&&!goal.has(ProjectPlan.FIELD)&&state.equals("verified")&&"required".equals(Warehouse.get(entry,"priority",""))
                 &&entry.has("initialEffects")&&metric(goal,"effects")>entry.get("initialEffects").getAsLong())advanceRoot(goal);
         if(state.equals("verified")&&!entry.has("preservePrior")&&"required".equals(Warehouse.get(entry,"priority",""))&&goal.has("unmetStages"))
             goal.getAsJsonObject("unmetStages").remove(entry.get("name").getAsString());

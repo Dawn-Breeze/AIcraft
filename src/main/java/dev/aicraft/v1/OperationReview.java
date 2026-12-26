@@ -10,7 +10,7 @@ final class OperationReview {
     static JsonElement blockTarget(JsonObject operation){
         var args=operation.getAsJsonObject("args");
         return switch(Warehouse.get(operation,"tool","")){
-            case "world.act","world.interact" -> args.get("pos");
+            case "world.act","world.interact","world.cast_obsidian" -> args.get("pos");
             case "build.place_on" -> AICraft.JSON.toJsonTree(WorldAccess.coords(
                     Tools.position(args,"support").relative(RedstoneSkills.face(args))));
             default -> null;

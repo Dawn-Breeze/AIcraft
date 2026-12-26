@@ -57,7 +57,7 @@ public final class PanelSession {
             }
         }
         var dialog=new Dialog();
-        dialog.setDelay(5);
         mc.gui.setScreen(dialog);
+        dialog.setDelay(5);
     }
 }

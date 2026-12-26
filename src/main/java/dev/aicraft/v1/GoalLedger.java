@@ -207,15 +207,17 @@ final class GoalLedger {
     private static void clearPause(JsonObject t){
         t.remove("reason");t.remove("pauseCode");t.remove("resumeOnThreatClear");
     }
-    boolean restoreSafety(){
+    List<String> restoreSafety(){
+        var restored=new ArrayList<String>();
         boolean current=waitingForSafety(goal);
-        if(current){clearPause(goal);goal.addProperty("state","active");}
+        if(current){restored.add(id());clearPause(goal);goal.addProperty("state","active");}
         for(var t:backlog)if(waitingForSafety(t)){
+            restored.add(t.get("id").getAsString());
             clearPause(t);
             t.addProperty("state",t.has("priority")?"urgent":"queued");
             t.addProperty("nonPreempting",true);
         }
-        save();return current;
+        save();return restored;
     }
     void bodyLost(JsonObject death){
         if(goal!=null&&!finished())Progress.bodyLost(goal,death);
@@ -235,6 +237,7 @@ final class GoalLedger {
     void retryAutomaticPause(String id) {
         var task=currentVisible() && id.equals(id())?goal:queued(id);
         if (!task.get("state").getAsString().equals("paused") || task.has("manualPause") || task.has("action") || waitingForSafety(task)) return;
+        PlanningWatch.resume(task);
         task.addProperty("state",task==goal?"active":task.has("priority")?"urgent":"queued");
         clearPause(task);
         save();
@@ -292,6 +295,7 @@ final class GoalLedger {
         task.remove("lastError");
         task.remove("connectionRetries");
         task.remove("failedApproaches");
+        for(String k:List.of("spaceRecovery","fieldBlock","recentRoutes"))task.remove(k);
         task.addProperty("lastRootRequest",GoalScheduler.metric(task,"requests"));
         for(String field:List.of("decisionBaseline","decisionCooldown","recoveryCycles","bestRemaining","activityLog","stage","stageHistory","completionReview","idleRounds","replan","stalled"))task.remove(field);
         if (!queuePaused() && (resumesOnSupplement(task) || "waiting_input".equals(Warehouse.get(task,"state","")) && !task.has("manualPause"))) {
@@ -334,13 +338,21 @@ final class GoalLedger {
 
     boolean hasNext(String id,boolean urgentOnly) { return nextTask(id,urgentOnly)!=null; }
 
+    // Explicit task selection still works. Neither the pause handler nor a later tick
+    // may silently replace a stalled priority order with ordinary background work.
+    boolean priorityBlocked(){
+        return goal!=null && goal.has("priority") && "paused".equals(state())
+                && "NO_PROGRESS".equals(Warehouse.get(goal,"pauseCode",""));
+    }
     private JsonObject nextTask(String id,boolean urgentOnly) {
+        if(id==null && priorityBlocked())urgentOnly=true;
+        final boolean onlyUrgent=urgentOnly;
         if (urgentOnly && goal!=null && goal.has("priority") && state().equals("active")) return null;
         return backlog.stream().filter(t -> {
             String state=t.get("state").getAsString();
             if (state.equals("waiting_input")) return false;
             if (id!=null) return id.equals(t.get("id").getAsString());
-            return urgentOnly?state.equals("urgent")&&!t.has("nonPreempting"):!state.equals("paused");
+            return onlyUrgent?state.equals("urgent")&&!t.has("nonPreempting"):!state.equals("paused");
         }).min(java.util.Comparator.comparing(t -> !t.get("state").getAsString().equals("urgent"))).orElse(null);
     }
     String readyWhileWaiting() {
@@ -389,7 +401,24 @@ final class GoalLedger {
         return items;
     }
     private static Map<String,String> summary(JsonObject t) {
-        return Map.of("id",t.get("id").getAsString(),"instruction",t.get("instruction").getAsString(),"state",t.get("state").getAsString());
+        String recent="";
+        if(t.get("lastResult") instanceof JsonObject last){
+            var r=last.get("receipt") instanceof JsonObject full?full:last;
+            String outcome=switch(Warehouse.get(r,"state","")){
+                case "verified" -> "已核验";
+                case "partial" -> "部分完成";
+                case "blocked" -> "受阻";
+                default -> "待复核";
+            };
+            recent=Warehouse.get(last,"tool","")+" · "+outcome;
+            if(r.get("evidence") instanceof JsonObject ev && TaskActivity.positive(ev,"excavated"))
+                recent+=" · 挖掘 "+ev.get("excavated").getAsInt()+" 格";
+            else if(r.get("evidence") instanceof JsonObject detail && "world.fish".equals(Warehouse.get(last,"tool",""))
+                    &&detail.has("advice"))recent+=" · "+Warehouse.get(detail,"advice","");
+        }
+        return Map.of("id",t.get("id").getAsString(),"instruction",t.get("instruction").getAsString(),"state",t.get("state").getAsString(),
+                "reason",Warehouse.get(t,"reason",""),"pauseCode",Warehouse.get(t,"pauseCode",""),
+                "priority",Boolean.toString(t.has("priority")),"recentAction",recent,"stage",t.get(ProjectPlan.FIELD) instanceof JsonObject plan?ProjectPlan.summary(plan):Warehouse.get(t,"stage",""));
     }
     String instruction() { return goal.get("instruction").getAsString(); }
     final java.util.ArrayDeque<String> recent=new java.util.ArrayDeque<>();
@@ -438,8 +467,14 @@ final class GoalLedger {
             stage="write_temp";
             Files.writeString(temp,saved.toString());
             stage="replace_goal";
-            try { Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
-            catch (AtomicMoveNotSupportedException e) { Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING); }
+            // Windows readers may briefly prevent replacement. Reuse the completed snapshot once,
+            // without sleeping on the server thread or deleting the current goal.
+            try { replaceSnapshot(temp); }
+            catch(java.nio.file.AccessDeniedException busy){
+                try { replaceSnapshot(temp); }
+                catch(IOException retry){retry.addSuppressed(busy);throw retry;}
+                AICraft.LOG.info("event=goal_replace_retried task={}",id());
+            }
             if (saveFailures>0) AICraft.LOG.info("event=goal_save_recovered task={} file={} failures={}",id(),file,saveFailures);
             saveFailures=0;
             retryTicks=0;
@@ -455,6 +490,10 @@ final class GoalLedger {
                     id(),stage,file,retryTicks,saveFailures,error);
             return error;
         }
+    }
+    private void replaceSnapshot(Path temp) throws IOException {
+        try { Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
+        catch (AtomicMoveNotSupportedException e) { Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING); }
     }
     private boolean currentVisible() {
         return goal!=null && !finished();

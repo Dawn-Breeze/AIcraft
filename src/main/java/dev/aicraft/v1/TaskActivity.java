@@ -42,6 +42,40 @@ final class TaskActivity {
     private static int hits(JsonObject goal,String key,ServerPlayer actor,boolean area,JsonObject args){
         var recent=goal.getAsJsonArray("activityLog");
         if(recent==null)return 0;
+        if(key.equals("world.fish")||key.startsWith("world.fish/")){
+            var center=args.has("pos")?Tools.position(args,"pos"):actor.blockPosition();
+            long now=actor.level().getGameTime();
+            int same=0,window=0,unprepared=0;
+            int packState=fingerprint(actor);
+            Integer terrain=null;
+            for(var entry:recent){
+                var row=entry.getAsJsonObject();
+                if(!key.equals(row.get("key").getAsString()))continue;
+                long age=now-row.get("tick").getAsLong();
+                if(age<0||age>6000)continue;
+                if(!WorldAccess.dimension(actor.level()).equals(row.get("dimension").getAsString()))continue;
+                // Missing gear or room says nothing about the quality of this bank.
+                if(Set.of("ITEM_NOT_HELD","NEED_RESULT_SLOT","EXISTING_CAST").contains(Warehouse.get(row,"code",""))){
+                    if(age<=200 && row.has("state") && row.get("state").getAsInt()==packState
+                            && (!"NEED_RESULT_SLOT".equals(Warehouse.get(row,"code","")) || actor.getInventory().getFreeSlot()<0)
+                            && (!"EXISTING_CAST".equals(Warehouse.get(row,"code","")) || actor.fishing!=null))unprepared++;
+                    continue;
+                }
+                var rowCenter=Tools.position(row,row.has("center")?"center":"feet");
+                double distance=center.distSqr(rowCenter);
+                if(distance>16*16)continue;
+                if(rowCenter.equals(center)&&row.has("fishTerrain")){
+                    if(terrain==null)terrain=fishTerrain(actor,center);
+                    if(row.get("fishTerrain").getAsInt()!=terrain)continue;
+                }
+                if(row.get("effect").getAsBoolean())continue;
+                if(distance<=4*4)same++;
+                if(age<=600)window++;
+            }
+            if(unprepared>=2)return unprepared;
+            if(same>=2)return same;
+            return window>=5?2:same;
+        }
         int n=0,state=fingerprint(actor);
         long now=actor.level().getGameTime();
         for(var entry:recent){
@@ -57,6 +91,22 @@ final class TaskActivity {
             if(!row.get("effect").getAsBoolean())n++;
         }
         return n;
+    }
+    static int fishTerrain(ServerPlayer actor,net.minecraft.core.BlockPos center){
+        var level=actor.level();
+        Object state=level.hasChunkAt(center)?WorldAccess.state(level,center):null;
+        int hash=31+String.valueOf(state).hashCode();
+        int[][] directions={{1,0},{-1,0},{0,1},{0,-1}};
+        for(var direction:directions){
+            for(int radius=3;radius<=6;radius+=3){
+                for(int dy=-1;dy<=1;dy++){
+                    var pos=center.offset(direction[0]*radius,dy,direction[1]*radius);
+                    Object sample=level.hasChunkAt(pos)?WorldAccess.state(level,pos):null;
+                    hash=31*hash+String.valueOf(sample).hashCode();
+                }
+            }
+        }
+        return hash;
     }
     private static boolean craft(String tool){return tool.equals("craft.execute")||tool.equals("items.obtain");}
     private static JsonObject inputs(JsonObject args,JsonObject shortfall,ServerPlayer actor){
@@ -117,22 +167,74 @@ final class TaskActivity {
         boolean area=Set.of("resource.gather","world.fish").contains(tool);
         if((NEARBY.contains(tool)||area||craft(tool)||tool.equals("world.interact")||tool.equals("world.use_item")||tool.equals("world.fish")) &&
                 hits(goal,key(tool,args),actor,area,args)>=2)
-            throw new IllegalArgumentException("UNCHANGED_CONTEXT "+tool+" 条件未变化，改用其他资源点、目标或方法。");
+            throw new IllegalArgumentException("UNCHANGED_CONTEXT "+tool+repeatHint(goal,key(tool,args)));
+    }
+    static String repeatHint(JsonObject goal,String key){
+        var log=goal.getAsJsonArray("activityLog");
+        if(log!=null)for(int i=log.size()-1;i>=0;i--){
+            var row=log.get(i).getAsJsonObject();
+            if(!key.equals(Warehouse.get(row,"key","")))continue;
+            return switch(Warehouse.get(row,"code","")){
+                case "ITEM_NOT_HELD" -> " 核实物品在可使用的背包槽或手中，先检查货物保护和快捷栏。";
+                case "NEED_RESULT_SLOT" -> " 先整理或寄存余料并核实空槽。";
+                case "SOURCE_FACE_MISMATCH" -> " 上次指定面不可达，取液时省略 face 或采用回执中的 availableFace。";
+                case "UNSAFE_FOOD" -> " 上次物品带有不良效果，请改用安全食物。";
+                default -> " 条件未变化，改用其他资源点、目标或方法。";
+            };
+        }
+        return " 条件未变化，改用其他资源点、目标或方法。";
     }
     static boolean positive(JsonObject obj,String k){
         if(k.equals("collected")&&obj.get(k) instanceof JsonObject counts)
             return counts.entrySet().stream().anyMatch(e->e.getValue() instanceof JsonPrimitive v && v.isNumber() && v.getAsDouble()>0);
         return obj.get(k) instanceof JsonPrimitive n && n.isNumber() && n.getAsDouble()>0;
     }
+    static JsonObject interaction(JsonObject evidence){
+        return evidence.get("last") instanceof JsonObject last ? last : evidence;
+    }
+    private static boolean changedItems(JsonObject evidence){
+        return evidence.get("inventoryDelta") instanceof JsonObject delta &&
+                delta.entrySet().stream().anyMatch(e->e.getValue() instanceof JsonPrimitive n && n.isNumber() && n.getAsInt()!=0);
+    }
     static void observe(JsonObject g,JsonObject call,Work.Receipt result,ServerPlayer p,boolean explored){
         int state=fingerprint(p);
         String name=call.get("tool").getAsString();
         var source=call.getAsJsonObject("receipt").get("evidence");
         var ev=source instanceof JsonObject e?e:new JsonObject();
+        if(name.equals("world.cast_obsidian")){
+            var old=g.getAsJsonObject("castReview");
+            g.remove("castReview");
+            if(!result.state().equals("verified") && "PREPARE".equals(Warehouse.get(ev,"stage",""))){
+                var review=new JsonObject();
+                review.add("dimension",call.get("dimension"));
+                review.add("intentRevision",call.get("intentRevision"));
+                review.addProperty("code",result.code());
+                review.addProperty("until",p.level().getGameTime()+2400);
+                boolean repeat=old!=null&&Objects.equals(old.get("dimension"),call.get("dimension"))
+                        &&Objects.equals(old.get("intentRevision"),call.get("intentRevision"))
+                        &&old.get("until").getAsLong()>p.level().getGameTime();
+                int attempts=repeat?old.get("attempts").getAsInt()+1:1;
+                review.addProperty("attempts",attempts);
+                for(String k:List.of("target","problem","shellGaps","missing","shellPlaced"))if(ev.has(k))review.add(k,ev.get(k));
+                if(attempts>=2)review.addProperty("next",ev.has("missing")?"先解决缺料，重新清点可用物资。":
+                        ev.has("shellGaps")?"停止换坐标试浇。先核实干燥地面、真实支撑和圆石，获准后用 prepareShell=true。":
+                        "停止重复试浇。先查明 problem、确认周围两层围挡和实底，或改走采集路线。");
+                g.add("castReview",review);
+            }
+        }
         materialResult(g,name,call.getAsJsonObject("args"),ev,result.code(),p);
         boolean moved=!call.get("feetBefore").equals(call.get("feetAfter"));
-        boolean arrival=moved&&result.state().equals("verified")&&Set.of(RespawnDescent.TOOL,"world.descend","world.goto","route.go","travel.go","route.back").contains(name);
-        boolean effect=arrival || explored || positive(ev,"excavated") || new JsonPrimitive(true).equals(ev.get("interactionConfirmed")) || positive(ev,"catchCount") || positive(ev,"collected") || positive(ev,"completedSteps") ||
+        boolean arrival=moved&&result.state().equals("verified")&&Set.of(EmergencyInput.TOOL,RespawnDescent.TOOL,"world.descend","world.goto","route.go","travel.go","route.back").contains(name);
+        boolean verified="verified".equals(result.state());
+        var step=interaction(ev);
+        boolean inventory=changedItems(step)||changedItems(ev);
+        boolean mutation=step.has("affected") && step.has("affectedBefore") && step.has("after")
+                && !step.get("affectedBefore").equals(step.get("after"));
+        boolean reached=verified && name.equals("world.excavate") && moved && new JsonPrimitive(true).equals(ev.get("sourceInReach"));
+        if(reached && !positive(ev,"excavated"))arrival=true;
+        if(inventory)call.addProperty("inventoryChanged",true);
+        if(mutation)call.addProperty("targetChanged",true);
+        boolean effect=arrival || inventory || mutation || explored || positive(ev,"excavated") || new JsonPrimitive(true).equals(ev.get("interactionConfirmed")) || positive(ev,"catchCount") || positive(ev,"collected") || positive(ev,"completedSteps") ||
                 positive(ev,"moved") || positive(ev,"delivered") ||
                 new JsonPrimitive(true).equals(ev.get("changed")) ||
                 (call.has("stateBefore") && call.get("stateBefore").getAsInt()!=state &&
@@ -145,7 +247,7 @@ final class TaskActivity {
         }
         if(name.equals("items.obtain") && ev.get("history") instanceof JsonArray steps){
             TaskPlan.count(g,"localSteps",steps.size());
-            for(var step:steps)if("verified".equals(Warehouse.get(step.getAsJsonObject(),"state","")))effect=true;
+            for(var operation:steps)if("verified".equals(Warehouse.get(operation.getAsJsonObject(),"state","")))effect=true;
         }
         // A resumed job reports cumulative totals even if this attempt did no work.
         if(ev.has("deliveredDelta"))effect=positive(ev,"deliveredDelta")||positive(ev,"writesDelta");
@@ -161,8 +263,10 @@ final class TaskActivity {
                 "dimension",WorldAccess.dimension(p.level()),"feet",WorldAccess.coords(p.blockPosition()))));
         if(Set.of("resource.gather","world.fish").contains(name)){
             var args=call.getAsJsonObject("args");
-            arr.get(arr.size()-1).getAsJsonObject().add("center",args.has("center")?args.get("center"):
+            var row=arr.get(arr.size()-1).getAsJsonObject();
+            row.add("center",call.has("fishCenter")?call.get("fishCenter"):args.has("center")?args.get("center"):
                     name.equals("world.fish")&&args.has("pos")?args.get("pos"):AICraft.JSON.toJsonTree(WorldAccess.coords(p.blockPosition())));
+            if(name.equals("world.fish"))row.addProperty("fishTerrain",fishTerrain(p,Tools.position(row,"center")));
         }
         while(arr.size()>64)arr.remove(0);
         TaskPlan.count(g,effect?"effects":"withoutEffect",1);

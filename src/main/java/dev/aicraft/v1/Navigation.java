@@ -80,15 +80,39 @@ final class Navigation implements Work {
     BlockHitResult contact() { return contact; }
     Navigation captureSamples() { captureSamples=true; return this; }
     Navigation exploreFrontier() { exploreFrontier=true; return this; }
+    private boolean shoreWalk;
+    Navigation shoreWalk(){shoreWalk=true;return dryPassage();}
     private boolean dryPassage;
     Navigation dryPassage() { dryPassage=true; return traversalOnly(); }
     private boolean descent;
+    private int movementChecks, impossible, wetSteps, steepSteps, protectedSteps, unsafeSteps, canopySteps;
+    private boolean dryStep(BlockPos from,BlockPos to){
+        if(!SafeExcavation.dry(WorldAccess.state(world,to))||!SafeExcavation.dry(WorldAccess.state(world,to.above()))){
+            wetSteps++;return false;
+        }
+        if(shoreWalk){
+            if(Math.abs(from.getX()-to.getX())+Math.abs(from.getZ()-to.getZ())!=1
+                    || Math.abs(from.getY()-to.getY())>1||!LavaSurvey.dryLanding(actor,to)){
+                unsafeSteps++;return false;
+            }
+            return true;
+        }
+        if(!descent)return true;
+        if(from.getY()-to.getY()>2||origin.distSqr(to)>24*24){steepSteps++;return false;}
+        if(MachineAccess.protectedAt(world,to)){protectedSteps++;return false;}
+        if(SafeExcavation.safeStanding(world,actor,to))return true;
+        if(!suppliedGoal.isInGoal(to.getX(),to.getY(),to.getZ())&&RespawnDescent.canopy(world,actor,to)){
+            canopySteps++;return true;
+        }
+        unsafeSteps++;return false;
+    }
     Navigation descent(){descent=true;return dryPassage();}
     private BlockPos accessTarget;
     private net.minecraft.world.entity.Entity accessEntity;
     private net.minecraft.world.phys.AABB sampledBounds;
     private boolean limited;
     private int candidates,denied,obstructed,outOfReach;
+    private int unstandable,placementConflict,rayBlocked;
     Navigation entity(net.minecraft.world.entity.Entity e){
         accessEntity=e;
         sampledBounds=e.getBoundingBox();
@@ -145,6 +169,7 @@ final class Navigation implements Work {
         if (!body.online() || body.generation() != generation || actor.level() != world || !actor.isAlive()) {
             return finish("BODY_CHANGED");
         }
+        if(shoreWalk && !LavaSurvey.dryLanding(actor,target))return finish("NO_DRY_LANDING");
         if(accessEntity!=null){
             if(accessEntity.isRemoved()||accessEntity.level()!=world||world.getEntityInAnyDimension(accessEntity.getUUID())!=accessEntity)
                 return finish("ENTITY_CHANGED");
@@ -231,10 +256,7 @@ final class Navigation implements Work {
             pathing.setStart(feet);
             var calculation = pathing.secretInternalGetCalculationContext();
             search = new AStarPathFinder(feet, feet.x, feet.y, feet.z, goal, Partner.avoidDanger(world,new Favoring(null, calculation)), calculation);
-            if (dryPassage) search.transitionFilter((from,to) -> SafeExcavation.dry(WorldAccess.state(world,to))
-                    && SafeExcavation.dry(WorldAccess.state(world,to.above()))
-                    && (!descent||from.getY()-to.getY()<=2&&origin.distSqr(to)<=24*24
-                        && !MachineAccess.protectedAt(world,to)&&SafeExcavation.safeStanding(world,actor,to)));
+            if(dryPassage)search.transitionFilter(this::dryStep);
             search.exploreFrontier(exploreFrontier);
             searchStart = feet;
             pathing.setSearch(search);
@@ -245,6 +267,7 @@ final class Navigation implements Work {
         var result = search.calculate(0, 0);
         boolean nodeBudgetReached=search.exhaustedNodeBudget();
         nodes += search.visitedNodes();
+        if(descent){movementChecks+=search.movementChecks();impossible+=search.impossibleMoves();}
         if (captureSamples) samples=search.reachableSamples(16);
         var missing=new java.util.LinkedHashSet<>(search.unloadedChunks().stream().filter(chunk->!loaded(chunk)).toList());
         if (suppliedGoal==null && state==null) missing.add(new ChunkPos(target.getX()>>4,target.getZ()>>4));
@@ -379,7 +402,7 @@ final class Navigation implements Work {
         var positions = new ArrayList<BlockPos>();
         var anchor=accessTarget==null?target:accessTarget;
         limited=MachineAccess.refreshFor(world,anchor);
-        candidates=denied=obstructed=outOfReach=0;
+        candidates=denied=obstructed=outOfReach=unstandable=placementConflict=rayBlocked=0;
         int reach = mode == Mode.NEAR ? radius : 4, height = mode == Mode.NEAR ? vertical : 3;
         if(accessTarget!=null){
             double range=accessEntity==null?actor.blockInteractionRange()+2:
@@ -409,16 +432,26 @@ final class Navigation implements Work {
                 else outOfReach++;
                 continue;
             }
-            if (!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())
-                    || !(WorldAccess.standable(world, actor, pos)||MachineAccess.protectedAt(world,target)&&Double.isFinite(MachineAccess.surface(world,pos)))) continue;
+            if (!clearsPlacement(pos) || overlapsPlacement() && pos.equals(actor.blockPosition())) {
+                if (mode == Mode.TOUCH) placementConflict++;
+                continue;
+            }
+            if (!(WorldAccess.standable(world, actor, pos)||MachineAccess.protectedAt(world,target)&&Double.isFinite(MachineAccess.surface(world,pos)))) {
+                if (mode == Mode.TOUCH) unstandable++;
+                continue;
+            }
             if (mode == Mode.NEAR) {
                 if (near(pos)) positions.add(pos.immutable());
                 continue;
             }
             double floor=MachineAccess.protectedAt(world,target)?MachineAccess.surface(world,pos):pos.getY();
-            if(!Double.isFinite(floor))continue;
+            if(!Double.isFinite(floor)){
+                if(mode==Mode.TOUCH)unstandable++;
+                continue;
+            }
             var eye = Vec3.atBottomCenterOf(pos).add(0, actor.getEyeHeight()+floor-pos.getY(), 0);
             if(contactFrom(eye)!=null)positions.add(pos.immutable());
+            else if(mode==Mode.TOUCH)rayBlocked++;
         }
         candidates=positions.size();
         positions.sort(Comparator.comparingDouble(actor.blockPosition()::distSqr));
@@ -451,10 +484,25 @@ final class Navigation implements Work {
             if (state != null) evidence.put("support", List.of(WorldAccess.coords(support), WorldAccess.id(state)));
         }
         if(accessEntity!=null)evidence.put("entity",accessEntity.getStringUUID());
-        if(accessTarget!=null||mode==Mode.TOUCH)evidence.put("stances",java.util.Map.of(
-                "candidates",candidates,"restricted",denied,"obstructed",obstructed,"outOfReach",outOfReach,"incomplete",limited));
+        if(accessTarget!=null||mode==Mode.TOUCH){
+            var stanceEvidence=new LinkedHashMap<String,Object>();
+            stanceEvidence.put("candidates",candidates);
+            stanceEvidence.put("restricted",denied);
+            stanceEvidence.put("obstructed",obstructed);
+            stanceEvidence.put("outOfReach",outOfReach);
+            stanceEvidence.put("incomplete",limited);
+            if(accessTarget==null&&mode==Mode.TOUCH){
+                stanceEvidence.put("unstandable",unstandable);
+                stanceEvidence.put("placementConflict",placementConflict);
+                stanceEvidence.put("rayBlocked",rayBlocked);
+            }
+            evidence.put("stances",stanceEvidence);
+        }
         evidence.put("segments", segments);
         evidence.put("nodes", nodes);
+        if(descent&&failure!=null)evidence.put("descentSearch",java.util.Map.of("moves",movementChecks,
+                "impossible",impossible,"wetOrHazard",wetSteps,"dropOrRange",steepSteps,"protected",protectedSteps,
+                "unsafe",unsafeSteps,"canopy",canopySteps,"unloadedChunks",unloadedChunks.size()));
         if (lastPrefix != null) evidence.put("prefixEnd", WorldAccess.coords(lastPrefix));
         if (blocker != null) evidence.put("blocker", WorldAccess.coords(blocker));
         if (issue != null) evidence.put("lastPathIssue", issue);

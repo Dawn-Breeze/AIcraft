@@ -199,6 +199,41 @@ final class RobotSupplies {
         return !reserved.test(id)&&!protect.contains(id)&&!d.protectedKey(id)
                 &&(d.plan==null||!d.plan.materials.containsKey(d.material(s)));
     }
+    private static final Set<String> RUBBLE=Set.of("minecraft:cobblestone","minecraft:cobbled_deepslate",
+            "minecraft:granite","minecraft:andesite","minecraft:diorite","minecraft:tuff","minecraft:netherrack");
+    private static boolean spareStack(net.minecraft.world.entity.player.Inventory inv,ItemStack stack){
+        if(!RUBBLE.contains(WorldAccess.item(stack)))return false;
+        int other=0;
+        for(int i=0;i<36;i++){
+            var s=inv.getItem(i);
+            if(s!=stack && ItemStack.isSameItemSameComponents(stack,s))other+=s.getCount();
+        }
+        return other>=64;
+    }
+    boolean canStashRubble(RobotBody body,int slot,java.util.function.Predicate<String> reserved){
+        var actor=body.player();var inv=actor.getInventory();var stack=inv.getItem(slot);
+        String id=WorldAccess.item(stack);
+        if(d.running!=null||actor.containerMenu!=actor.inventoryMenu||!actor.inventoryMenu.getCarried().isEmpty()
+                ||actor.isUsingItem()||!actor.onGround()||!RUBBLE.contains(id)||!CraftBatch.usable(stack)
+                ||protectedMaterial(stack)||reserved.test(id)||d.protectedKey(id)||receiver(zones(),stack)
+                ||d.plan!=null&&d.plan.materials.containsKey(d.material(stack)))return false;
+        for(int i=0;i<36;i++)if(body.cargoSlot().test(i))return false;
+        return !(id.equals("minecraft:cobblestone")||id.equals("minecraft:cobbled_deepslate"))||spareStack(inv,stack);
+    }
+    JsonObject planningPressure(RobotBody body,java.util.function.Predicate<String> reserved){
+        var actor=body.player();var result=pressure(actor);
+        if(result.get("freeSlots").getAsInt()>4)return result;
+        var entries=zones();var amounts=new TreeMap<String,Integer>();
+        for(int i=0;i<36;i++){
+            var s=actor.getInventory().getItem(i);
+            if(body.cargoSlot().test(i)||!CraftBatch.usable(s)||protectedMaterial(s)||receiver(entries,s))continue;
+            String id=WorldAccess.item(s);
+            if(RUBBLE.contains(id)&&!reserved.test(id))amounts.merge(id,s.getCount(),Math::min);
+        }
+        result.add("smallStacks",AICraft.JSON.toJsonTree(amounts));
+        result.add("storage",AICraft.JSON.toJsonTree(storageFacts(body,reserved,4)));
+        return result;
+    }
     Map<String,Object> storageFacts(RobotBody body,java.util.function.Predicate<String> reserved,int wanted){
         var p=body.player();var inv=p.getInventory();
         var pockets=PortableStorage.bags(p);
@@ -211,7 +246,7 @@ final class RobotSupplies {
             var s=inv.getItem(i);
             if(s.isEmpty()||PortableStorage.reserved(s)||i==inv.getSelectedSlot())continue;
             String id=WorldAccess.item(s);
-            if(stowableTool(body,i,reserved)||CraftBatch.usable(s)&&junk.contains(id)&&!reserved.test(id)
+            if(stowableTool(body,i,reserved)||CraftBatch.usable(s)&&(junk.contains(id)||spareStack(inv,s))&&!reserved.test(id)
                     &&!protectedMaterial(s)&&!d.protectedKey(id)&&(d.plan==null||!d.plan.materials.containsKey(d.material(s))))eligible++;
         }
         return Map.of("wantedFreeSlots",wanted,"boundPockets",pockets.size()-1,"emptyPocketSlots",empty,
@@ -235,11 +270,12 @@ final class RobotSupplies {
         if(free>=wanted&&!hungry)return Map.of();
         int original=free,merged=0;
         var stored=new ArrayList<String>();
-        for(int i=35;i>=9&&free<wanted;i--){
+        for(int i=35;i>=0&&free<wanted;i--){
+            if(i==inv.getSelectedSlot() || i<9 && (free>1 || !RUBBLE.contains(WorldAccess.item(inv.getItem(i)))))continue;
             var s=inv.getItem(i);if(s.isEmpty()||!s.isStackable()||PortableStorage.reserved(s))continue;
             for(int j=0;j<i&&!s.isEmpty();j++){
                 var target=inv.getItem(j);
-                if(!ItemStack.isSameItemSameComponents(s,target))continue;
+                if(PortableStorage.reserved(target)||!ItemStack.isSameItemSameComponents(s,target))continue;
                 int n=Math.min(s.getCount(),target.getMaxStackSize()-target.getCount());
                 if(n<=0)continue;
                 target.grow(n);s.shrink(n);merged+=n;
@@ -259,7 +295,7 @@ final class RobotSupplies {
                     duplicate=i!=j&&ItemStack.isSameItemSameComponents(s,other)&&!PortableStorage.reserved(other);
                 }
                 // Keep one normal copy of every tool; configured junk can also be stowed.
-                if(!(duplicate&&s.isDamageableItem())&&!(junk.contains(id)&&!protectedMaterial(s)))continue;
+                if(!(duplicate&&s.isDamageableItem())&&!((junk.contains(id)||spareStack(inv,s))&&!protectedMaterial(s)))continue;
                 if(s.has(DataComponents.CONTAINER)||BoxedItems.shulker(s)||s.has(DataComponents.BUNDLE_CONTENTS))continue;
                 for(var pocket:PortableStorage.Pocket.values()){
                     if(ext.putWhole(actor,pocket,i)){
@@ -305,6 +341,8 @@ final class RobotSupplies {
             available+=s.getCount();slots.add(i);
         }
         if(available<n)return Work.Receipt.blocked("INSUFFICIENT_UNPROTECTED_ITEMS");
+        // Empty small stacks first; never increase the requested discard quantity.
+        slots.sort(Comparator.comparingInt(i->pack.getItem(i).getCount()));
         int dropped=0;
         for(int i:slots){
             int count=Math.min(n-dropped,pack.getItem(i).getCount());

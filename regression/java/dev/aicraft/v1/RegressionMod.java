@@ -61,7 +61,7 @@ public final class RegressionMod implements ModInitializer {
             "travel.go", "travel.assess", "inventory.move", "pack.portable_inventory", "pack.portable_move", "pack.count", "pack.equip", "craft.execute", "items.obtain", "world.block", "memory.recall", "trade.list", "trade.buy",
             "knowledge.search", "knowledge.consult", "knowledge.read", "knowledge.recipes", "inventory.wait_item", "world.act",
             "inventory.wait_processing", "build.place_on", "redstone.press", "machine.status", "machine.run",
-            "world.locate_biome", "mine.prospect", "world.collect");
+            "world.locate_biome", "mine.prospect", "world.collect", "world.excavate", "world.interact");
     private final Map<MinecraftServer, Run> runs = new IdentityHashMap<>();
     private final boolean unattended = Boolean.getBoolean("aicraft.regression.autorun");
     private boolean autoStarted;

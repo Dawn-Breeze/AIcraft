@@ -168,7 +168,10 @@ final class LocalDefense implements Work {
                     || detonate && !opening || ticks<creeperRearmUntil && actor.distanceToSqr(opponent)<25;
         }
         boolean stalled=ticks-lastCombatProgress>=60;
-        boolean needsRetreat=creeperDanger || actor.getHealth()<=9 || threats.size()>2 || stalled;
+        boolean exposed=requested==null && !inReach && visible && opponent instanceof net.minecraft.world.entity.monster.RangedAttackMob
+                && (recentlyAttackedBy(actor,opponent) || actor.getHealth()<=14);
+        boolean needsRetreat=creeperDanger || actor.getHealth()<=9 || threats.size()>2 || stalled
+                || exposed || requested==null && threats.size()>=2 && actor.getHealth()<=13;
         if (needsRetreat!=retreat) {
             retreat=needsRetreat;
             rejected.clear();
@@ -185,7 +188,8 @@ final class LocalDefense implements Work {
             }
             if (movement==null && ticks>=nextMove) {
                 if (stalled) stalledRounds=Math.max(1,stalledRounds);
-                startMove(escapeStance(threats,opponent));
+                var cover=exposed && explosive==null ? coverStance(threats,opponent) : null;
+                startMove(cover!=null?cover:escapeStance(threats,opponent));
             }
             if (movement!=null) {
                 releaseShield();
@@ -272,6 +276,22 @@ final class LocalDefense implements Work {
         cancelMove();
     }
 
+    // Look sideways as well as away. Running straight down an open lane keeps the shooter in sight.
+    private BlockPos coverStance(List<Mob> threats,Mob shooter){
+        var actor=body.player();var origin=actor.blockPosition();
+        for(int radius:new int[]{3,5})for(int k=0;k<12;k++){
+            double angle=k*Math.PI/6;
+            var feet=origin.offset((int)Math.round(Math.cos(angle)*radius),0,(int)Math.round(Math.sin(angle)*radius));
+            if(!actor.level().hasChunkAt(feet)||!MachineAccess.path(actor.level(),feet)||!safeStance(feet)
+                    ||!SafeExcavation.dry(WorldAccess.state(actor.level(),feet)))continue;
+            var center=Vec3.atBottomCenterOf(feet);
+            if(threats.stream().anyMatch(m->m.position().distanceToSqr(center)<16))continue;
+            if(blockedRay(actor,center.add(0,actor.getEyeHeight(),0),shooter.getEyePosition())
+                    &&blockedRay(actor,center.add(0,.9,0),shooter.getBoundingBox().getCenter()))return feet;
+        }
+        return null;
+    }
+
     private BlockPos escapeStance(List<Mob> threats,Mob closest) {
         var actor=body.player();
         var away=actor.position().subtract(closest.position()).multiply(1,0,1).normalize();
@@ -281,7 +301,7 @@ final class LocalDefense implements Work {
             var feet=BlockPos.containing(actor.position().add(away.scale(distance)).add(-away.z*side,dy,away.x*side));
             var center=Vec3.atBottomCenterOf(feet);
             double score=threats.stream().mapToDouble(mob -> mob.position().distanceToSqr(center)).min().orElse(0);
-            if (score<=separation+1 || !safeStance(feet)) continue;
+            if (score<=separation+1 || !actor.level().hasChunkAt(feet) || !MachineAccess.path(actor.level(),feet) || !safeStance(feet)) continue;
             separation=score;
             best=feet;
         }
@@ -338,7 +358,7 @@ final class LocalDefense implements Work {
             if (held.is(tag) && usableWeapon(held)) return false;
             for (int i=0;i<36;i++) {
                 var stack=inventory.getItem(i);
-                if (stack.is(tag) && usableWeapon(stack) && HandInventory.hold(body.player(),i)>=0) return true;
+                if (stack.is(tag) && usableWeapon(stack) && HandInventory.hold(body.player(),i,body.cargoSlot())>=0) return true;
             }
         }
         return false;
